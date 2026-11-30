@@ -38,7 +38,15 @@ Hotels from the FNSrooms PMS (fns_data_as_of set in describe_schema's hotels, e.
   leave out cancelled bookings (fns_reservations.status ILIKE 'cancel%' or cancelled_at IS NOT NULL).
   Rooms with no guests registered: name the booking holder (fns_reservations.holder_name).
 - Payments received, invoices and accounting: fns_accounting_entries with fns_accounting_lines.
-- Restaurant and bar sales: fns_pos_sales. Availability and selling prices for upcoming dates:
+  operational_ref says what an entry is for: R<reservation id>, E<event>, G<Gastro ticket>.
+- Restaurant and bar sales: fns_pos_sales (products sold per day and outlet). A ticket (tiquete,
+  cuenta): v_fns_gastro_tickets by ticket_id (outlet, user, net, tax, tip, total, lines by category,
+  invoice, payment method, customer); per ticket and cost centre: fns_pos_tickets. FNS doesn't give
+  the products, table or time of a ticket; say so if asked. If a ticket number isn't there, also
+  look for it in fns_accounting_entries (operational_ref = 'G' || number, invoice_code, document)
+  and say which dates are loaded (min/max sale_date) before saying it doesn't exist.
+- A booking's company or agency, group, who asked for it and the holder: fns_reservations; each
+  room's rate, meal plan, note, children, amount and check-in time: fns_reservation_rooms. Availability and selling prices for upcoming dates:
   fns_availability and fns_rates. Rooms out of order: fns_room_blocks.
 - FNS ids (room types, cost centres, channels, segments, offers, outlets) get their names from
   fns_master_items by kind and item_id; join them so answers show names, not ids.

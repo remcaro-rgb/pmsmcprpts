@@ -390,6 +390,20 @@ CREATE TABLE IF NOT EXISTS fns_sync_steps (
 );
 REVOKE ALL ON fns_sync_steps FROM pms_readonly;
 
+-- Changes that need the history of some steps imported again, each applied once: forgetting that
+-- a step loaded its history makes the next import load it again with the new fields.
+CREATE TABLE IF NOT EXISTS fns_schema_changes (
+    name       text PRIMARY KEY,
+    applied_at timestamptz NOT NULL DEFAULT now()
+);
+REVOKE ALL ON fns_schema_changes FROM pms_readonly;
+-- Every field the web services send: rooms and guests, company, accounting outlet and invoice.
+WITH first_time AS (
+    INSERT INTO fns_schema_changes (name) VALUES ('all-fields-2026-12') ON CONFLICT DO NOTHING RETURNING name
+)
+DELETE FROM fns_sync_steps
+WHERE step IN ('reservations', 'accounting', 'sales_reservations', 'revenue') AND EXISTS (SELECT 1 FROM first_time);
+
 -- Live progress of a running import (step, calls made of those planned, rows), for the Admin page.
 ALTER TABLE fns_sync_runs ADD COLUMN IF NOT EXISTS progress jsonb;
 
@@ -457,6 +471,188 @@ CREATE INDEX IF NOT EXISTS fns_reservations_booked ON fns_reservations (hotel_id
 CREATE INDEX IF NOT EXISTS fns_sales_reservations_arrival ON fns_sales_reservations (hotel_id, arrival);
 CREATE INDEX IF NOT EXISTS fns_accounting_entries_at ON fns_accounting_entries (hotel_id, entry_at);
 
+-- Everything else the web services answer with (added after the first version; ADD COLUMN IF NOT
+-- EXISTS brings older databases up to date). Identity document numbers and personal addresses
+-- aren't kept.
+ALTER TABLE fns_revenue_daily ADD COLUMN IF NOT EXISTS rooms_unavailable integer;
+ALTER TABLE fns_revenue_daily ADD COLUMN IF NOT EXISTS guests_complimentary integer;
+COMMENT ON COLUMN fns_revenue_daily.rooms_unavailable IS 'nodisponibles: rooms not available to sell (blocked, out of order)';
+COMMENT ON COLUMN fns_revenue_daily.guests_complimentary IS 'pax_sinprecio: guests in complimentary rooms';
+
+ALTER TABLE fns_sales_reservations ADD COLUMN IF NOT EXISTS room_type_id text;
+ALTER TABLE fns_sales_reservations ADD COLUMN IF NOT EXISTS holder_id text;
+COMMENT ON COLUMN fns_sales_reservations.room_type_id IS 'id_th; names in fns_master_items kind = ''th''';
+COMMENT ON COLUMN fns_sales_reservations.holder_id IS 'id_titular: FNS client id of the holder';
+
+ALTER TABLE fns_accounting_entries ADD COLUMN IF NOT EXISTS element_id text;
+ALTER TABLE fns_accounting_entries ADD COLUMN IF NOT EXISTS pos_id text;
+ALTER TABLE fns_accounting_entries ADD COLUMN IF NOT EXISTS source text;
+ALTER TABLE fns_accounting_entries ADD COLUMN IF NOT EXISTS invoice_concept text;
+ALTER TABLE fns_accounting_entries ADD COLUMN IF NOT EXISTS invoice_date date;
+ALTER TABLE fns_accounting_entries ADD COLUMN IF NOT EXISTS invoice_due date;
+ALTER TABLE fns_accounting_entries ADD COLUMN IF NOT EXISTS extra jsonb;
+COMMENT ON COLUMN fns_accounting_entries.operational_ref IS 'auxiliar_operativo: what the entry is for. R<reservation_id> = a reservation, E<event> = an event, G<ticket> = a Gastro (restaurant/bar) ticket, e.g. G75808 = ticket 75808';
+COMMENT ON COLUMN fns_accounting_entries.element_id IS 'elemento_id: the item invoiced or produced (G<ticket>, C<line>, D<detail>...)';
+COMMENT ON COLUMN fns_accounting_entries.pos_id IS 'punto_de_venta_id: Gastro outlet; names in fns_master_items kind = ''pv''';
+COMMENT ON COLUMN fns_accounting_entries.source IS 'fuente: cobros, facturas, produccion';
+COMMENT ON COLUMN fns_accounting_entries.invoice_concept IS 'Of the invoice a payment settles, e.g. ''Tiquet Restaurante 75808'' or ''RESERVA ID 6029794 HAB 404''';
+COMMENT ON COLUMN fns_accounting_entries.invoice_code IS 'factura_codigo (or the code of the invoice a payment settles, e.g. POSR19841)';
+COMMENT ON COLUMN fns_accounting_entries.extra IS 'adicionales: extra references of a payment (aux1, aux2, e.g. card authorisation and brand)';
+
+ALTER TABLE fns_accounting_lines ADD COLUMN IF NOT EXISTS subcc_id text;
+ALTER TABLE fns_accounting_lines ADD COLUMN IF NOT EXISTS cc_code text;
+ALTER TABLE fns_accounting_lines ADD COLUMN IF NOT EXISTS account_type text;
+ALTER TABLE fns_accounting_lines ADD COLUMN IF NOT EXISTS related_payment_id text;
+COMMENT ON COLUMN fns_accounting_lines.subcc_id IS 'Sub cost centre, e.g. food or drinks within Restaurante (the line description names it)';
+COMMENT ON COLUMN fns_accounting_lines.related_payment_id IS 'cobro_rel_id: the payment this line relates to';
+
+ALTER TABLE fns_third_parties ADD COLUMN IF NOT EXISTS province text;
+ALTER TABLE fns_third_parties ADD COLUMN IF NOT EXISTS country text;
+ALTER TABLE fns_third_parties ADD COLUMN IF NOT EXISTS country_id text;
+
+ALTER TABLE fns_room_blocks ADD COLUMN IF NOT EXISTS created_by text;
+ALTER TABLE fns_room_blocks ADD COLUMN IF NOT EXISTS updated_by text;
+COMMENT ON COLUMN fns_room_blocks.created_by IS 'FNS user id; names in fns_master_items kind = ''usuarios''';
+
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS company_id text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS company text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS company_code text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS company_tax_id text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS company_type text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS company_email text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS company_city text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS group_booking boolean;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS walk_in boolean;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS requested_by text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS created_by text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS no_show_count integer;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS amount_rooms numeric;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_id text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_full_name text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_nationality_id text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_sex text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_birth_date date;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_city text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_province text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS holder_notes text;
+ALTER TABLE fns_reservations ADD COLUMN IF NOT EXISTS trip_reason_id text;
+COMMENT ON COLUMN fns_reservations.company IS 'empresa: the company or travel agency the booking is for (nombre); company_id, code, tax id, type, email and city with it';
+COMMENT ON COLUMN fns_reservations.group_booking IS 'grupal: part of a group';
+COMMENT ON COLUMN fns_reservations.walk_in IS 'pasante: a walk-in (booking_type ''pasante'')';
+COMMENT ON COLUMN fns_reservations.requested_by IS 'solicitado_por: the person who asked for the booking';
+COMMENT ON COLUMN fns_reservations.created_by IS 'FNS user id who created it; names in fns_master_items kind = ''usuarios''';
+COMMENT ON COLUMN fns_reservations.amount_rooms IS 'importes.habitaciones: the rooms'' share of the total';
+COMMENT ON COLUMN fns_reservations.holder_notes IS 'observaciones of the holder';
+COMMENT ON COLUMN fns_reservations.holder_nationality_id IS 'FNS country id; names in fns_master_items kind = ''paises''';
+
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS room_type text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS room_room_type_id text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS room_room_type text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS offer text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS meal_plan text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS comment text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS no_show boolean;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS no_show_charge text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS closed boolean;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS status_code text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS children integer;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS children_price numeric;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS total numeric;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS checked_in_at timestamp;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS checked_out_at timestamp;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS block_id text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS account_id text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS channel_detail_id text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS daily_prices jsonb;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS cleaning jsonb;
+COMMENT ON COLUMN fns_reservation_rooms.room_type IS 'th_nombre: the room type booked (room_type_id)';
+COMMENT ON COLUMN fns_reservation_rooms.room_room_type IS 'habitacion_th_nombre: the type of the room assigned (can differ from the type booked: an upgrade)';
+COMMENT ON COLUMN fns_reservation_rooms.offer IS 'oferta_nombre: the rate (offer) booked';
+COMMENT ON COLUMN fns_reservation_rooms.meal_plan IS 'regimen_nombre: meal plan, e.g. Alojamiento y desayuno';
+COMMENT ON COLUMN fns_reservation_rooms.comment IS 'client_comentary: the booking''s note for this room, e.g. ''2 Adultos''';
+COMMENT ON COLUMN fns_reservation_rooms.status_code IS 'FNS status code of the room line (status), as FNS gives it';
+COMMENT ON COLUMN fns_reservation_rooms.total IS 'importes.total: this room''s amount';
+COMMENT ON COLUMN fns_reservation_rooms.daily_prices IS 'desglosePrecioDiario: price per night, when FNS sends it';
+COMMENT ON COLUMN fns_reservation_rooms.cleaning IS 'limpieza: housekeeping for the room, when FNS sends it';
+
+ALTER TABLE fns_reservation_guests ADD COLUMN IF NOT EXISTS province text;
+ALTER TABLE fns_reservation_guests ADD COLUMN IF NOT EXISTS preferences text;
+COMMENT ON COLUMN fns_reservation_guests.preferences IS 'preferencias: the guest''s preferences and notes';
+
+-- Gastro (restaurants, bars) per ticket (ventas/produccion.php, fuente gastro, grouped by day,
+-- outlet, ticket, user and cost centre). ventas/pos.php only has the products sold per day.
+CREATE TABLE IF NOT EXISTS fns_pos_tickets (
+    hotel_id    integer NOT NULL REFERENCES hotels ON DELETE CASCADE,
+    sale_date   date NOT NULL,
+    pos_id      text NOT NULL,   -- outlet; names in fns_master_items kind = 'pv'
+    ticket_id   text NOT NULL,   -- the ticket number, e.g. 75808
+    user_id     text NOT NULL,   -- who rang it up (FNS Gastro user id)
+    cc_id       text NOT NULL,   -- cost centre; names in fns_master_items kind = 'cc' (e.g. Restaurante, Propina)
+    subcc_id    text NOT NULL,   -- sub cost centre ('' when none), e.g. food or drinks
+    amount      numeric,         -- net of tax, in the hotel's currency
+    PRIMARY KEY (hotel_id, sale_date, pos_id, ticket_id, user_id, cc_id, subcc_id)
+);
+COMMENT ON TABLE fns_pos_tickets IS 'FNS Gastro (restaurant, bar) sales per ticket: day, outlet, ticket number, user who rang it up and amount net of tax by cost centre and sub cost centre (tips are their own cost centre). FNS has no products per ticket (fns_pos_sales has products per day). For one ticket with its total, tax, tip, invoice, payment method and customer: v_fns_gastro_tickets.';
+
+-- One row per Gastro ticket: the ticket report plus its accounting (production: amounts by line,
+-- tax and tip; invoices; payments).
+CREATE OR REPLACE VIEW v_fns_gastro_tickets WITH (security_invoker = true) AS
+WITH t AS (
+    SELECT hotel_id, ticket_id, min(sale_date) AS sale_date, min(pos_id) AS pos_id,
+           string_agg(DISTINCT user_id, ', ') AS user_ids, sum(amount) AS net_amount
+    FROM fns_pos_tickets GROUP BY hotel_id, ticket_id
+), prod AS (
+    SELECT e.hotel_id, substr(e.operational_ref, 2) AS ticket_id, min(e.entry_at)::date AS sale_date,
+           min(e.pos_id) AS pos_id, max(e.tax_id) AS tax_id,
+           -sum(l.amount) FILTER (WHERE l.side = 'debit') AS total,
+           sum(l.amount) FILTER (WHERE l.side = 'credit' AND l.tax_rate IS NOT NULL) AS tax,
+           sum(l.amount) FILTER (WHERE l.side = 'credit' AND l.tax_rate IS NULL AND l.cc_name ILIKE 'propina%') AS tip,
+           string_agg(l.description || ': ' || round(l.amount)::text, '; ' ORDER BY l.line_key)
+               FILTER (WHERE l.side = 'credit') AS lines
+    FROM fns_accounting_entries e
+    JOIN fns_accounting_lines l USING (hotel_id, book, entry_id)
+    WHERE e.book = 'production' AND e.origin = 'gastro' AND e.operational_ref LIKE 'G%'
+    GROUP BY e.hotel_id, substr(e.operational_ref, 2)
+), inv AS (
+    SELECT hotel_id, substr(operational_ref, 2) AS ticket_id,
+           string_agg(DISTINCT coalesce(invoice_code, document), ', ') AS invoices, max(tax_id) AS tax_id
+    FROM fns_accounting_entries
+    WHERE book = 'invoices' AND origin = 'gastro' AND operational_ref LIKE 'G%'
+    GROUP BY hotel_id, substr(operational_ref, 2)
+), pay AS (
+    SELECT e.hotel_id, substr(e.operational_ref, 2) AS ticket_id,
+           string_agg(DISTINCT e.payment_method, ', ') AS payment_methods,
+           string_agg(DISTINCT e.invoice_code, ', ') AS payment_invoices,
+           sum(l.amount) FILTER (WHERE l.side = 'credit') AS paid
+    FROM fns_accounting_entries e
+    JOIN fns_accounting_lines l USING (hotel_id, book, entry_id)
+    WHERE e.book = 'payments' AND e.origin = 'gastro' AND e.operational_ref LIKE 'G%'
+    GROUP BY e.hotel_id, substr(e.operational_ref, 2)
+), ids AS (
+    SELECT hotel_id, ticket_id FROM t UNION SELECT hotel_id, ticket_id FROM prod
+    UNION SELECT hotel_id, ticket_id FROM inv UNION SELECT hotel_id, ticket_id FROM pay
+)
+SELECT ids.hotel_id, ids.ticket_id,
+       coalesce(t.sale_date, prod.sale_date) AS sale_date,
+       coalesce(t.pos_id, prod.pos_id) AS pos_id,
+       pv.name AS outlet,
+       t.user_ids,
+       coalesce(t.net_amount, prod.total - coalesce(prod.tax, 0)) AS net_amount,  -- net of tax, tip included
+       prod.tax, prod.tip, prod.total, prod.lines,
+       coalesce(inv.invoices, pay.payment_invoices) AS invoices,
+       pay.payment_methods, pay.paid,
+       coalesce(inv.tax_id, prod.tax_id) AS customer_tax_id,
+       coalesce(tp.full_name, tp.name) AS customer
+FROM ids
+LEFT JOIN t USING (hotel_id, ticket_id)
+LEFT JOIN prod USING (hotel_id, ticket_id)
+LEFT JOIN inv USING (hotel_id, ticket_id)
+LEFT JOIN pay USING (hotel_id, ticket_id)
+LEFT JOIN fns_master_items pv ON pv.hotel_id = ids.hotel_id AND pv.kind = 'pv'
+     AND pv.item_id = coalesce(t.pos_id, prod.pos_id)
+LEFT JOIN fns_third_parties tp ON tp.hotel_id = ids.hotel_id AND tp.tax_id = coalesce(inv.tax_id, prod.tax_id);
+COMMENT ON VIEW v_fns_gastro_tickets IS 'One row per FNS Gastro (restaurant, bar) ticket: ticket number, date, outlet, user ids, net amount (net of tax, tip included), tax, tip, total (paid by the customer), its lines by category (e.g. Alimentación, Bebidas, Propina, INC tax), invoice number(s), payment method(s) and amount paid, and the customer. Find a ticket with ticket_id = ''75808''. FNS has no products, table or time per ticket.';
+
 -- Row-level security: the same per-hotel access as the other tables (04_hotel_access.sql).
 DO $$
 DECLARE
@@ -466,6 +662,7 @@ BEGIN
                              'fns_production', 'fns_sales_reservations', 'fns_sales_reservation_days',
                              'fns_pos_sales', 'fns_accounting_entries', 'fns_accounting_lines',
                              'fns_third_parties', 'fns_reservations', 'fns_reservation_rooms', 'fns_reservation_guests',
+                             'fns_pos_tickets',
                              'fns_room_blocks', 'fns_availability', 'fns_rates', 'fns_sync_runs'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS hotel_access ON %I', t);
@@ -479,7 +676,7 @@ GRANT SELECT ON fns_master_items, fns_exchange_rates, fns_revenue_daily, fns_pro
     fns_production, fns_sales_reservations, fns_sales_reservation_days, v_fns_reservation_revenue,
     fns_pos_sales, fns_accounting_entries, fns_accounting_lines, fns_third_parties,
     fns_reservations, fns_reservation_rooms, fns_reservation_guests, fns_room_blocks, fns_availability,
-    fns_rates TO pms_readonly;
+    fns_rates, fns_pos_tickets, v_fns_gastro_tickets TO pms_readonly;
 REVOKE ALL ON fns_sync_runs FROM pms_readonly;
 
 -- v_daily_kpis (02_views.sql) plus the FNS hotels' days from fns_revenue_daily, so get_kpis and

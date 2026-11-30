@@ -13,7 +13,7 @@ import pytest
 from fakes import FakeClient, text_reply
 from pms_agent.app import create_app
 from pms_agent.config import Settings
-from pms_agent.fns_hotels import FnsHotels, decrypt
+from pms_agent.fns_hotels import HISTORY_STEPS, FnsHotels, decrypt
 from pms_agent.users import UserDirectory
 from test_loop import toy_server
 
@@ -156,7 +156,7 @@ async def test_progress_of_a_running_import_and_import_now(site):
     assert now["state"] == "running" and now["current"]["backfill"]
     assert now["current"]["progress"] == {"step": "reservations", "steps_done": 4, "steps_total": 11, "calls": 30,
                                           "planned": 80, "rows": 1200, "failed": 0}
-    assert now["history"] == {"loaded": 1, "total": 8, "from": "2025-11-01"}
+    assert now["history"] == {"loaded": 1, "total": len(HISTORY_STEPS), "from": "2025-11-01"}
     assert now["last"]["status"] == "partial" and now["last"]["rows"] == 400
     assert now["last"]["errors"] == ["pos 2026-01-01..2026-01-30: HTTP 500"]
 

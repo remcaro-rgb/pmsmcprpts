@@ -132,7 +132,8 @@ REVENUE_COLUMNS = {
     "cribs": ("cunas", integer), "guests": ("pax", integer), "guests_total": ("pax_totales", integer),
     "adults": ("adultos", integer), "teens": ("adolescente", integer), "children": ("nino", integer),
     "babies": ("bebe", integer), "no_shows": ("reservas_noshow", integer),
-    "cancellations": ("canceladas", integer),
+    "cancellations": ("canceladas", integer), "rooms_unavailable": ("nodisponibles", integer),
+    "guests_complimentary": ("pax_sinprecio", integer),
 }
 
 
@@ -195,6 +196,20 @@ def production(payload: Any, prod_date: date, alojamiento_id: int, levels: int =
             for (c, s), a in sorted(totals.items())]
 
 
+def pos_tickets(payload: Any) -> list[dict]:
+    """Gastro sales per ticket: the production report (fuente gastro) grouped by day, outlet, ticket,
+    user, cost centre and sub cost centre. A cost centre without sub centres (tips) is one level
+    shorter, its amount in a one-element list; the sub centre is then ''."""
+    totals: dict[tuple, Decimal] = defaultdict(Decimal)
+    for path, amount in _leaves(payload):
+        if len(path) not in (5, 6) or not day(path[0]):
+            continue
+        sale_date, pos_id, ticket_id, user_id, cc_id = day(path[0]), *path[1:5]
+        totals[(sale_date, pos_id, ticket_id, user_id, cc_id, path[5] if len(path) == 6 else "")] += amount
+    return [{"sale_date": k[0], "pos_id": k[1], "ticket_id": k[2], "user_id": k[3], "cc_id": k[4], "subcc_id": k[5],
+             "amount": a} for k, a in sorted(totals.items())]
+
+
 def sales_reservations(payload: Any) -> tuple[list[dict], list[dict]]:
     reservations: dict[tuple, dict] = {}
     days: dict[tuple, dict] = {}
@@ -217,6 +232,7 @@ def sales_reservations(payload: Any) -> tuple[list[dict], list[dict]]:
             "channel": text(item.get("canal")), "guest_age": integer(item.get("edad")),
             "guest_gender": text(item.get("genero")), "nationality": text(item.get("nacionalidad")),
             "origin": text(item.get("procedencia")), "reason": text(item.get("motivo")),
+            "room_type_id": text(item.get("id_th")), "holder_id": text(item.get("id_titular")),
         })
         for d in values(item.get("dias")):
             if not isinstance(d, dict) or not day(d.get("fecha_produccion")):
@@ -256,14 +272,22 @@ def accounting(payload: Any, book: str) -> tuple[list[dict], list[dict], list[di
         if not isinstance(m, dict):
             continue
         entry_id = key(m.get("identificador")) or entry_key
+        invoice = m.get("factura") if isinstance(m.get("factura"), dict) else {}  # payments: the invoice settled
+        extra = m.get("adicionales") if isinstance(m.get("adicionales"), dict) and m.get("adicionales") else None
         entries.append({
             "book": book, "entry_id": entry_id, "entry_at": stamp(m.get("fecha")),
             "operational_ref": text(m.get("auxiliar_operativo")), "origin": text(m.get("origen")),
             "moneda_id": integer(m.get("moneda_id")), "currency": text(m.get("currency")),
             "tax_id": text(m.get("cif")), "document": text(m.get("documento")),
-            "invoice_id": text(m.get("factura_id")), "invoice_code": text(m.get("factura_codigo")),
-            "invoice_type": text(m.get("factura_tipo")), "payment_method_id": text(m.get("fp_id")),
+            "invoice_id": text(m.get("factura_id")) or text(invoice.get("factura_id")),
+            "invoice_code": text(m.get("factura_codigo")) or text(invoice.get("codigo")),
+            "invoice_type": text(m.get("factura_tipo")) or text(invoice.get("tipo_factura")),
+            "invoice_concept": text(invoice.get("concepto")), "invoice_date": day(invoice.get("fecha")),
+            "invoice_due": day(invoice.get("fecha_vencimiento")),
+            "payment_method_id": text(m.get("fp_id")),
             "payment_method": text(m.get("fp_codigo")), "account_type": text(m.get("tipocuenta")),
+            "element_id": text(m.get("elemento_id")), "pos_id": text(m.get("punto_de_venta_id")),
+            "source": text(m.get("fuente")), "extra": extra,
         })
         for side, source in (("debit", "debito"), ("credit", "credito")):
             for line_key, ln in items(m.get(source)):
@@ -275,6 +299,8 @@ def accounting(payload: Any, book: str) -> tuple[list[dict], list[dict], list[di
                     "amount": num(ln.get("importe")), "tax_base": num(ln.get("base")),
                     "tax_rate": num(ln.get("impuesto")), "cc_id": text(ln.get("cc")),
                     "cc_name": text(ln.get("cc_nombre")), "payment_method_id": text(ln.get("fp_id")),
+                    "subcc_id": text(ln.get("subcc")), "cc_code": text(ln.get("cc_codigo")),
+                    "account_type": text(ln.get("tipocuenta")), "related_payment_id": text(ln.get("cobro_rel_id")),
                 })
     for tax_id, t in items(payload.get("terceros")):
         if not isinstance(t, dict):
@@ -284,6 +310,8 @@ def accounting(payload: Any, book: str) -> tuple[list[dict], list[dict], list[di
             "full_name": text(t.get("nombrecompleto")), "document_type": text(t.get("tipo_documento")),
             "address": text(t.get("direccion")), "city": text(t.get("ciudad")),
             "email": text(t.get("email")), "country_iso": text(t.get("pais_iso")),
+            "province": text(t.get("provincia")), "country": text(t.get("pais_nombre")),
+            "country_id": text(t.get("pais_id")),
         })
     return entries, lines, parties
 
@@ -295,6 +323,38 @@ def _person(p: Any, prefix: str) -> dict:
     return {f"{prefix}_name": text(p.get("nombre")), f"{prefix}_surname": text(p.get("primerapellido")),
             f"{prefix}_email": text(p.get("email")), f"{prefix}_phone": text(p.get("telefono")),
             f"{prefix}_country": text(p.get("pais"))}
+
+
+def _holder(p: Any) -> dict:
+    """More of the holder than _person (no identity document number or address)."""
+    p = p if isinstance(p, dict) else {}
+    return {"holder_id": text(p.get("cliente_id")), "holder_full_name": text(p.get("nombrecompleto")),
+            "holder_nationality_id": text(p.get("nacionalidad")), "holder_sex": text(p.get("sexo")),
+            "holder_birth_date": day(p.get("fechanacimiento")),
+            "holder_city": text(p.get("ciudad")) or text(p.get("municipio")),
+            "holder_province": text(p.get("provincia")), "holder_notes": text(p.get("observaciones")),
+            "trip_reason_id": text(p.get("motivo_id"))}
+
+
+def _company(c: Any) -> dict:
+    """The company or travel agency a booking is for (empresa)."""
+    c = c if isinstance(c, dict) else {}
+    return {"company_id": text(c.get("empresa_id")), "company": text(c.get("nombre")),
+            "company_code": text(c.get("codigo")), "company_tax_id": text(c.get("cif")),
+            "company_type": text(c.get("tipo")), "company_email": text(c.get("email")),
+            "company_city": text(c.get("ciudad")) or text(c.get("municipio"))}
+
+
+def _children(ninos: Any) -> tuple[int | None, Decimal | None]:
+    rows = [n for n in values(ninos) if isinstance(n, dict)]
+    if not rows:
+        return None, None
+    return sum(integer(n.get("cantidad")) or 0 for n in rows), sum(num(n.get("precio")) or 0 for n in rows)
+
+
+def _json(v: Any) -> Any:
+    """A nested value kept as JSON when it has something in it."""
+    return v if isinstance(v, (dict, list)) and v else None
 
 
 def _done_at(inhouse: dict, name: str) -> datetime | None:
@@ -323,6 +383,7 @@ def _guests(loc: str, detail_id: str, huespedes: Any) -> list[dict]:
             "nationality_id": text(g.get("nacionalidad")), "country": text(g.get("pais")),
             "city": text(g.get("ciudad")) or text(g.get("municipio")),
             "email": text(g.get("email")), "phone": text(g.get("telefono")),
+            "province": text(g.get("provincia")), "preferences": text(g.get("preferencias")),
         })
     return rows
 
@@ -361,13 +422,23 @@ def reservations(payload: Any) -> tuple[list[dict], list[dict], list[dict]]:
             "checked_in_at": _done_at(inhouse, "Check In"), "checked_out_at": _done_at(inhouse, "Check Out"),
             "paid_at": _done_at(inhouse, "Cobrado"),
             **_person(b.get("cliente"), "client"), **_person(b.get("titular"), "holder"),
+            **_holder(b.get("titular")), **_company(b.get("empresa")),
             "special_conditions": text(info.get("special_condition")),
+            "group_booking": flag(info.get("grupal")), "walk_in": flag(info.get("pasante")),
+            "requested_by": text(info.get("solicitado_por")), "created_by": text(info.get("created_by")),
+            "no_show_count": integer(info.get("numero_noshow")), "amount_rooms": num(amounts.get("habitaciones")),
         }
         for detail_id, wrapper in items(b.get("details")):
             d = wrapper.get("detail") if isinstance(wrapper, dict) and isinstance(wrapper.get("detail"), dict) \
                 else wrapper
             if not isinstance(d, dict):
                 continue
+            room_inhouse = wrapper.get("inhouse") if isinstance(wrapper, dict) and isinstance(wrapper.get("inhouse"), dict) \
+                else {}
+            room_amounts = wrapper.get("importes") if isinstance(wrapper, dict) and isinstance(wrapper.get("importes"), dict) \
+                else {}
+            meal_plan = d.get("regimen_nombre")
+            children, children_price = _children(wrapper.get("ninos") if isinstance(wrapper, dict) else None)
             rooms[(loc, detail_id)] = {
                 "localizador": loc, "detail_id": detail_id, "reservation_id": integer(d.get("reservation_id")),
                 "room_type_id": text(d.get("tipo_habitacion_id")), "occupancy": integer(d.get("occupancy")),
@@ -377,6 +448,19 @@ def reservations(payload: Any) -> tuple[list[dict], list[dict], list[dict]]:
                 "departure": day(d.get("fecha_salida")), "nights": integer(d.get("noches")),
                 "room_id": text(d.get("habitacion_id")), "room": text(d.get("habitacion_nombre")),
                 "room_code": text(d.get("habitacion_codigo")),
+                "room_type": text(d.get("th_nombre")), "room_room_type_id": text(d.get("habitacion_th_id")),
+                "room_room_type": text(d.get("habitacion_th_nombre")), "offer": text(d.get("oferta_nombre")),
+                "meal_plan": text(meal_plan.get("nombre")) if isinstance(meal_plan, dict) else text(meal_plan),
+                "comment": text(d.get("client_comentary")), "no_show": flag(d.get("noshow")),
+                "no_show_charge": text(d.get("noshow_cargo")), "closed": flag(d.get("cerrado")),
+                "status_code": text(d.get("status")), "children": children, "children_price": children_price,
+                "total": num(room_amounts.get("total")),
+                "checked_in_at": _done_at(room_inhouse, "Check In"),
+                "checked_out_at": _done_at(room_inhouse, "Check Out"),
+                "block_id": text(d.get("bloque_id")), "account_id": text(d.get("cuenta_id")),
+                "channel_detail_id": text(d.get("detail_ch_id")),
+                "daily_prices": _json(d.get("desglosePrecioDiario")),
+                "cleaning": _json(wrapper.get("limpieza")) if isinstance(wrapper, dict) else None,
                 "guests": integer(wrapper.get("huespedes", {}).get("numero"))
                 if isinstance(wrapper, dict) and isinstance(wrapper.get("huespedes"), dict) else None,
             }
@@ -398,7 +482,8 @@ def blocks(payload: Any) -> list[dict]:
             "room_id": text(b.get("habitacion_id")), "room": text(b.get("nombre")),
             "start_date": day(b.get("fecha_inicio")), "end_date": day(b.get("fecha_fin")),
             "reason": text(b.get("razon")), "created_at": stamp(b.get("created_at")),
-            "updated_at": stamp(b.get("updated_at")),
+            "updated_at": stamp(b.get("updated_at")), "created_by": text(b.get("created_by")),
+            "updated_by": text(b.get("updated_by")),
         })
     return rows
 

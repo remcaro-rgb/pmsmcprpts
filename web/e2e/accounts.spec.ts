@@ -114,7 +114,7 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
   const card = page.getByTestId(`fns-hotel-${code}`);
   await expect(card).toContainText("E2E Hotel");
   await expect(card.getByTestId("fns-state")).toHaveText("Waiting to start");
-  await expect(card).toContainText("History: 0 of 8 parts loaded");
+  await expect(card).toContainText("History: 0 of 9 parts loaded");
   await expect(card.getByRole("button", { name: "Import now" })).toBeDisabled();
 
   // A code another hotel has is refused with the reason.

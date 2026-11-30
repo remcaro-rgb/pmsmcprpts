@@ -15,7 +15,7 @@ from fns_sync import store
 from fns_sync.client import FNSClient
 from fns_sync.config import Config
 from fns_sync.secret import decrypt, encrypt
-from fns_sync.sync import HISTORY_STEPS, Sync
+from fns_sync.sync import HISTORY_STEPS, STEPS, Sync
 
 ADMIN_URL = os.environ.get("PMS_TEST_ADMIN_URL")
 DSN = os.environ.get("PMS_TEST_DATABASE_URL")
@@ -169,11 +169,11 @@ def test_a_new_hotel_loads_its_history_with_progress(owner):
     assert store.loaded_steps(owner, hotel_id) == set(HISTORY_STEPS)
     # The progress grew call by call, and the finished run's says everything is done.
     assert seen and seen[0]["calls"] == 1 and seen[-1]["calls"] == len(result["calls"])
-    assert all(p["planned"] >= p["calls"] for p in seen) and seen[-1]["steps_total"] == 11
-    assert seen[0]["planned"] == len(result["calls"]) == 46  # the bar fills as planned
+    assert all(p["planned"] >= p["calls"] for p in seen) and seen[-1]["steps_total"] == len(STEPS)
+    assert seen[0]["planned"] == len(result["calls"]) == 52  # the bar fills as planned
     final = owner.execute("SELECT progress FROM pms.fns_sync_runs WHERE hotel_id = %s ORDER BY id DESC LIMIT 1",
                           (hotel_id,)).fetchone()[0]
-    assert final["steps_done"] == final["steps_total"] == 11 and final["rows"] == result["rows"] > 0
+    assert final["steps_done"] == final["steps_total"] == len(STEPS) and final["rows"] == result["rows"] > 0
 
 
 @db

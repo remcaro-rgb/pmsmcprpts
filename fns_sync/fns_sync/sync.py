@@ -29,10 +29,10 @@ BLOCKS_AHEAD_DAYS = 90
 AVAILABILITY_AHEAD_DAYS = 180
 # Steps of a run (for `run --only`): the most asked-about data first, the slow day-by-day report last.
 STEPS = ("master", "revenue", "production_cc", "sales_reservations", "reservations", "availability", "blocks",
-         "pos", "accounting", "exchange", "production")
+         "pos", "pos_tickets", "accounting", "exchange", "production")
 # Steps that load FNS_BACKFILL_DAYS of history the first time (then only the recent days).
-HISTORY_STEPS = ("revenue", "production_cc", "sales_reservations", "reservations", "pos", "accounting", "exchange",
-                 "production")
+HISTORY_STEPS = ("revenue", "production_cc", "sales_reservations", "reservations", "pos", "pos_tickets", "accounting",
+                 "exchange", "production")
 # How a finished import shows in the import log.
 LOG_LEVEL = {"ok": logging.INFO, "partial": logging.WARNING, "failed": logging.ERROR}
 # Calls in a row that may fail to connect before the run gives up (the API is down or blocking us).
@@ -243,6 +243,27 @@ class Sync:
         for d, _, payload in self._ranged("production", body, daily_from, end, max_days=1):
             save(payload, d, d)
 
+    def pos_tickets(self, conn, hotel_id: int, moneda_id: int, start: date, end: date, today: date) -> None:
+        """Gastro sales per ticket (the production report for fuente gastro, by day, outlet, ticket,
+        user and cost centre). Like production: the history in 30-day calls, the recent days one by
+        one, so a day without an exchange rate yet is read again on the next nights."""
+        body = lambda a, b: {"filter": self._filter(  # noqa: E731
+            alojamiento_id=self.cfg.alojamiento_id, central_id=self.cfg.central, start_date=iso(a),
+            end_date=iso(b), moneda_id=moneda_id, impuesto=0, fecha_simulacion=iso(today), fuente="gastro",
+            total=0), "group": ["dia", "punto_de_venta_id", "id", "usuario_id", "cc_id", "subcc_id"]}
+
+        def save(payload, a: date, b: date) -> None:
+            self._stored(store.save(conn, "fns_pos_tickets", hotel_id, parse.pos_tickets(payload),
+                                    ("hotel_id", "sale_date", "pos_id", "ticket_id", "user_id", "cc_id", "subcc_id"),
+                                    delete=("sale_date BETWEEN %s AND %s", (a, b))))
+
+        daily_from = max(start, today - timedelta(days=self.cfg.refresh_days))
+        for a, b, payload in self._ranged("pos_tickets", body, start, min(end, daily_from - timedelta(days=1)),
+                                          max_days=CHUNK_DAYS):
+            save(payload, a, b)
+        for d, _, payload in self._ranged("pos_tickets", body, daily_from, end, max_days=1):
+            save(payload, d, d)
+
     def sales_reservations(self, conn, hotel_id: int, start: date, end: date) -> None:
         body = lambda a, b: {"filter": self._filter(  # noqa: E731
             alojamiento_id=self.cfg.alojamiento_id, start_date=iso(a), end_date=iso(b))}
@@ -328,7 +349,9 @@ class Sync:
                 "reservations": len(RESERVATION_STATES) * parts(start, end),
                 "availability": parts(start, end), "blocks": parts(start, end),
                 "exchange": targets * parts(start, end),
-                "production": (1 if start < daily_from else 0) + parts(daily_from, end, 1)}.get(step, 1)
+                "production": (1 if start < daily_from else 0) + parts(daily_from, end, 1),
+                "pos_tickets": parts(start, min(end, daily_from - timedelta(days=1))) + parts(daily_from, end, 1),
+                }.get(step, 1)
 
     # --- an earlier range ---------------------------------------------------------------------------
 
@@ -339,7 +362,7 @@ class Sync:
         targets = len([t for t in self.cfg.exchange_to if t != self.cfg.moneda_id]) if self.cfg.moneda_id \
             else max(len(self.cfg.exchange_to) - 1, 1)
         calls = {"revenue": 1, "production_cc": 1, "sales_reservations": 1,
-                 "reservations": len(RESERVATION_STATES) * parts, "pos": 1, "accounting": 3,
+                 "reservations": len(RESERVATION_STATES) * parts, "pos": 1, "pos_tickets": parts, "accounting": 3,
                  "exchange": targets * parts, "production": 1}
         return {s: n for s, n in calls.items() if not only or s in only}
 
@@ -375,6 +398,7 @@ class Sync:
             "sales_reservations": lambda: self.sales_reservations(conn, hotel_id, start, end),
             "reservations": lambda: self.reservations(conn, hotel_id, start, end),
             "pos": lambda: self.pos(conn, hotel_id, start, end),
+            "pos_tickets": lambda: self.pos_tickets(conn, hotel_id, ctx["moneda_id"], start, end, today),
             "accounting": lambda: self.accounting(conn, hotel_id, start, end),
             "exchange": lambda: self.exchange(conn, ctx["moneda_id"], start, end),
             "production": lambda: self.production(conn, hotel_id, ctx["moneda_id"], start, end, today),
@@ -457,6 +481,7 @@ class Sync:
             "availability": (today, ahead(min(cfg.forward_days, AVAILABILITY_AHEAD_DAYS))),
             "blocks": (refresh_from, ahead(BLOCKS_AHEAD_DAYS)),
             "pos": (since("pos"), today),
+            "pos_tickets": (since("pos_tickets"), today),
             "accounting": (since("accounting"), today),
             "exchange": (since("exchange"), today),
             "production": (since("production"), today),
@@ -471,6 +496,7 @@ class Sync:
             "availability": lambda: self.availability(conn, hotel_id, *ranges["availability"]),
             "blocks": lambda: self.blocks(conn, hotel_id, *ranges["blocks"]),
             "pos": lambda: self.pos(conn, hotel_id, *ranges["pos"]),
+            "pos_tickets": lambda: self.pos_tickets(conn, hotel_id, ctx["moneda_id"], *ranges["pos_tickets"], today),
             "accounting": lambda: self.accounting(conn, hotel_id, *ranges["accounting"]),
             "exchange": lambda: self.exchange(conn, ctx["moneda_id"], *ranges["exchange"]),
             "production": lambda: self.production(conn, hotel_id, ctx["moneda_id"], *ranges["production"], today),

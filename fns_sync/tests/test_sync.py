@@ -4,14 +4,16 @@ called and stored, the data obeys per-hotel access, and the agent's tools can re
 import os
 from dataclasses import replace
 from datetime import date, timedelta
+from decimal import Decimal
 
 import psycopg
 import pytest
 
 from fake_fns import PASSWORD, USER, FakeFNS
+from fns_sync import store
 from fns_sync.client import ENDPOINTS, FNSClient
 from fns_sync.config import Config
-from fns_sync.sync import Sync
+from fns_sync.sync import HISTORY_STEPS, Sync
 
 ADMIN_URL = os.environ.get("PMS_TEST_ADMIN_URL")
 DSN = os.environ.get("PMS_TEST_DATABASE_URL")
@@ -45,7 +47,7 @@ def counts(conn) -> dict[str, int]:
     tables = ["fns_master_items", "fns_revenue_daily", "fns_production_cc", "fns_production", "fns_sales_reservations",
               "fns_sales_reservation_days", "fns_pos_sales", "fns_accounting_entries", "fns_accounting_lines",
               "fns_third_parties", "fns_reservations", "fns_reservation_rooms", "fns_reservation_guests",
-              "fns_room_blocks", "fns_availability",
+              "fns_room_blocks", "fns_availability", "fns_pos_tickets",
               "fns_rates"]
     return {t: conn.execute(f"SELECT count(*) FROM pms.{t} t JOIN pms.hotels h ON h.id = t.hotel_id "
                             "WHERE h.alojamiento_id = %s", (ALOJ,)).fetchone()[0] for t in tables}
@@ -64,7 +66,8 @@ def test_first_import_calls_every_method_and_stores_it(owner):
     assert {p for p, _ in fake.calls} == set(ENDPOINTS.values())
     # Neither the master list the API refused nor the latest days without an exchange rate fail the run.
     failed = [c["window"] for c in result["calls"] if not c.get("ok")]
-    assert failed == ["usuariosGastro"] + [f"{d}..{d}" for d in (TODAY - timedelta(days=1), TODAY)]
+    latest = [f"{d}..{d}" for d in (TODAY - timedelta(days=1), TODAY)]
+    assert failed == ["usuariosGastro"] + latest + latest  # tickets, then production by channel
     # One call per method for the whole history, except the API's 30-day searches, exchange rates
     # (30-day parts: a year at once stalls the API) and the recent days of the production report
     # (one each, so they stay daily).
@@ -73,7 +76,9 @@ def test_first_import_calls_every_method_and_stores_it(owner):
         per_path[path] = per_path.get(path, 0) + 1
     assert per_path == {
         "/v1/maestros/alojamiento.php": 20, "/v1/maestros/cambio.php": 2, "/v1/ventas/revenue.php": 1,
-        "/v1/ventas/produccion_cc.php": 1, "/v1/ventas/produccion.php": 1 + CFG.refresh_days + 1,
+        # Production by channel (the history at once, then day by day) and per Gastro ticket (the
+        # history in 30-day parts, then day by day).
+        "/v1/ventas/produccion_cc.php": 1, "/v1/ventas/produccion.php": (1 + CFG.refresh_days + 1) + (2 + CFG.refresh_days + 1),
         "/v1/custom/ventas1.php": 1, "/v1/ventas/pos.php": 1, "/v1/contabilidad/cobros.php": 1,
         "/v1/contabilidad/facturacion.php": 1, "/v1/contabilidad/produccion.php": 1,
         "/v1/reservas/listado.php": 3 * 2, "/v1/reservas/bloqueos.php": 4, "/v1/disponibilidad/consulta.php": 2}
@@ -106,6 +111,13 @@ def test_first_import_calls_every_method_and_stores_it(owner):
                          "(hotel_id, localizador, detail_id) WHERE r.localizador = '4882407816' "
                          "GROUP BY r.room, r.guests").fetchone()
     assert stay == ("204", 2, "Jorge Prieto, Lucía Prieto")
+    # A restaurant ticket: per-ticket sales plus its accounting (production lines, payment, invoice).
+    ticket = owner.execute("SELECT outlet, user_ids, net_amount, tax, tip, total, payment_methods, paid, invoices, "
+                           "customer FROM pms.v_fns_gastro_tickets WHERE ticket_id = '75808'").fetchone()
+    assert ticket == ("Restaurante", "132", Decimal("183333.666667"), 13333, 16667, 196667, "VISA", 196667,
+                      "POSR19841", "John Doe"), ticket
+    assert "Alimentación: 166667" in owner.execute(
+        "SELECT lines FROM pms.v_fns_gastro_tickets WHERE ticket_id = '75808'").fetchone()[0]
     # Requests follow the spec: reservation searches stay within 30 days; amounts net of tax.
     for path, body in fake.calls:
         f = body.get("filter", body)
@@ -251,7 +263,7 @@ def test_an_earlier_range_is_loaded_in_as_few_calls_as_the_api_allows(owner):
         for path, _ in fake.calls:
             per_path[path] = per_path.get(path, 0) + 1
         assert per_path == {
-            "/v1/ventas/revenue.php": 1, "/v1/ventas/produccion_cc.php": 1, "/v1/ventas/produccion.php": 1,
+            "/v1/ventas/revenue.php": 1, "/v1/ventas/produccion_cc.php": 1, "/v1/ventas/produccion.php": 1 + 3,
             "/v1/custom/ventas1.php": 1, "/v1/ventas/pos.php": 1, "/v1/contabilidad/cobros.php": 1,
             "/v1/contabilidad/facturacion.php": 1, "/v1/contabilidad/produccion.php": 1,
             "/v1/reservas/listado.php": 3 * 3, "/v1/maestros/cambio.php": 3}
@@ -271,7 +283,7 @@ def test_an_earlier_range_is_loaded_in_as_few_calls_as_the_api_allows(owner):
         assert rates == 65
         steps = owner.execute("SELECT step, history_from FROM pms.fns_sync_steps s JOIN pms.hotels h "
                               "ON h.id = s.hotel_id WHERE h.alojamiento_id = %s", (ALOJ,)).fetchall()
-        assert {d for _, d in steps} == {start} and len(steps) == 8
+        assert {d for _, d in steps} == {start} and len(steps) == len(HISTORY_STEPS)
         # Loading it again changes nothing; ranges that reach today are the daily import's.
         s.history(owner, start, end, today=TODAY)
         assert counts(owner) == n
@@ -279,3 +291,20 @@ def test_an_earlier_range_is_loaded_in_as_few_calls_as_the_api_allows(owner):
             s.history(owner, TODAY - timedelta(days=5), TODAY, today=TODAY)
     finally:
         owner.execute("DELETE FROM pms.fns_exchange_rates WHERE rate_date BETWEEN %s AND %s", (start, end))
+
+
+def test_new_fields_reload_the_history_once(owner):
+    # Steps whose rows gained fields load their history again with the next import, once.
+    sync()[0].run(owner, today=TODAY)
+    hotel_id = owner.execute("SELECT id FROM pms.hotels WHERE alojamiento_id = %s", (ALOJ,)).fetchone()[0]
+    reloaded = {"reservations", "accounting", "sales_reservations", "revenue"}
+    assert reloaded <= store.loaded_steps(owner, hotel_id)
+    owner.execute("DELETE FROM pms.fns_schema_changes WHERE name = 'all-fields-2026-12'")  # as before this version
+    owner.commit()
+    store.ensure_schema(owner)
+    assert not reloaded & store.loaded_steps(owner, hotel_id)
+    assert {"pos", "production"} <= store.loaded_steps(owner, hotel_id)
+    again = sync()[0].run(owner, today=TODAY)
+    assert again["backfill"] and reloaded <= store.loaded_steps(owner, hotel_id)
+    store.ensure_schema(owner)  # applied once: the next start forgets nothing
+    assert reloaded <= store.loaded_steps(owner, hotel_id)

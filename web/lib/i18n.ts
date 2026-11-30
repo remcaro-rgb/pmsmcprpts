@@ -354,7 +354,7 @@ const en = {
   fnsSteps: {
     master: "Master data", revenue: "Revenue by day", production_cc: "Revenue by cost centre",
     sales_reservations: "Sales by reservation", reservations: "Reservations", availability: "Availability and rates",
-    blocks: "Room blocks", pos: "Point of sale", accounting: "Accounting", exchange: "Exchange rates",
+    blocks: "Room blocks", pos: "Point of sale", pos_tickets: "Point of sale tickets", accounting: "Accounting", exchange: "Exchange rates",
     production: "Production by channel", "": "Finishing",
   } as Record<string, string>,
   fnsStepOf: (n: number, total: number) => `step ${n} of ${total}`,
@@ -738,7 +738,7 @@ const es: Messages = {
   fnsSteps: {
     master: "Datos maestros", revenue: "Ingresos por día", production_cc: "Ingresos por centro de costo",
     sales_reservations: "Ventas por reserva", reservations: "Reservas", availability: "Disponibilidad y tarifas",
-    blocks: "Bloqueos", pos: "Punto de venta", accounting: "Contabilidad", exchange: "Tasas de cambio",
+    blocks: "Bloqueos", pos: "Punto de venta", pos_tickets: "Tiquetes de punto de venta", accounting: "Contabilidad", exchange: "Tasas de cambio",
     production: "Producción por canal", "": "Terminando",
   } as Record<string, string>,
   fnsStepOf: (n: number, total: number) => `paso ${n} de ${total}`,
