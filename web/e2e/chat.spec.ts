@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { CHAT_LIMIT } from "../playwright.config";
 
 /** Opens the site and waits until it's interactive (the key figures load after hydration). */
 async function open(page: Page) {
@@ -591,10 +592,10 @@ test.describe("light and dark colors", () => {
 });
 
 test("rate-limits chat messages and says when to retry", async ({ request }) => {
-  // The test server allows 20 messages per 10 minutes per client; earlier tests used some.
+  // The test server allows CHAT_LIMIT messages per 10 minutes per client; earlier tests used some.
   let status = 200;
   let body: { detail?: string } = {};
-  for (let i = 0; i < 21 && status !== 429; i++) {
+  for (let i = 0; i <= CHAT_LIMIT && status !== 429; i++) {
     const r = await request.post("/api/chat", { data: { message: "" } }); // rejected by the agent, still counted
     status = r.status();
     if (status === 429) body = await r.json();
