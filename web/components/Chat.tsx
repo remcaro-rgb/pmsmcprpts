@@ -27,9 +27,12 @@ import UserMenu from "./UserMenu";
 
 const HOTEL_KEY = "pms_hotel";
 const PERIOD_KEY = "pms_period";
+// The last key figures, per user and period: shown at once on the next visit while fresh ones load.
+const OVERVIEW_KEY = (user: string | null, period: string) => `pms_overview:${user ?? ""}:${period}`;
 
-type Recognition = { lang: string; interimResults: boolean; start: () => void; stop: () => void;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null; onend: (() => void) | null };
+type Recognition = { lang: string; interimResults: boolean; continuous: boolean; start: () => void; stop: () => void;
+  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onend: (() => void) | null; onerror: ((e: { error?: string }) => void) | null };
 type RecognitionCtor = new () => Recognition;
 
 function speechRecognition(): RecognitionCtor | null {
@@ -116,20 +119,40 @@ export default function Chat({
     }
   }
 
+  function showOverview(hotels: HotelOverview[]) {
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem(HOTEL_KEY);
+    } catch {}
+    setOverview(hotels);
+    setHotel((current) =>
+      hotels.find((h) => h.hotel_code === current)?.hotel_code ??
+      hotels.find((h) => h.hotel_code === saved)?.hotel_code ??
+      hotels[0]?.hotel_code ??
+      null,
+    );
+  }
+
   async function loadOverview(forPeriod: Period = period) {
     setOverviewFailed(false);
+    let cached = false;
+    try {
+      const last = localStorage.getItem(OVERVIEW_KEY(user, forPeriod));
+      if (last) {
+        showOverview(JSON.parse(last) as HotelOverview[]);
+        cached = true;
+      }
+    } catch {}
     try {
       const res = await fetch(`/api/overview?period=${forPeriod}`, { cache: "no-store" });
       if (!res.ok) throw new Error(String(res.status));
       const hotels: HotelOverview[] = (await res.json()).hotels ?? [];
-      let saved: string | null = null;
+      showOverview(hotels);
       try {
-        saved = localStorage.getItem(HOTEL_KEY);
+        localStorage.setItem(OVERVIEW_KEY(user, forPeriod), JSON.stringify(hotels));
       } catch {}
-      setOverview(hotels);
-      setHotel(hotels.find((h) => h.hotel_code === saved)?.hotel_code ?? hotels[0]?.hotel_code ?? null);
     } catch {
-      setOverviewFailed(true);
+      if (!cached) setOverviewFailed(true);
     }
   }
 
@@ -157,15 +180,24 @@ export default function Chat({
     }
     const rec = new Ctor();
     rec.lang = INTL_LOCALE[locale];
-    rec.interimResults = false;
+    // Partial results too: Safari on iPhone often sends no final one without them, so nothing
+    // reached the box. The words show as they're recognised, after what was already typed.
+    rec.interimResults = true;
+    rec.continuous = false;
+    const before = input.trim();
     rec.onresult = (e) => {
-      const said = Array.from(e.results).map((r) => r[0].transcript).join(" ").trim();
-      if (said) setInput((v) => (v.trim() ? `${v.trim()} ${said}` : said));
+      const said = Array.from(e.results).map((r) => r[0]?.transcript ?? "").join(" ").replace(/\s+/g, " ").trim();
+      if (said) setInput(before ? `${before} ${said}` : said);
     };
+    rec.onerror = () => setListening(false);
     rec.onend = () => setListening(false);
     recognitionRef.current = rec;
     setListening(true);
-    rec.start();
+    try {
+      rec.start();
+    } catch {
+      setListening(false); // e.g. already listening, or the microphone was refused
+    }
   }
 
   useEffect(() => {
@@ -445,7 +477,7 @@ export default function Chat({
           className="flex-1 overflow-y-auto"
         >
           {messages.length === 0 ? (
-            <Home name={name} hotel={current} failed={overviewFailed} period={period} onPeriod={pickPeriod} onAsk={send} onRetry={() => loadOverview()} />
+            <Home name={name} user={user} hotel={current} failed={overviewFailed} period={period} onPeriod={pickPeriod} onAsk={send} onRetry={() => loadOverview()} />
           ) : (
             <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
               {messages.map((m, i) =>

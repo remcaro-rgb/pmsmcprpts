@@ -74,7 +74,7 @@ export default function AlertsBell({ hotel, onAsk }: { hotel: HotelOverview | nu
         )}
       </button>
       {open && (
-        <div className="absolute right-0 top-11 z-40 w-80 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg dark:border-stone-700 dark:bg-stone-900" data-testid="alerts">
+        <div className="fixed inset-x-3 top-16 z-40 max-h-[70vh] overflow-y-auto rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 dark:border-stone-700 dark:bg-stone-900" data-testid="alerts">
           <p className="px-3 pb-1 pt-1.5 text-xs font-bold uppercase tracking-wider text-stone-500">{t.alertsTitle} · {hotel.name}</p>
           {alerts.length === 0 ? (
             <p className="px-3 py-2 text-sm text-stone-600 dark:text-stone-400">{t.noAlerts}</p>

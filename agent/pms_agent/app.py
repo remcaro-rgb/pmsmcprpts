@@ -250,13 +250,20 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     reports = Reports(settings, store, agent, daily.zone)
     background: set[asyncio.Task] = set()  # reports being sent on request
 
+    async def prepare() -> str:
+        """The day's recommendations, then the key figures, for everyone who looked lately (after
+        the nightly import), so the first visit of the day doesn't wait for either."""
+        made = await daily.prepare()
+        users = {owner or None for owner, _, _ in store.recommendation_readers()}
+        return f"{made} recommendations, key figures for {await overviews.warm(users)} users"
+
     async def morning() -> str:
         return f"{await digest.send_all()} daily emails, {await reports.run_due()} reports"
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        tasks = [asyncio.create_task(every_day(daily.zone, settings.prepare_time, daily.prepare,
-                                               "preparing recommendations"))]
+        tasks = [asyncio.create_task(every_day(daily.zone, settings.prepare_time, prepare,
+                                               "preparing recommendations and key figures"))]
         if digest.available:
             tasks.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning,
                                                        "daily email and reports")))

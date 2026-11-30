@@ -111,3 +111,39 @@ def test_next_run():
     assert next_run(datetime(2026, 10, 24, 4, 0, tzinfo=zone), "05:00") == datetime(2026, 10, 24, 5, 0, tzinfo=zone)
     assert next_run(datetime(2026, 10, 24, 6, 0, tzinfo=zone), "05:00") == datetime(2026, 10, 25, 5, 0, tzinfo=zone)
     assert next_run(datetime(2026, 10, 24, 6, 0, tzinfo=zone), "nope").hour == 7
+
+
+@pytest.mark.anyio
+async def test_key_figures_come_at_once_and_refresh_in_the_background(monkeypatch):
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from pms_agent import recommend
+    from pms_agent.recommend import Overviews
+
+    calls = []
+
+    class Session:
+        async def call_tool(self, name, args):
+            calls.append(args)
+            return SimpleNamespace(is_error=False, structured_content={"n": len(calls)}, content=[])
+
+    @contextlib.asynccontextmanager
+    async def mcp(user):
+        yield Session()
+
+    clock = [1000.0]
+    monkeypatch.setattr(recommend.time, "monotonic", lambda: clock[0])
+    overviews = Overviews(SimpleNamespace(_mcp=mcp))
+    assert await overviews.get("ann", None, "mtd") == {"n": 1}          # first time: fetched
+    clock[0] += 60
+    assert await overviews.get("ann", None, "mtd") == {"n": 1} and len(calls) == 1  # fresh: cached
+    clock[0] += Overviews.TTL
+    assert await overviews.get("ann", None, "mtd") == {"n": 1}          # stale: at once...
+    await asyncio.sleep(0)
+    await asyncio.gather(*overviews.refreshing.values())
+    assert len(calls) == 2 and await overviews.get("ann", None, "mtd") == {"n": 2}  # ...refreshed behind
+    clock[0] += Overviews.STALE + 1
+    assert await overviews.get("ann", None, "mtd") == {"n": 3}          # too old: waits for fresh ones
+    assert await overviews.warm(["bob", None]) == 2 and len(calls) == 5

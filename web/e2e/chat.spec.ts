@@ -186,6 +186,28 @@ test("the bell lists the hotel's alerts", async ({ page }) => {
   }
 });
 
+test("on the next visit the key figures and recommendations show while fresh ones load", async ({ page }) => {
+  await open(page);
+  await expect(page.getByTestId("recommendations").getByRole("listitem").first()).toBeVisible();
+  // Make both requests slow: what was seen last shows at once anyway.
+  await page.route(/\/api\/(overview|recommendations)/, async (route) => {
+    await new Promise((r) => setTimeout(r, 4000));
+    await route.continue();
+  });
+  await page.reload();
+  await expect(page.getByTestId("kpis")).toBeVisible({ timeout: 1500 });
+  await expect(page.getByTestId("recommendations").getByRole("listitem").first()).toBeVisible({ timeout: 1500 });
+});
+
+test("on phones the alerts fit on screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  await page.getByRole("button", { name: /^Alerts/ }).click();
+  const box = await page.getByTestId("alerts").boundingBox();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(390);
+});
+
 test("a key figure asks about itself", async ({ page }) => {
   await open(page);
   await page.getByTestId("kpis").getByRole("button", { name: /Arrivals · Departures/ }).click();

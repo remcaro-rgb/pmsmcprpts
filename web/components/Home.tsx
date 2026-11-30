@@ -138,6 +138,7 @@ function Questions({ hotelName, onAsk }: { hotelName: string; onAsk: (q: string)
 /** The welcome screen: the day's key figures, recommendations and questions to start from. */
 export default function Home({
   name,
+  user = null,
   hotel,
   failed,
   period,
@@ -146,6 +147,7 @@ export default function Home({
   onRetry,
 }: {
   name: string | null;
+  user?: string | null; // the signed-in user, whose last recommendations are kept on this device
   hotel: HotelOverview | null; // null while loading
   failed: boolean;
   period: Period;
@@ -196,7 +198,7 @@ export default function Home({
         <KpiSkeleton />
       )}
 
-      <Recommendations hotel={hotel?.hotel_code ?? null} ready={!!hotel || failed} onAsk={onAsk} />
+      <Recommendations user={user} hotel={hotel?.hotel_code ?? null} ready={!!hotel || failed} onAsk={onAsk} />
 
       {(hotel || failed) && <Questions hotelName={hotelName || t.hotel} onAsk={onAsk} />}
     </div>

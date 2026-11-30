@@ -27,6 +27,30 @@ function load(locale: Locale, hotel: string | null): Promise<Day> {
   return p;
 }
 
+// Today's recommendations as last seen, per user, language and hotel: shown at once on the next
+// visit while the request confirms them.
+const STORE_KEY = (user: string | null, key: string) => `pms_recs:${user ?? ""}:${key}`;
+
+function today(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function remembered(user: string | null, key: string): Day | null {
+  try {
+    const day = JSON.parse(localStorage.getItem(STORE_KEY(user, key)) ?? "null") as Day | null;
+    return day && day.generated_at?.slice(0, 10) === today() ? day : null;
+  } catch {
+    return null;
+  }
+}
+
+function remember(user: string | null, key: string, day: Day) {
+  try {
+    localStorage.setItem(STORE_KEY(user, key), JSON.stringify(day));
+  } catch {}
+}
+
 const IMPACT = {
   money: "bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-400",
   risk: "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-400",
@@ -40,10 +64,12 @@ function hhmm(iso: string): string {
 /** "Recomendaciones del día": choosing one asks the agent for its analysis; each takes a thumbs up
  * or down and can be marked done. */
 export default function Recommendations({
+  user = null,
   hotel,
   ready,
   onAsk,
 }: {
+  user?: string | null;
   hotel: string | null;
   ready: boolean; // the hotel is known (or the key figures failed)
   onAsk: (question: string) => void;
@@ -56,14 +82,20 @@ export default function Recommendations({
   useEffect(() => {
     if (!ready) return;
     let cancelled = false;
+    const last = remembered(user, key);
+    if (last) setState((s) => (s.key === key && s.day ? s : { key, day: last, failed: false }));
     load(locale, hotel).then(
-      (day) => !cancelled && setState({ key, day, failed: false }),
-      () => !cancelled && setState({ key, day: null, failed: true }),
+      (day) => {
+        if (cancelled) return;
+        remember(user, key, day);
+        setState({ key, day, failed: false });
+      },
+      () => !cancelled && !last && setState({ key, day: null, failed: true }),
     );
     return () => {
       cancelled = true;
     };
-  }, [locale, hotel, ready, key, attempt]);
+  }, [locale, hotel, ready, key, attempt, user]);
 
   const current = state.key === key ? state : { day: null, failed: false };
 
@@ -72,6 +104,7 @@ export default function Recommendations({
     const recommendations = current.day.recommendations.map((r, j) => (j === i ? { ...r, ...change } : r));
     const day = { ...current.day, recommendations };
     loaded.set(key, Promise.resolve(day));
+    remember(user, key, day);
     setState({ key, day, failed: false });
     fetch("/api/feedback", {
       method: "POST",
