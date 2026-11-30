@@ -5,6 +5,7 @@ import type { Recommendation } from "@/lib/home";
 import type { Locale } from "@/lib/i18n";
 import { Icon } from "./Icons";
 import { useI18n } from "./I18n";
+import { useResume } from "./useResume";
 
 type Day = { generated_at: string; recommendations: Recommendation[] };
 
@@ -78,6 +79,12 @@ export default function Recommendations({
   const key = `${locale}:${hotel ?? ""}`;
   const [state, setState] = useState<{ key: string; day: Day | null; failed: boolean }>({ key, day: null, failed: false });
   const [attempt, setAttempt] = useState(0);
+  // Reopened from the background (the home-screen app stays open for days): ask again, as the day's
+  // may be new.
+  useResume(() => {
+    loaded.clear();
+    setAttempt((a) => a + 1);
+  });
 
   useEffect(() => {
     if (!ready) return;

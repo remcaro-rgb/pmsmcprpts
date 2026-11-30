@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { isLocale } from "@/lib/i18n";
-import { THEME_COOKIE, type Theme } from "@/lib/theme";
+import { THEME_COLOR, THEME_COOKIE, type Theme } from "@/lib/theme";
 import { Icon } from "./Icons";
 import { useI18n } from "./I18n";
 
@@ -82,6 +82,7 @@ export default function UserMenu({
     setTheme(next);
     document.documentElement.classList.toggle("dark", next === "dark");
     document.cookie = `${THEME_COOKIE}=${next}; path=/; max-age=31536000; samesite=lax`;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", THEME_COLOR[next]);
   }
 
   const item = "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-stone-100 dark:hover:bg-stone-800";

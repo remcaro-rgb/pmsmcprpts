@@ -39,7 +39,7 @@ export default function ReportDialog({
       role="dialog"
       aria-modal="true"
       aria-label={t.saveReport}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 sm:items-center"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:items-center"
       onMouseDown={(e) => e.target === e.currentTarget && onClose()}
     >
       <form

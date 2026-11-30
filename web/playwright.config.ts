@@ -17,6 +17,9 @@ const ACCOUNTS_AGENT_PORT = 8104;
 const ACCOUNTS_WEB_PORT = 3102;
 const SERVICE_TOKEN = "e2e-service-token-0123456789abcdef0123";
 export const ACCOUNTS_ADMIN = { email: "admin@accounts.test", password: "admin-password-e2e" };
+// Chat messages the test site takes per client in 10 minutes: room for every chat test's messages
+// (chat.spec.ts sends about 20), with the last test going over it on purpose.
+export const CHAT_LIMIT = 30;
 
 export default defineConfig({
   testDir: "e2e",
@@ -46,7 +49,7 @@ export default defineConfig({
       url: `http://127.0.0.1:${WEB_PORT}`,
       env: {
         AGENT_URL: `http://127.0.0.1:${AGENT_PORT}`, PORT: String(WEB_PORT), HOSTNAME: "127.0.0.1",
-        CHAT_RATE_LIMIT: "20/600",
+        CHAT_RATE_LIMIT: `${CHAT_LIMIT}/600`,
       },
       reuseExistingServer: !process.env.CI,
     },

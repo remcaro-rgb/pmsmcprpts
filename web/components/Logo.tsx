@@ -2,6 +2,8 @@
 // stay sharp at any size.
 
 export const BRAND_BLUE = "#0468BF";
+// The name under the icon when the site is added to a phone's home screen (short, or iOS cuts it).
+export const BRAND_NAME = "goliatt";
 
 /** The "g" with its smile and tick, white on a blue rounded square. */
 export function GoliattMark({ className = "size-8" }: { className?: string }) {
