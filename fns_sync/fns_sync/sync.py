@@ -279,12 +279,15 @@ class Sync:
                                               optional=state != "Todas", max_days=CHUNK_DAYS):
                 if payload is None:
                     continue
-                bookings, rooms = parse.reservations(payload)
+                bookings, rooms, guests = parse.reservations(payload)
                 now = datetime.now().astimezone()
                 n = store.save(conn, "fns_reservations", hotel_id, [{**r, "fetched_at": now} for r in bookings],
                                ("hotel_id", "localizador"))
+                these = ("localizador = ANY(%s)", ([r["localizador"] for r in bookings],))
                 store.save(conn, "fns_reservation_rooms", hotel_id, rooms, ("hotel_id", "localizador", "detail_id"),
-                           delete=("localizador = ANY(%s)", ([r["localizador"] for r in bookings],)))
+                           delete=these)
+                store.save(conn, "fns_reservation_guests", hotel_id, guests,
+                           ("hotel_id", "localizador", "detail_id", "guest_id"), delete=these)
                 self._stored(n)
 
     def blocks(self, conn, hotel_id: int, start: date, end: date) -> None:

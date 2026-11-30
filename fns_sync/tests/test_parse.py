@@ -60,15 +60,44 @@ def test_accounting_and_reservations():
                         "city": None, "email": None, "country_iso": None}]
     assert parse.accounting({"movimientos": [], "terceros": []}, "invoices") == ([], [], [])
 
-    bookings, rooms = parse.reservations([{"info": {"localizador": "123", "estado": "Confirmada",
-                                                    "cancellation_date": "0000-00-00 00:00:00",
-                                                    "total_price": "164.16"},
-                                           "inhouse": {"Check In": {"valor": "Realizado",
-                                                                    "updated_at": "2025-10-07 13:25:15"}},
-                                           "details": {"9": {"detail": {"tipo_habitacion_id": "22531", "noches": "7"}}}}])
+    bookings, rooms, guests = parse.reservations([{"info": {"localizador": "123", "estado": "Confirmada",
+                                                            "cancellation_date": "0000-00-00 00:00:00",
+                                                            "total_price": "164.16"},
+                                                   "inhouse": {"Check In": {"valor": "Realizado",
+                                                                            "updated_at": "2025-10-07 13:25:15"}},
+                                                   "details": {"9": {"detail": {"tipo_habitacion_id": "22531", "noches": "7"}}}}])
     assert bookings[0]["cancelled_at"] is None and bookings[0]["total_price"] == Decimal("164.16")
     assert bookings[0]["checked_in_at"] == datetime(2025, 10, 7, 13, 25, 15)
     assert rooms[0]["room_type_id"] == "22531" and rooms[0]["nights"] == 7
+    assert rooms[0]["room"] is None and rooms[0]["guests"] is None and guests == []  # no room assigned yet
+
+
+def test_reservation_rooms_and_guests():
+    # The shape the live API answers with verDetalles and verHuespedes (values made up).
+    _, rooms, guests = parse.reservations({"6021099": {
+        "info": {"localizador": "BDC-1", "estado": "Confirmada", "fecha_entrada": "2026-11-19",
+                 "fecha_salida": "2026-11-21"},
+        "details": {"12973126": {
+            "detail": {"reservation_id": "6021099", "tipo_habitacion_id": "29911", "occupancy": "2",
+                       "habitacion_id": "19206", "habitacion_nombre": "307", "habitacion_codigo": "",
+                       "habitacion_th_nombre": "Junior Suite", "fecha_entrada": "2026-11-19",
+                       "fecha_salida": "2026-11-21", "noches": "2", "status": "4"},
+            "huespedes": {"numero": 2, "listado": {
+                "18415112": {"id": "18415112", "detail_id": "12973126", "cliente_id": "77", "nombre": "Ana",
+                             "primerapellido": "Gómez", "segundoapellido": "", "sexo": "F", "edad": "63",
+                             "fechanacimiento": "1963-02-01", "nacionalidad": "226", "pais": "",
+                             "ciudad": "Bogotá", "email": "ana@example.com", "telefono": "300",
+                             "tipodocumento": "PAP", "cif": "X123", "direccion": "Calle 1"},
+                "18415113": {"id": "18415113", "nombre": "Luis", "primerapellido": "Pérez", "edad": ""}}}}}}})
+    assert rooms[0]["room"] == "307" and rooms[0]["room_id"] == "19206" and rooms[0]["room_code"] is None
+    assert rooms[0]["guests"] == 2
+    assert [(g["detail_id"], g["name"], g["surname"]) for g in guests] == [
+        ("12973126", "Ana", "Gómez"), ("12973126", "Luis", "Pérez")]
+    ana = guests[0]
+    assert (ana["age"], ana["birth_date"], ana["sex"], ana["nationality_id"], ana["city"], ana["client_id"]) == (
+        63, date(1963, 2, 1), "F", "226", "Bogotá", "77")
+    assert "cif" not in ana and "address" not in ana  # no identity document numbers or addresses
+    assert guests[1]["age"] is None
 
     avail, rates = parse.availability({"dayAvailabilityRoomType": [{"roomType": 1, "availability": 5,
                                        "date": "2025-11-09", "rates": [{"rate_id": 0, "prices": [],

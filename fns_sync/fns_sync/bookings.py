@@ -52,7 +52,7 @@ def active_bookings(cfg: Config, client: FNSClient, today: date, created_days: i
             "end_date": b.isoformat(), "estado": "activas", "verTitular": 1, "verHuespedes": 1,
             "pms_id": cfg.pms_id})}  # some accounts refuse the search without pms_id (0 included)
         payload = client.call("reservations", body)
-        bookings, _ = parse.reservations(payload) if payload is not None else ([], [])
+        bookings = parse.reservations(payload)[0] if payload is not None else []
         for bk in bookings:
             ends = bk.get("departure") or bk.get("arrival")
             if bk.get("cancelled_at") or "cancel" in (bk.get("status") or "").lower() or ends is None or ends < today:

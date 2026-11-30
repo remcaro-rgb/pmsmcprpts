@@ -44,7 +44,8 @@ def sync(cfg=CFG, fake=None):
 def counts(conn) -> dict[str, int]:
     tables = ["fns_master_items", "fns_revenue_daily", "fns_production_cc", "fns_production", "fns_sales_reservations",
               "fns_sales_reservation_days", "fns_pos_sales", "fns_accounting_entries", "fns_accounting_lines",
-              "fns_third_parties", "fns_reservations", "fns_reservation_rooms", "fns_room_blocks", "fns_availability",
+              "fns_third_parties", "fns_reservations", "fns_reservation_rooms", "fns_reservation_guests",
+              "fns_room_blocks", "fns_availability",
               "fns_rates"]
     return {t: conn.execute(f"SELECT count(*) FROM pms.{t} t JOIN pms.hotels h ON h.id = t.hotel_id "
                             "WHERE h.alojamiento_id = %s", (ALOJ,)).fetchone()[0] for t in tables}
@@ -88,6 +89,7 @@ def test_first_import_calls_every_method_and_stores_it(owner):
     assert periods[0] == (TODAY - timedelta(days=CFG.backfill_days), TODAY - timedelta(days=CFG.refresh_days + 1))
     assert all(a == b for a, b in periods[1:])
     assert n["fns_reservations"] == 2 and n["fns_reservation_rooms"] == 2  # active (modified) + cancelled
+    assert n["fns_reservation_guests"] == 4  # two guests in the room of each
     assert n["fns_room_blocks"] == 1 and n["fns_third_parties"] == 1
     assert n["fns_availability"] == 2 * 41 and n["fns_rates"] == 2 * 41 * 3
     assert all(v > 0 for v in n.values()), n
@@ -98,6 +100,12 @@ def test_first_import_calls_every_method_and_stores_it(owner):
     booking = owner.execute("SELECT status, nights, total_price, cancelled_at IS NULL, client_country "
                             "FROM pms.fns_reservations WHERE localizador = '4882407816'").fetchone()
     assert booking == ("Modificada", 3, 450, True, "ES")
+    # Who stayed in which room: the room number and the guests registered in it.
+    stay = owner.execute("SELECT r.room, r.guests, string_agg(g.name || ' ' || g.surname, ', ' ORDER BY g.guest_id) "
+                         "FROM pms.fns_reservation_rooms r JOIN pms.fns_reservation_guests g USING "
+                         "(hotel_id, localizador, detail_id) WHERE r.localizador = '4882407816' "
+                         "GROUP BY r.room, r.guests").fetchone()
+    assert stay == ("204", 2, "Jorge Prieto, Lucía Prieto")
     # Requests follow the spec: reservation searches stay within 30 days; amounts net of tax.
     for path, body in fake.calls:
         f = body.get("filter", body)
@@ -117,9 +125,10 @@ def test_first_import_calls_every_method_and_stores_it(owner):
 def test_hotel_access_and_kpis(owner):
     sync()[0].run(owner, today=TODAY)
     q = ("SELECT (SELECT count(*) FROM fns_revenue_daily), (SELECT count(*) FROM fns_reservations), "
-         "(SELECT count(*) FROM fns_accounting_lines), (SELECT count(*) FROM v_fns_reservation_revenue)")
+         "(SELECT count(*) FROM fns_accounting_lines), (SELECT count(*) FROM v_fns_reservation_revenue), "
+         "(SELECT count(*) FROM fns_reservation_guests)")
     mine = readonly(q, "FRT")[0]
-    assert all(mine) and readonly(q, "LIS") == [(0, 0, 0, 0)] and readonly(q, "") == [(0, 0, 0, 0)]
+    assert all(mine) and readonly(q, "LIS") == [(0,) * 5] and readonly(q, "") == [(0,) * 5]
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         readonly("SELECT count(*) FROM fns_sync_runs", "*")
     # The FNS days are in v_daily_kpis: 20 of 30 rooms sold, room revenue 1600.50.
