@@ -579,6 +579,30 @@ ALTER TABLE fns_reservation_guests ADD COLUMN IF NOT EXISTS province text;
 ALTER TABLE fns_reservation_guests ADD COLUMN IF NOT EXISTS preferences text;
 COMMENT ON COLUMN fns_reservation_guests.preferences IS 'preferencias: the guest''s preferences and notes';
 
+-- Point-of-sale lines per ticket (ventas/pos.php with tipo 1 adds "cuenta", the ticket number).
+-- Older databases: the ticket joins the key (rows imported per day have ticket_id ''), and their
+-- tax, which added up tax rates, is cleared (impuesto is the rate; tax is now the amount).
+ALTER TABLE fns_pos_sales ADD COLUMN IF NOT EXISTS ticket_id text NOT NULL DEFAULT '';
+ALTER TABLE fns_pos_sales ADD COLUMN IF NOT EXISTS tax_rate numeric;
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_index i JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+                   WHERE i.indrelid = 'fns_pos_sales'::regclass AND i.indisprimary AND a.attname = 'ticket_id') THEN
+        ALTER TABLE fns_pos_sales DROP CONSTRAINT IF EXISTS fns_pos_sales_pkey;
+        ALTER TABLE fns_pos_sales ADD PRIMARY KEY (hotel_id, pos_id, sale_date, ticket_id, recipe_id);
+        UPDATE fns_pos_sales SET tax = NULL WHERE ticket_id = '';
+    END IF;
+END $$;
+COMMENT ON COLUMN fns_pos_sales.ticket_id IS 'cuenta: the ticket (Gastro account) number, e.g. 75808; '''' for lines imported before tickets were (per day only)';
+COMMENT ON COLUMN fns_pos_sales.value IS 'valor: the price charged for these items, tax included';
+COMMENT ON COLUMN fns_pos_sales.tax IS 'Tax included in value (value - value / (1 + tax_rate / 100))';
+COMMENT ON COLUMN fns_pos_sales.tax_rate IS 'impuesto: the tax rate in percent, e.g. 8.00';
+COMMENT ON TABLE fns_pos_sales IS 'FNS point-of-sale (Gastro: restaurants, bars) items sold per ticket, day and outlet: product (recipe) code and name, quantity, value (tax included), tax and tax rate, cost. Daily or product totals: sum over tickets. Outlet names: fns_master_items kind = ''pv''. A whole ticket (with tip, invoice, payment): v_fns_gastro_tickets.';
+WITH first_time AS (
+    INSERT INTO fns_schema_changes (name) VALUES ('pos-per-ticket-2026-12') ON CONFLICT DO NOTHING RETURNING name
+)
+DELETE FROM fns_sync_steps WHERE step = 'pos' AND EXISTS (SELECT 1 FROM first_time);
+
 -- Gastro (restaurants, bars) per ticket (ventas/produccion.php, fuente gastro, grouped by day,
 -- outlet, ticket, user and cost centre). ventas/pos.php only has the products sold per day.
 CREATE TABLE IF NOT EXISTS fns_pos_tickets (
@@ -592,11 +616,12 @@ CREATE TABLE IF NOT EXISTS fns_pos_tickets (
     amount      numeric,         -- net of tax, in the hotel's currency
     PRIMARY KEY (hotel_id, sale_date, pos_id, ticket_id, user_id, cc_id, subcc_id)
 );
-COMMENT ON TABLE fns_pos_tickets IS 'FNS Gastro (restaurant, bar) sales per ticket: day, outlet, ticket number, user who rang it up and amount net of tax by cost centre and sub cost centre (tips are their own cost centre). FNS has no products per ticket (fns_pos_sales has products per day). For one ticket with its total, tax, tip, invoice, payment method and customer: v_fns_gastro_tickets.';
+COMMENT ON TABLE fns_pos_tickets IS 'FNS Gastro (restaurant, bar) sales per ticket: day, outlet, ticket number, user who rang it up and amount net of tax by cost centre and sub cost centre (tips are their own cost centre). The products of each ticket: fns_pos_sales (ticket_id). For one ticket with its total, tax, tip, invoice, payment method and customer: v_fns_gastro_tickets.';
 
 -- One row per Gastro ticket: the ticket report plus its accounting (production: amounts by line,
 -- tax and tip; invoices; payments).
-CREATE OR REPLACE VIEW v_fns_gastro_tickets WITH (security_invoker = true) AS
+DROP VIEW IF EXISTS v_fns_gastro_tickets;  -- its columns change between versions
+CREATE VIEW v_fns_gastro_tickets WITH (security_invoker = true) AS
 WITH t AS (
     SELECT hotel_id, ticket_id, min(sale_date) AS sale_date, min(pos_id) AS pos_id,
            string_agg(DISTINCT user_id, ', ') AS user_ids, sum(amount) AS net_amount
@@ -628,17 +653,24 @@ WITH t AS (
     JOIN fns_accounting_lines l USING (hotel_id, book, entry_id)
     WHERE e.book = 'payments' AND e.origin = 'gastro' AND e.operational_ref LIKE 'G%'
     GROUP BY e.hotel_id, substr(e.operational_ref, 2)
+), items AS (
+    SELECT hotel_id, ticket_id, min(sale_date) AS sale_date, min(pos_id) AS pos_id,
+           string_agg(trim(to_char(quantity, 'FM999999990.##')) || ' x ' || trim(name) || ': ' || round(value)::text, '; '
+                      ORDER BY name) AS products,
+           sum(value) AS products_value
+    FROM fns_pos_sales WHERE ticket_id <> '' GROUP BY hotel_id, ticket_id
 ), ids AS (
     SELECT hotel_id, ticket_id FROM t UNION SELECT hotel_id, ticket_id FROM prod
+    UNION SELECT hotel_id, ticket_id FROM items
     UNION SELECT hotel_id, ticket_id FROM inv UNION SELECT hotel_id, ticket_id FROM pay
 )
 SELECT ids.hotel_id, ids.ticket_id,
-       coalesce(t.sale_date, prod.sale_date) AS sale_date,
-       coalesce(t.pos_id, prod.pos_id) AS pos_id,
+       coalesce(t.sale_date, items.sale_date, prod.sale_date) AS sale_date,
+       coalesce(t.pos_id, items.pos_id, prod.pos_id) AS pos_id,
        pv.name AS outlet,
        t.user_ids,
        coalesce(t.net_amount, prod.total - coalesce(prod.tax, 0)) AS net_amount,  -- net of tax, tip included
-       prod.tax, prod.tip, prod.total, prod.lines,
+       prod.tax, prod.tip, prod.total, items.products, items.products_value, prod.lines,
        coalesce(inv.invoices, pay.payment_invoices) AS invoices,
        pay.payment_methods, pay.paid,
        coalesce(inv.tax_id, prod.tax_id) AS customer_tax_id,
@@ -648,10 +680,11 @@ LEFT JOIN t USING (hotel_id, ticket_id)
 LEFT JOIN prod USING (hotel_id, ticket_id)
 LEFT JOIN inv USING (hotel_id, ticket_id)
 LEFT JOIN pay USING (hotel_id, ticket_id)
+LEFT JOIN items USING (hotel_id, ticket_id)
 LEFT JOIN fns_master_items pv ON pv.hotel_id = ids.hotel_id AND pv.kind = 'pv'
-     AND pv.item_id = coalesce(t.pos_id, prod.pos_id)
+     AND pv.item_id = coalesce(t.pos_id, items.pos_id, prod.pos_id)
 LEFT JOIN fns_third_parties tp ON tp.hotel_id = ids.hotel_id AND tp.tax_id = coalesce(inv.tax_id, prod.tax_id);
-COMMENT ON VIEW v_fns_gastro_tickets IS 'One row per FNS Gastro (restaurant, bar) ticket: ticket number, date, outlet, user ids, net amount (net of tax, tip included), tax, tip, total (paid by the customer), its lines by category (e.g. Alimentación, Bebidas, Propina, INC tax), invoice number(s), payment method(s) and amount paid, and the customer. Find a ticket with ticket_id = ''75808''. FNS has no products, table or time per ticket.';
+COMMENT ON VIEW v_fns_gastro_tickets IS 'One row per FNS Gastro (restaurant, bar) ticket: ticket number, date, outlet, user ids, net amount (net of tax, tip included), tax, tip, total (paid by the customer), the products (quantity x name: value with tax; products_value their sum, without the tip), its accounting lines by category (e.g. Alimentación, Propina, INC tax), invoice number(s), payment method(s) and amount paid, and the customer. Find a ticket with ticket_id = ''75808''; its product lines are in fns_pos_sales (ticket_id). FNS has no table or time per ticket.';
 
 -- Row-level security: the same per-hotel access as the other tables (04_hotel_access.sql).
 DO $$

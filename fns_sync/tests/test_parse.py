@@ -240,3 +240,25 @@ def test_every_field_of_payments_and_bookings():
     assert r["daily_prices"] == {"2026-11-20": "450000"} and r["cleaning"] is None
     assert parse.revenue({"2026-11-25": {"fecha_mysql": "2026-11-25", "nodisponibles": "54", "pax_sinprecio": "2"}})[0][
         "rooms_unavailable"] == 54
+
+
+def test_pos_lines_per_ticket():
+    # ventas/pos.php with tipo 1, as the live API answers: "cuenta" is the ticket; valor includes the
+    # tax and impuesto is the rate.
+    rows = parse.pos([
+        {"alojamiento_id": "9221", "punto_de_venta_id": "19", "fecha": "2025-07-01", "cuenta": "49419",
+         "receta_id": "2355", "codigo": "01-OPNI-UND", "cantidad": "1", "nombre": "TICKETERA EMPLEADOS ",
+         "valor": "9299.88", "impuesto": "0.00", "costo": "0.00"},
+        {"alojamiento_id": "9221", "punto_de_venta_id": "19", "fecha": "2025-07-01", "cuenta": "49420",
+         "receta_id": "2355", "codigo": "01-OPNI-UND", "cantidad": "1", "nombre": "TICKETERA EMPLEADOS ",
+         "valor": "9299.88", "impuesto": "0.00", "costo": "0.00"},
+        {"alojamiento_id": "9221", "punto_de_venta_id": "19", "fecha": "2026-11-27", "cuenta": "75808",
+         "receta_id": "2518", "codigo": "01-OPNI-UND", "cantidad": "3", "nombre": "DESAYUNO BUFFET",
+         "valor": "180000.00", "impuesto": "8.00", "costo": "0.00"}])
+    assert [(r["ticket_id"], r["name"], r["quantity"], r["value"]) for r in rows] == [
+        ("49419", "TICKETERA EMPLEADOS", 1, Decimal("9299.88")), ("49420", "TICKETERA EMPLEADOS", 1, Decimal("9299.88")),
+        ("75808", "DESAYUNO BUFFET", 3, Decimal("180000.00"))]
+    assert (rows[2]["tax_rate"], rows[2]["tax"]) == (Decimal("8.00"), Decimal("13333.33"))  # 180000 - 180000 / 1.08
+    assert (rows[0]["tax_rate"], rows[0]["tax"]) == (Decimal("0.00"), 0)
+    # Without tipo 1 (no "cuenta") the lines are per day: ticket ''.
+    assert parse.pos([{"punto_de_venta_id": "1", "fecha": "2026-01-01", "receta_id": "5", "valor": "1"}])[0]["ticket_id"] == ""

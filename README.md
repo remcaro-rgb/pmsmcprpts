@@ -97,7 +97,7 @@ only when an administrator assigns it to them.
 | Production by cost centre (`ventas/produccion_cc`) | `fns_production_cc` | last 7 days |
 | Production by channel (`ventas/produccion`) | `fns_production`: the history as one period (the report has no dates), then one row per day | last 7 days, one call per day |
 | Production by reservation (`custom/ventas1`) | `fns_sales_reservations`, `fns_sales_reservation_days`, `v_fns_reservation_revenue` | last 7 days and the next 90 |
-| Point-of-sale sales (`ventas/pos`) | `fns_pos_sales` (products per day) | last 7 days |
+| Point-of-sale sales (`ventas/pos`, `tipo` 1: each line with its ticket, `cuenta`) | `fns_pos_sales` (the products of each ticket) | last 7 days |
 | Point-of-sale tickets (`ventas/produccion`, `fuente` gastro, by ticket) | `fns_pos_tickets`; one row per ticket with its accounting in `v_fns_gastro_tickets` | last 7 days |
 | Payments, invoices, accounting production (`contabilidad/*`) | `fns_accounting_entries`, `fns_accounting_lines`, `fns_third_parties` | last 7 days |
 | Reservations (`reservas/listado`) | `fns_reservations`, `fns_reservation_rooms` (with the room assigned), `fns_reservation_guests` | the last 7 days (all, cancelled and modified); the "all" search matches the stay, so rooms assigned at check-in are picked up |

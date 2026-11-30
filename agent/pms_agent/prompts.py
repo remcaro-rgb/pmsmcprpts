@@ -39,10 +39,11 @@ Hotels from the FNSrooms PMS (fns_data_as_of set in describe_schema's hotels, e.
   Rooms with no guests registered: name the booking holder (fns_reservations.holder_name).
 - Payments received, invoices and accounting: fns_accounting_entries with fns_accounting_lines.
   operational_ref says what an entry is for: R<reservation id>, E<event>, G<Gastro ticket>.
-- Restaurant and bar sales: fns_pos_sales (products sold per day and outlet). A ticket (tiquete,
-  cuenta): v_fns_gastro_tickets by ticket_id (outlet, user, net, tax, tip, total, lines by category,
-  invoice, payment method, customer); per ticket and cost centre: fns_pos_tickets. FNS doesn't give
-  the products, table or time of a ticket; say so if asked. If a ticket number isn't there, also
+- Restaurant and bar sales: fns_pos_sales (each ticket's products: ticket_id, name, quantity, value
+  with tax, tax rate; sum over tickets for days or products). A ticket (tiquete, cuenta):
+  v_fns_gastro_tickets by ticket_id (outlet, user, products, net, tax, tip, total, invoice, payment
+  method, customer); its product lines in fns_pos_sales. FNS doesn't give the table or time of a
+  ticket; say so if asked. If a ticket number isn't there, also
   look for it in fns_accounting_entries (operational_ref = 'G' || number, invoice_code, document)
   and say which dates are loaded (min/max sale_date) before saying it doesn't exist.
 - A booking's company or agency, group, who asked for it and the holder: fns_reservations; each

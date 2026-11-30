@@ -245,21 +245,28 @@ def sales_reservations(payload: Any) -> tuple[list[dict], list[dict]]:
 
 
 def pos(payload: Any) -> list[dict]:
+    """Items sold per ticket (with tipo 1 each line has "cuenta", the ticket number), day, outlet and
+    product. valor is the price with tax; impuesto is the tax rate (percent), not an amount."""
     rows: dict[tuple, dict] = {}
     for item in values(payload):
         if not isinstance(item, dict):
             continue
         d = day(item.get("fecha"))
-        k = (key(item.get("punto_de_venta_id")), d, key(item.get("receta_id")) or key(item.get("codigo")))
+        k = (key(item.get("punto_de_venta_id")), d, key(item.get("cuenta")),
+             key(item.get("receta_id")) or key(item.get("codigo")))
         if not d:
             continue
-        row = rows.setdefault(k, {"pos_id": k[0], "sale_date": d, "recipe_id": k[2],
+        rate = num(item.get("impuesto"))
+        row = rows.setdefault(k, {"pos_id": k[0], "sale_date": d, "ticket_id": k[2], "recipe_id": k[3],
                                   "code": text(item.get("codigo")), "name": text(item.get("nombre")),
                                   "quantity": Decimal(0), "value": Decimal(0), "tax": Decimal(0),
-                                  "cost": Decimal(0)})
-        for column, source in (("quantity", "cantidad"), ("value", "valor"), ("tax", "impuesto"),
-                               ("cost", "costo")):
-            row[column] += num(item.get(source)) or 0
+                                  "tax_rate": rate, "cost": Decimal(0)})
+        value = num(item.get("valor")) or Decimal(0)
+        row["quantity"] += num(item.get("cantidad")) or 0
+        row["value"] += value
+        row["cost"] += num(item.get("costo")) or 0
+        if rate:
+            row["tax"] += (value - value / (1 + rate / 100)).quantize(Decimal("0.01"))
     return list(rows.values())
 
 
