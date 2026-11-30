@@ -126,9 +126,16 @@ class FakeFNS:
                 {**guest, "nombre_huesped": "Juan Pérez", "edad": 36}]
 
     def v1_ventas_pos(self, f, body):
-        return [{"alojamiento_id": self.aloj, "punto_de_venta_id": 1, "fecha": d.isoformat(), "receta_id": 55,
-                 "codigo": "REC001", "cantidad": 5, "nombre": "Tarta de Queso", "valor": 25.5, "impuesto": 5.36,
-                 "costo": 10.2} for d in _days(f)]
+        assert f["tipo"] == 1  # with the ticket ("cuenta") of each line; the live API's strings
+        rows = [{"alojamiento_id": str(self.aloj), "punto_de_venta_id": "1", "fecha": d.isoformat(), "cuenta": "70001",
+                 "receta_id": "55", "codigo": "REC001", "cantidad": "5", "nombre": "Tarta de Queso", "valor": "25.50",
+                 "impuesto": "10.00", "costo": "10.20"} for d in _days(f)]
+        sold = self.today - timedelta(days=3)
+        if sold in set(_days(f)):  # ticket 75808: what the accounting and the ticket report show for it
+            rows.append({"alojamiento_id": str(self.aloj), "punto_de_venta_id": "19", "fecha": sold.isoformat(),
+                         "cuenta": "75808", "receta_id": "2518", "codigo": "01-OPNI-UND", "cantidad": "3",
+                         "nombre": "DESAYUNO BUFFET", "valor": "180000.00", "impuesto": "8.00", "costo": "0.00"})
+        return rows
 
     # contabilidad
     def _accounting(self, f, source):

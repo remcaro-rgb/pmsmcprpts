@@ -116,6 +116,9 @@ def test_first_import_calls_every_method_and_stores_it(owner):
                            "customer FROM pms.v_fns_gastro_tickets WHERE ticket_id = '75808'").fetchone()
     assert ticket == ("Restaurante", "132", Decimal("183333.666667"), 13333, 16667, 196667, "VISA", 196667,
                       "POSR19841", "John Doe"), ticket
+    products = owner.execute("SELECT products, products_value FROM pms.v_fns_gastro_tickets "
+                             "WHERE ticket_id = '75808'").fetchone()
+    assert products == ("3 x DESAYUNO BUFFET: 180000", Decimal("180000.00")), products
     assert "Alimentación: 166667" in owner.execute(
         "SELECT lines FROM pms.v_fns_gastro_tickets WHERE ticket_id = '75808'").fetchone()[0]
     # Requests follow the spec: reservation searches stay within 30 days; amounts net of tax.

@@ -84,7 +84,7 @@ def check(cfg: Config, day: date | None = None) -> int:
                         "group": ["dia", "punto_de_venta_id", "id", "usuario_id", "cc_id", "subcc_id"]},
         "production_cc": {"filter": {**common, "central_id": c, "moneda_id": cfg.moneda_id or 1, "impuesto": 0}},
         "sales_reservations": {"filter": common},
-        "pos": {"filter": {**common, "central_id": c, "tipo": 0}},
+        "pos": {"filter": {**common, "central_id": c, "tipo": 1}},
         "revenue": {"filter": {**common, "central_id": cfg.central_blank, "moneda_id": cfg.moneda_id or 1, "impuesto": 0}},
         "payments": {"filter": common},
         "invoices": {"filter": common},

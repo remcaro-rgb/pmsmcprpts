@@ -282,10 +282,10 @@ class Sync:
     def pos(self, conn, hotel_id: int, start: date, end: date) -> None:
         body = lambda a, b: {"filter": self._filter(  # noqa: E731
             central_id=self.cfg.central, alojamiento_id=self.cfg.alojamiento_id, start_date=iso(a),
-            end_date=iso(b), tipo=0)}
+            end_date=iso(b), tipo=1)}  # 1: each line with its ticket ("cuenta")
         for a, b, payload in self._ranged("pos", body, start, end):
             self._stored(store.save(conn, "fns_pos_sales", hotel_id, parse.pos(payload),
-                                    ("hotel_id", "pos_id", "sale_date", "recipe_id"),
+                                    ("hotel_id", "pos_id", "sale_date", "ticket_id", "recipe_id"),
                                     delete=("sale_date BETWEEN %s AND %s", (a, b))))
 
     def reservations(self, conn, hotel_id: int, start: date, end: date) -> None:
