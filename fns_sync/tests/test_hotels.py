@@ -79,7 +79,8 @@ def test_a_hotel_without_a_central_id_leaves_it_out():
 
 
 def test_a_pms_id_of_0_is_sent():
-    # Some accounts refuse payments, POS and sales by reservation without pms_id 0.
+    # Some accounts refuse payments, POS, sales by reservation, the reservation search and
+    # availability without pms_id 0 ("Los datos de acceso no son válidos").
     sent = []
     for pms_id, expected in ((0, 0), (None, "-"), (77, 77)):
         cfg = BASE.for_hotel({**ROW, "pms_id": pms_id})
@@ -87,6 +88,10 @@ def test_a_pms_id_of_0_is_sent():
                  sleep=lambda s: None)
         s.client.call = lambda name, body: sent.append(body) or None
         s.accounting(None, 1, TODAY, TODAY)  # with no answers, nothing to store
+        s.reservations(None, 1, TODAY, TODAY)
+        s.blocks(None, 1, TODAY, TODAY)
+        s.availability(None, 1, TODAY, TODAY)
+        assert len(sent) == 3 + 3 + 1 + 1
         assert {b["filter"].get("pms_id", "-") for b in sent} == {expected}
         sent.clear()
     assert Config.from_env({"FNS_PMS_ID": "0"}, require_hotel=False).pms_id == 0

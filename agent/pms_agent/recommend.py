@@ -5,7 +5,7 @@ import asyncio
 import logging
 import time
 from datetime import datetime
-from typing import Any
+from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
 from .conversations import ConversationStore
@@ -159,19 +159,49 @@ class DailyRecommendations:
 
 
 class Overviews:
-    """The home screen's key figures (the MCP server's get_overview), kept a few minutes per user."""
+    """The home screen's key figures (the MCP server's get_overview), kept per user. Fresh for TTL;
+    after that, for up to STALE they are still returned at once while a fresh copy is fetched in the
+    background, so opening the page doesn't wait for the database. warm() fetches them ahead (after
+    the nightly import, with the day's recommendations)."""
 
     TTL = 300.0
+    STALE = 6 * 3600.0
 
     def __init__(self, agent: ChatAgent):
         self.agent = agent
         self.cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+        self.refreshing: dict[tuple[str, str, str], asyncio.Task] = {}
 
     async def get(self, user: str | None, hotel: str | None = None, period: str = "mtd") -> dict[str, Any]:
         key = (user or "", (hotel or "").upper(), period)
         hit = self.cache.get(key)
-        if hit and time.monotonic() - hit[0] < self.TTL:
+        age = time.monotonic() - hit[0] if hit else None
+        if hit and age < self.TTL:
             return hit[1]
+        if hit and age < self.STALE:
+            if key not in self.refreshing:
+                task = asyncio.create_task(self._quiet_fetch(user, hotel, period))
+                self.refreshing[key] = task
+                task.add_done_callback(lambda _t: self.refreshing.pop(key, None))
+            return hit[1]
+        return await self.fetch(user, hotel, period)
+
+    async def _quiet_fetch(self, user: str | None, hotel: str | None, period: str) -> None:
+        try:
+            await self.fetch(user, hotel, period)
+        except Exception:
+            log.exception("refreshing the key figures failed")
+
+    async def warm(self, users: Iterable[str | None]) -> int:
+        """Fetches today's key figures (this month) for these users, one at a time."""
+        done = 0
+        for user in users:
+            await self._quiet_fetch(user, None, "mtd")
+            done += 1
+        return done
+
+    async def fetch(self, user: str | None, hotel: str | None = None, period: str = "mtd") -> dict[str, Any]:
+        key = (user or "", (hotel or "").upper(), period)
         args = {"period": period, **({"hotel": hotel} if hotel else {})}
         async with self.agent._mcp(user) as mcp:
             result = await mcp.call_tool("get_overview", args)

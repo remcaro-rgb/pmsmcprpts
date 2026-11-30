@@ -269,10 +269,11 @@ class Sync:
 
     def reservations(self, conn, hotel_id: int, start: date, end: date) -> None:
         for state in RESERVATION_STATES:
-            body = lambda a, b: {"filter": {  # noqa: E731
-                "central_id": self.cfg.central, "alojamiento_id": self.cfg.alojamiento_id,
-                "start_date": iso(a), "end_date": iso(b), "estado": state,
-                "verTitular": 1, "verHuespedes": 1, "verDetalles": 1, "verInhouse": 1}}
+            # With pms_id like every other call: some accounts refuse the search without it.
+            body = lambda a, b: {"filter": self._filter(  # noqa: E731
+                central_id=self.cfg.central, alojamiento_id=self.cfg.alojamiento_id,
+                start_date=iso(a), end_date=iso(b), estado=state,
+                verTitular=1, verHuespedes=1, verDetalles=1, verInhouse=1)}
             # The cancelled and modified searches only add updates.
             for a, b, payload in self._ranged("reservations", body, start, end, f"{state} ",
                                               optional=state != "Todas", max_days=CHUNK_DAYS):
@@ -287,18 +288,20 @@ class Sync:
                 self._stored(n)
 
     def blocks(self, conn, hotel_id: int, start: date, end: date) -> None:
-        body = lambda a, b: {"filter": {  # noqa: E731
-            "central_id": self.cfg.central, "alojamiento_id": self.cfg.alojamiento_id,
-            "start_date": iso(a), "end_date": iso(b)}}
-        for a, b, payload in self._ranged("blocks", body, start, end, max_days=CHUNK_DAYS):
+        body = lambda a, b: {"filter": self._filter(  # noqa: E731
+            central_id=self.cfg.central, alojamiento_id=self.cfg.alojamiento_id,
+            start_date=iso(a), end_date=iso(b))}
+        # Optional: some accounts may not read blocks ("El alojamiento_id no está asociado al usuario"),
+        # which shouldn't make every import partial; the refusal stays in the log as a warning.
+        for a, b, payload in self._ranged("blocks", body, start, end, optional=True, max_days=CHUNK_DAYS):
             if payload is not None:
                 self._stored(store.save(conn, "fns_room_blocks", hotel_id, parse.blocks(payload),
                                         ("hotel_id", "block_id")))
 
     def availability(self, conn, hotel_id: int, start: date, end: date) -> None:
-        body = lambda a, b: {"filter": {  # noqa: E731
-            "start_date": iso(a), "end_date": iso(b), "central_id": self.cfg.central,
-            "alojamiento_id": self.cfg.alojamiento_id}}
+        body = lambda a, b: {"filter": self._filter(  # noqa: E731
+            start_date=iso(a), end_date=iso(b), central_id=self.cfg.central,
+            alojamiento_id=self.cfg.alojamiento_id)}
         for a, b, payload in self._ranged("availability", body, start, end, max_days=CHUNK_DAYS):
             if payload is None:
                 continue
