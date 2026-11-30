@@ -58,6 +58,15 @@ test("the API needs a session, and an identity header from the browser is ignore
   expect(await spanish.json()).toEqual({ detail: "Inicia sesión para continuar." });
 });
 
+test("the app icon and manifest load without signing in", async ({ request }) => {
+  // Phones fetch them without the sign-in cookie when the site is added to the home screen.
+  for (const path of ["/manifest.webmanifest", "/apple-icon.png", "/icon.svg", "/icons/icon-192.png", "/icons/icon-512.png"]) {
+    const res = await request.get(path, { maxRedirects: 0 });
+    expect(res.status(), path).toBe(200);
+  }
+  expect((await request.get("/", { maxRedirects: 0 })).status()).toBe(307); // the site still needs it
+});
+
 test("a callback without a pending sign-in asks to start again", async ({ page }) => {
   await page.goto("/auth/callback?code=abc&state=xyz");
   await expect(page.getByRole("heading", { name: "Sign-in expired" })).toBeVisible();

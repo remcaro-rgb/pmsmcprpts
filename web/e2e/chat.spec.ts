@@ -208,6 +208,111 @@ test("on phones the alerts fit on screen", async ({ page }) => {
   expect(box!.x + box!.width).toBeLessThanOrEqual(390);
 });
 
+/** A stand-in for the browser's speech recognition, set up before the page loads. "safari" hears a
+ * phrase and then never reports the end (what Safari on iPhone does); "webview" refuses at once
+ * (Chrome, Firefox and Edge on iPhone). */
+async function fakeSpeech(page: Page, mode: "safari" | "webview") {
+  await page.addInitScript((mode) => {
+    const w = window as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    w.__speechSessions = 0;
+    w.SpeechRecognition = w.webkitSpeechRecognition = class {
+      lang = "";
+      interimResults = false;
+      continuous = true;
+      maxAlternatives = 1;
+      onstart: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+      onaudiostart: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+      onresult: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+      onerror: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+      onend: any = null; // eslint-disable-line @typescript-eslint/no-explicit-any
+      start() {
+        const n = ++w.__speechSessions;
+        if (mode === "webview") {
+          setTimeout(() => {
+            this.onerror?.({ error: "service-not-allowed" });
+            this.onend?.();
+          }, 30);
+          return;
+        }
+        setTimeout(() => this.onresult?.({ results: [Object.assign([{ transcript: `phrase ${n}` }], { isFinal: false })] }), 150);
+      }
+      stop() {}
+      abort() {}
+    };
+  }, mode);
+}
+
+test("dictation works again after Safari loses track of the first phrase", async ({ page }) => {
+  await fakeSpeech(page, "safari");
+  await open(page);
+  const mic = page.getByRole("button", { name: "Dictate" });
+  const box = page.getByLabel("Message");
+  await mic.click();
+  await expect(mic).toHaveAttribute("aria-pressed", "true");
+  await expect(box).toHaveValue("phrase 1");
+  // The browser never says it's done: after a pause the button is free again anyway.
+  await expect(mic).toHaveAttribute("aria-pressed", "false");
+  await box.press("Enter");
+  await expect(page.getByTestId("answer-actions")).toBeVisible();
+
+  await mic.click();
+  await expect(box).toHaveValue("phrase 2");
+  // Tapping again stops it at once and keeps the words.
+  await mic.click();
+  await expect(mic).toHaveAttribute("aria-pressed", "false");
+  await expect(box).toHaveValue("phrase 2");
+});
+
+test("where the browser won't dictate, the keyboard's microphone is suggested", async ({ page }) => {
+  await fakeSpeech(page, "webview");
+  await open(page);
+  const mic = page.getByRole("button", { name: "Dictate" });
+  await mic.click();
+  await expect(page.getByText("This browser can't dictate here. Tap the message box and use the microphone on the keyboard.")).toBeVisible();
+  await expect(mic).toHaveAttribute("aria-pressed", "false");
+  // Remembered: the next tap opens the keyboard instead of trying again.
+  await mic.click();
+  await expect(page.getByLabel("Message")).toBeFocused();
+  await expect(page.getByText("To dictate, use the microphone on the keyboard.")).toBeVisible();
+  expect(await page.evaluate(() => (window as unknown as { __speechSessions: number }).__speechSessions)).toBe(1);
+});
+
+test("installs as an app on the iPhone home screen", async ({ page, request }) => {
+  await open(page);
+  await expect(page.locator('link[rel="manifest"]')).toHaveAttribute("href", "/manifest.webmanifest");
+  await expect(page.locator('link[rel="apple-touch-icon"]')).toHaveAttribute("href", /\/apple-icon\.png/);
+  await expect(page.locator('meta[name="apple-mobile-web-app-title"]')).toHaveAttribute("content", "goliatt");
+  await expect(page.locator('meta[name="viewport"]')).toHaveAttribute("content", /viewport-fit=cover/);
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute("content", "#ffffff");
+  await expect(page.locator('meta[name="format-detection"]').first()).toHaveAttribute("content", /telephone=no/);
+
+  const manifest = await (await request.get("/manifest.webmanifest")).json();
+  expect(manifest).toMatchObject({ short_name: "goliatt", display: "standalone", start_url: "/", scope: "/" });
+  for (const src of [...manifest.icons.map((i: { src: string }) => i.src), "/apple-icon.png"]) {
+    const icon = await request.get(src);
+    expect(icon.ok(), src).toBe(true);
+    expect(icon.headers()["content-type"]).toBe("image/png");
+  }
+});
+
+test("on the iPhone the message bar keeps clear of the home bar and fields don't zoom", async ({ page }) => {
+  await page.setViewportSize({ width: 393, height: 852 });
+  await open(page);
+  // 0.5rem plus the home bar's inset (0 here: Chromium isn't an iPhone, but the rule must apply).
+  const form = page.locator("form").filter({ has: page.getByLabel("Message") });
+  expect(await form.evaluate((f) => getComputedStyle(f).paddingBottom)).toBe("8px");
+  // Fields at 16px on iOS (only WebKit on iOS matches -webkit-touch-callout, so look at the rule).
+  const rule = await page.evaluate(() => {
+    for (const sheet of Array.from(document.styleSheets)) {
+      for (const r of Array.from(sheet.cssRules)) {
+        if (r instanceof CSSSupportsRule && r.conditionText.includes("-webkit-touch-callout")) return r.cssText;
+      }
+    }
+    return "";
+  });
+  expect(rule).toMatch(/textarea[^}]*font-size: max\(16px, 1em\) !important/);
+});
+
 test("a key figure asks about itself", async ({ page }) => {
   await open(page);
   await page.getByTestId("kpis").getByRole("button", { name: /Arrivals · Departures/ }).click();
@@ -469,9 +574,12 @@ test.describe("light and dark colors", () => {
     await page.getByRole("button", { name: "Switch to dark mode" }).click();
     await expect(html).toHaveClass(/dark/);
     expect(await background()).not.toBe(light);
+    const bars = page.locator('meta[name="theme-color"]'); // the browser's and iPhone's bars follow
+    await expect(bars).toHaveAttribute("content", "#0c0a09");
 
     await page.reload();
     await expect(html).toHaveClass(/dark/); // rendered dark by the server, no flash of light
+    await expect(bars).toHaveAttribute("content", "#0c0a09");
     await menu.click();
     await page.getByRole("button", { name: "Switch to light mode" }).click();
     await expect(html).not.toHaveClass(/dark/);

@@ -26,6 +26,38 @@ body {
   @apply bg-stone-50 text-stone-900 antialiased dark:bg-stone-950 dark:text-stone-100;
 }
 
+/* Phones and tablets: taps act at once, without waiting to see if they're a double-tap zoom (no
+   grey tap flash and fixed text size come with Tailwind's base styles). */
+a,
+button,
+input,
+label,
+select,
+summary,
+textarea,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+/* Opened from the home screen as an app: the page doesn't bounce past its edges (the chat scrolls
+   inside it). */
+@media (display-mode: standalone) {
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+}
+
+/* iPhone and iPad zoom into a field whose text is under 16px when it gets focus, and stay zoomed:
+   keep fields at 16px there (only WebKit on iOS knows -webkit-touch-callout). */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+  select,
+  textarea {
+    font-size: max(16px, 1em) !important;
+  }
+}
+
 /* Markdown answer styling (no typography plugin needed). */
 .markdown {
   @apply text-[15px] leading-7;

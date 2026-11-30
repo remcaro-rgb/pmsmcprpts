@@ -54,6 +54,8 @@ export async function proxy(req: NextRequest): Promise<Response> {
   return NextResponse.next({ request: { headers } });
 }
 
+// Not for the build's files, nor the app icon and manifest: phones fetch those without the sign-in
+// cookie when the site is added to the home screen.
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg|apple-icon.png|manifest.webmanifest|icons/).*)"],
 };

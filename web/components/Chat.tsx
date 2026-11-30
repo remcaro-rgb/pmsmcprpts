@@ -11,6 +11,7 @@ import {
   type SavedConversation,
 } from "@/lib/chat";
 import { PERIODS, type HotelOverview, type Period } from "@/lib/home";
+import { Dictation, keyboardOnly, rememberKeyboardOnly, speechRecognition } from "@/lib/dictation";
 import { INTL_LOCALE } from "@/lib/i18n";
 import type { Report, ReportList } from "@/lib/reports";
 import { readSse } from "@/lib/sse";
@@ -24,22 +25,12 @@ import { GoliattWordmark } from "./Logo";
 import { useI18n } from "./I18n";
 import Sidebar from "./Sidebar";
 import UserMenu from "./UserMenu";
+import { useResume } from "./useResume";
 
 const HOTEL_KEY = "pms_hotel";
 const PERIOD_KEY = "pms_period";
 // The last key figures, per user and period: shown at once on the next visit while fresh ones load.
 const OVERVIEW_KEY = (user: string | null, period: string) => `pms_overview:${user ?? ""}:${period}`;
-
-type Recognition = { lang: string; interimResults: boolean; continuous: boolean; start: () => void; stop: () => void;
-  onresult: ((e: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onend: (() => void) | null; onerror: ((e: { error?: string }) => void) | null };
-type RecognitionCtor = new () => Recognition;
-
-function speechRecognition(): RecognitionCtor | null {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as { SpeechRecognition?: RecognitionCtor; webkitSpeechRecognition?: RecognitionCtor };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-}
 
 export default function Chat({
   user = null,
@@ -59,7 +50,8 @@ export default function Chat({
   const [period, setPeriod] = useState<Period>("mtd");
   const [listening, setListening] = useState(false);
   const [canDictate, setCanDictate] = useState(false);
-  const recognitionRef = useRef<Recognition | null>(null);
+  const dictationRef = useRef<Dictation | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const [reportList, setReportList] = useState<ReportList | null>(null);
   const [dialog, setDialog] = useState<{ report: Report | null; draft: ReportDraft } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -171,37 +163,45 @@ export default function Chat({
     } catch {}
   }
 
+  /** The keyboard's microphone is the way to dictate here: open the keyboard and say so. */
+  function keyboardMic() {
+    inputRef.current?.focus();
+    flash(t.dictateWithKeyboard);
+  }
+
   function dictate() {
-    const Ctor = speechRecognition();
-    if (!Ctor) return;
+    const dictation = dictationRef.current;
+    if (!dictation) return;
     if (listening) {
-      recognitionRef.current?.stop();
+      dictation.stop(); // keeps what was heard; the button is free again at once
+      setListening(false);
       return;
     }
-    const rec = new Ctor();
-    rec.lang = INTL_LOCALE[locale];
-    // Partial results too: Safari on iPhone often sends no final one without them, so nothing
-    // reached the box. The words show as they're recognised, after what was already typed.
-    rec.interimResults = true;
-    rec.continuous = false;
+    if (keyboardOnly()) return keyboardMic();
+    // The words show as they're recognised, after what was already typed.
     const before = input.trim();
-    rec.onresult = (e) => {
-      const said = Array.from(e.results).map((r) => r[0]?.transcript ?? "").join(" ").replace(/\s+/g, " ").trim();
-      if (said) setInput(before ? `${before} ${said}` : said);
-    };
-    rec.onerror = () => setListening(false);
-    rec.onend = () => setListening(false);
-    recognitionRef.current = rec;
     setListening(true);
-    try {
-      rec.start();
-    } catch {
-      setListening(false); // e.g. already listening, or the microphone was refused
-    }
+    dictation.start(INTL_LOCALE[locale], {
+      onText: (said) => setInput(before ? `${before} ${said}` : said),
+      onEnd: (end) => {
+        setListening(false);
+        if (end === "unsupported") rememberKeyboardOnly();
+        if (end === "unsupported" || end === "refused") flash(t.dictationUnavailable);
+        else if (end === "denied") flash(t.dictationDenied);
+        else if (end === "nothing") flash(t.dictationNothing);
+      },
+    });
+  }
+
+  function stopDictation() {
+    dictationRef.current?.cancel();
+    setListening(false);
   }
 
   useEffect(() => {
-    setCanDictate(!!speechRecognition());
+    const Recognition = speechRecognition();
+    if (Recognition) dictationRef.current = new Dictation(Recognition);
+    setCanDictate(!!Recognition);
     let saved: Period = "mtd";
     try {
       const p = localStorage.getItem(PERIOD_KEY);
@@ -213,7 +213,12 @@ export default function Chat({
     refreshConversations();
     const id = new URL(window.location.href).searchParams.get("c");
     if (id) openConversation(id);
+    return () => dictationRef.current?.cancel();
   }, []);
+
+  // Back to the app after a while (the home-screen app stays open for days): fresh key figures.
+  // Leaving it lets go of the microphone (Safari can leave a session stuck otherwise).
+  useResume(() => loadOverview(period), stopDictation);
 
   async function changeConversation(c: ConversationSummary, change: { title?: string; pinned?: boolean }) {
     const res = await fetch(`/api/conversations/${c.id}`, {
@@ -239,6 +244,7 @@ export default function Chat({
   async function send(text: string, { fresh = false, forHotel }: { fresh?: boolean; forHotel?: string | null } = {}) {
     text = text.trim();
     if (!text || busy) return;
+    stopDictation(); // no more words into the box once the message is on its way
     const assistantId = crypto.randomUUID();
     // Saved turns are numbered from 0; failed turns aren't saved.
     const turn = fresh ? 0 : messages.filter((m) => m.role === "assistant" && m.status === "done").length;
@@ -307,7 +313,8 @@ export default function Chat({
 
   function flash(text: string) {
     setNotice(text);
-    setTimeout(() => setNotice((n) => (n === text ? null : n)), 5000);
+    // Long enough to read: 5 seconds, more for a long one.
+    setTimeout(() => setNotice((n) => (n === text ? null : n)), Math.max(5000, text.length * 70));
   }
 
   async function saveReport(draft: ReportDraft): Promise<string | null> {
@@ -366,7 +373,9 @@ export default function Chat({
   const placeholder = current ? t.placeholderHotel(current.name) : t.placeholder;
 
   return (
-    <div className="flex h-dvh">
+    // The insets keep clear of the iPhone's notch, rounded corners and home bar (an app added to the
+    // home screen fills the whole screen).
+    <div className="flex h-dvh pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
       <Sidebar
         conversations={conversations}
         activeId={conversationId}
@@ -514,10 +523,11 @@ export default function Chat({
             e.preventDefault();
             send(input);
           }}
-          className="border-t border-stone-200 bg-white px-3 pb-2 pt-3 sm:px-4 dark:border-stone-800 dark:bg-stone-950"
+          className="border-t border-stone-200 bg-white px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-3 sm:px-4 dark:border-stone-800 dark:bg-stone-950"
         >
           <div className="mx-auto flex max-w-3xl items-end gap-1.5 rounded-2xl border border-stone-300 bg-white py-1.5 pl-3.5 pr-1.5 shadow-sm focus-within:border-accent dark:border-stone-700 dark:bg-stone-900">
             <textarea
+              ref={inputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={(e) => {
@@ -580,7 +590,7 @@ export default function Chat({
         />
       )}
       {notice && (
-        <p role="status" className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-stone-900 px-4 py-2 text-sm text-white shadow-lg dark:bg-stone-100 dark:text-stone-900">
+        <p role="status" className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] left-1/2 z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl bg-stone-900 px-4 py-2 text-center text-sm text-white shadow-lg sm:max-w-md dark:bg-stone-100 dark:text-stone-900">
           {notice}
         </p>
       )}
