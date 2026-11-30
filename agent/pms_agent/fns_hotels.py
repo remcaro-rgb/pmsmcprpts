@@ -52,8 +52,8 @@ CHECK_TEXT = {
     },
 }
 # fns_sync.sync.HISTORY_STEPS: each loads the history once; a hotel is ready when all have.
-HISTORY_STEPS = ("revenue", "production_cc", "sales_reservations", "reservations", "pos", "accounting", "exchange",
-                 "production")
+HISTORY_STEPS = ("revenue", "production_cc", "sales_reservations", "reservations", "pos", "pos_tickets", "accounting",
+                 "exchange", "production")
 FIELDS = ("alojamiento_id", "central_id", "pms_id", "code", "name", "city", "country", "timezone", "moneda_id",
           "currency", "sync_time", "backfill_days", "enabled")
 COLUMNS = ", ".join(f"f.{c}" for c in (*FIELDS, "id", "fns_user", "run_requested_at", "hotel_id", "created_at"))

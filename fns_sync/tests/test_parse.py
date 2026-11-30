@@ -57,7 +57,8 @@ def test_accounting_and_reservations():
         "terceros": {"X": {"cif": "X", "nombre": "John"}}}, "payments")
     assert entries[0]["entry_id"] == "RC_1" and [ln["side"] for ln in lines] == ["debit", "credit"]
     assert parties == [{"tax_id": "X", "name": "John", "full_name": None, "document_type": None, "address": None,
-                        "city": None, "email": None, "country_iso": None}]
+                        "city": None, "email": None, "country_iso": None, "province": None, "country": None,
+                        "country_id": None}]
     assert parse.accounting({"movimientos": [], "terceros": []}, "invoices") == ([], [], [])
 
     bookings, rooms, guests = parse.reservations([{"info": {"localizador": "123", "estado": "Confirmada",
@@ -167,3 +168,75 @@ def test_daemon_waits_for_the_database(monkeypatch, caplog):
     with pytest.raises(KeyboardInterrupt):
         cli.daemon(Config.from_env({"FNS_DATABASE_URL": "postgresql://db/pms"}, require_hotel=False))
     assert len(calls) == 2 and "database not reachable" in caplog.text
+
+
+def test_pos_tickets():
+    # The production report for fuente gastro, grouped by day, outlet, ticket, user, cost centre and
+    # sub centre, as the live API answers (the tip cost centre has no sub centre: a one-element list).
+    rows = parse.pos_tickets({"2026-11-27": {"19": {
+        "75808": {"132": {"314": {"23": 166666.666667, "24": 1000}, "365": [16667]}},
+        "75815": {"140": {"314": {"23": "75981.074075"}}}}}})
+    assert [(r["ticket_id"], r["user_id"], r["cc_id"], r["subcc_id"], r["amount"]) for r in rows] == [
+        ("75808", "132", "314", "23", Decimal("166666.666667")), ("75808", "132", "314", "24", Decimal(1000)),
+        ("75808", "132", "365", "", Decimal(16667)), ("75815", "140", "314", "23", Decimal("75981.074075"))]
+    assert rows[0]["sale_date"] == date(2026, 11, 27) and rows[0]["pos_id"] == "19"
+    assert parse.pos_tickets([]) == [] and parse.pos_tickets({"2026-11-27": []}) == []
+
+
+def test_every_field_of_payments_and_bookings():
+    # A Gastro payment: the outlet, the invoice it settles (nested) and the extra references.
+    entries, lines, parties = parse.accounting({"movimientos": {"GC_75808_1": {
+        "identificador": "GC_75808_1", "auxiliar_operativo": "G75808", "origen": "gastro", "fuente": "cobros",
+        "fecha": "2026-11-27", "fp_codigo": "VISA", "punto_de_venta_id": None, "adicionales": {"aux1": "4364"},
+        "factura": {"factura_id": "6039110", "codigo": "POSR19841", "tipo_factura": "nacional", "fecha": "2026-11-27",
+                    "fecha_vencimiento": "0000-00-00", "concepto": "Tiquet Restaurante 75808"},
+        "credito": [{"cuenta": "13050502", "importe": "180000.00", "subcc": "23", "cc_codigo": "0202",
+                     "tipocuenta": "Interno", "cobro_rel_id": "88"}]}},
+        "terceros": {"X": {"cif": "X", "nombre": "Ana", "provincia": "ANTIOQUIA", "pais_nombre": "Colombia",
+                           "pais_id": "49"}}}, "payments")
+    e = entries[0]
+    assert (e["invoice_code"], e["invoice_id"], e["invoice_concept"], e["invoice_date"], e["invoice_due"]) == (
+        "POSR19841", "6039110", "Tiquet Restaurante 75808", date(2026, 11, 27), None)
+    assert (e["source"], e["extra"], e["pos_id"]) == ("cobros", {"aux1": "4364"}, None)
+    assert (lines[0]["subcc_id"], lines[0]["cc_code"], lines[0]["account_type"], lines[0]["related_payment_id"]) == (
+        "23", "0202", "Interno", "88")
+    assert (parties[0]["province"], parties[0]["country"], parties[0]["country_id"]) == ("ANTIOQUIA", "Colombia", "49")
+
+    # A booking for a company, with the room's names, note, children, amount and check-in.
+    bookings, rooms, _ = parse.reservations({"1": {
+        "info": {"localizador": "L1", "estado": "Confirmada", "grupal": "1", "pasante": "0",
+                 "solicitado_por": "Juan Ayala", "created_by": "3639", "numero_noshow": "1"},
+        "importes": {"habitaciones": "9095000"},
+        "titular": {"cliente_id": "164845173", "nombre": "Ana", "nombrecompleto": "STUDIOSUS 2026",
+                    "nacionalidad": "49", "sexo": "F", "fechanacimiento": "1980-05-02", "ciudad": "Medellín",
+                    "provincia": "ANTIOQUIA", "observaciones": "VIP", "motivo_id": "18",
+                    "cif": "DOC-123", "direccion": "Calle 1", "cp": "050001"},
+        "empresa": {"empresa_id": "1763", "nombre": "Studiosus", "codigo": "063", "cif": "900123", "tipo": "Agencia",
+                    "email": "res@studiosus.example", "ciudad": "Múnich"},
+        "details": {"9": {"detail": {"th_nombre": "Luxury premium twin", "habitacion_th_id": "29911",
+                                     "habitacion_th_nombre": "Junior Suite PMR", "oferta_nombre": "MAYORISTA",
+                                     "regimen_nombre": {"nombre": "Alojamiento y desayuno", "regimen_id": "2"},
+                                     "client_comentary": "2 Adultos", "noshow": "0", "cerrado": "1", "status": "4",
+                                     "bloque_id": "0", "cuenta_id": "38", "detail_ch_id": "1",
+                                     "desglosePrecioDiario": {"2026-11-20": "450000"}},
+                          "ninos": {"7": {"cantidad": "1", "precio": "20000.00"}},
+                          "importes": {"total": "535000.00"},
+                          "inhouse": {"Check In": {"valor": "Realizado", "updated_at": "2026-11-20 15:02:00"}},
+                          "limpieza": []}}}})
+    b = bookings[0]
+    assert (b["company"], b["company_id"], b["company_tax_id"], b["company_type"]) == ("Studiosus", "1763", "900123", "Agencia")
+    assert (b["group_booking"], b["walk_in"], b["requested_by"], b["created_by"], b["no_show_count"]) == (
+        True, False, "Juan Ayala", "3639", 1)
+    assert (b["holder_full_name"], b["holder_nationality_id"], b["holder_birth_date"], b["holder_notes"]) == (
+        "STUDIOSUS 2026", "49", date(1980, 5, 2), "VIP")
+    assert b["amount_rooms"] == Decimal("9095000")
+    assert not {"DOC-123", "Calle 1", "050001"} & {str(v) for v in b.values()}  # no identity document or address
+    r = rooms[0]
+    assert (r["room_type"], r["room_room_type"], r["offer"], r["meal_plan"], r["comment"]) == (
+        "Luxury premium twin", "Junior Suite PMR", "MAYORISTA", "Alojamiento y desayuno", "2 Adultos")
+    assert (r["no_show"], r["closed"], r["status_code"], r["children"], r["children_price"], r["total"]) == (
+        False, True, "4", 1, Decimal("20000.00"), Decimal("535000.00"))
+    assert r["checked_in_at"] == datetime(2026, 11, 20, 15, 2) and r["checked_out_at"] is None
+    assert r["daily_prices"] == {"2026-11-20": "450000"} and r["cleaning"] is None
+    assert parse.revenue({"2026-11-25": {"fecha_mysql": "2026-11-25", "nodisponibles": "54", "pax_sinprecio": "2"}})[0][
+        "rooms_unavailable"] == 54

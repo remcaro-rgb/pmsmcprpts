@@ -15,6 +15,7 @@ ENDPOINTS = {
     "master": "/v1/maestros/alojamiento.php",
     "exchange": "/v1/maestros/cambio.php",
     "production": "/v1/ventas/produccion.php",
+    "pos_tickets": "/v1/ventas/produccion.php",
     "production_cc": "/v1/ventas/produccion_cc.php",
     "sales_reservations": "/v1/custom/ventas1.php",
     "pos": "/v1/ventas/pos.php",

@@ -61,6 +61,7 @@ class FakeFNS:
             "canales": {"5": "Booking", "6": "Directo"},
             "segmentos": {"3": "Ocio", "4": "Empresa"},
             "ofertas": {"900": "Tarifa flexible"},
+            "pv": {"19": "Restaurante"},
             "th_completo": {"101": {"id": "101", "nombre": "Doble", "capacidad": "2"}},
         }
         kind = f["listado"]
@@ -93,10 +94,16 @@ class FakeFNS:
         return {str(self.aloj): {d.isoformat(): {"1": 1600.5, "2": "245.30"} for d in _days(f)}}
 
     def v1_ventas_produccion(self, f, body):
-        assert body["group"] == ["canal_id", "segmento_id"]
         if date.fromisoformat(f["end_date"]) >= self.today - timedelta(days=1):  # as the real API answers
             return httpx2.Response(422, json={"mensaje": f"No existe tipo de cambio en la fecha: {f['start_date']} "
                                                          f"para la moneda con id: {f['moneda_id']}"})
+        if f["fuente"] == "gastro":  # per ticket: day > outlet > ticket > user > cost centre > sub centre
+            assert body["group"] == ["dia", "punto_de_venta_id", "id", "usuario_id", "cc_id", "subcc_id"]
+            sold = (self.today - timedelta(days=3)).isoformat()
+            if sold not in {d.isoformat() for d in _days(f)}:
+                return []
+            return {sold: {"19": {"75808": {"132": {"314": {"23": 166666.666667}, "365": [16667]}}}}}
+        assert body["group"] == ["canal_id", "segmento_id"]
         # The live API's layout: channels only, each amount in a one-element list.
         return {"0": [100.0], "5": [1350.5], "6": ["250.00"]}
 
@@ -125,7 +132,11 @@ class FakeFNS:
 
     # contabilidad
     def _accounting(self, f, source):
-        return {"movimientos": {f"{source}_{d}": self._entry(source, d) for d in map(date.isoformat, _days(f))},
+        moves = {f"{source}_{d}": self._entry(source, d) for d in map(date.isoformat, _days(f))}
+        sold = self.today - timedelta(days=3)
+        if sold in set(_days(f)):  # restaurant ticket 75808, as the live API shows it
+            moves.update(self._ticket(source, sold.isoformat()))
+        return {"movimientos": moves,
                 "terceros": {"12345678Z": {"cif": "12345678Z", "nombre": "John Doe", "nombrecompleto": "John Doe",
                                            "tipo_documento": "NIF", "pais_iso": "ES"}}}
 
@@ -139,6 +150,33 @@ class FakeFNS:
             "credito": {"0": {"cuenta": "43000001", "descripcion": "Tarjeta", "importe": 150.75},
                         "IMP10": {"cuenta": "47700010", "descripcion": "IVA 10%", "importe": 13.7, "base": 137.05,
                                   "impuesto": 10, "cc": 1, "cc_nombre": "Alojamiento"}}}
+
+    @staticmethod
+    def _ticket(source, d):
+        common = {"auxiliar_operativo": "G75808", "origen": "gastro", "fecha": d, "moneda_id": "1",
+                  "currency": "EUR", "cif": "12345678Z"}
+        if source == "cobros":
+            return {f"GC_75808_1_{d}": {
+                **common, "identificador": f"GC_75808_1_{d}", "fuente": "cobros", "punto_de_venta_id": None,
+                "fp_id": "1073", "fp_codigo": "VISA", "tipocuenta": "",
+                "adicionales": {"aux1": "4364", "aux2": "VISA"},
+                "factura": {"factura_id": "6039110", "codigo": "POSR19841", "tipo_factura": "nacional", "fecha": d,
+                            "fecha_vencimiento": "0000-00-00", "concepto": "Tiquet Restaurante 75808"},
+                "debito": [{"cuenta": "11050503", "fp_id": "1073", "descripcion": "Cobro Tarjeta VISA", "importe": -196667}],
+                "credito": [{"cuenta": "13050502", "fp_id": "1073", "descripcion": "Cobro Tarjeta VISA",
+                             "importe": "196667.00", "cobro_rel_id": "88"}]}}
+        return {f"GP_75808_{d}": {
+            **common, "identificador": f"GP_75808_{d}", "elemento_id": "G75808", "fuente": "produccion",
+            "punto_de_venta_id": "19",
+            "debito": [{"cuenta": "13050502", "cc": "", "cc_nombre": "", "subcc": "0", "tipocuenta": "Interno",
+                        "descripcion": "Tiquet 75808", "importe": -196667}],
+            "credito": {"27193_8.00": {"cuenta": "24640501", "cc": "314", "cc_nombre": "Restaurante", "cc_codigo": "0102",
+                                       "subcc": "23", "descripcion": "INC Alimentación", "importe": 13333,
+                                       "impuesto": "8.00", "base": 166667},
+                        "314-23": {"cuenta": "41401501", "cc": "314", "cc_nombre": "Restaurante", "cc_codigo": "0202",
+                                   "subcc": "23", "tipocuenta": "Interno", "descripcion": "Alimentación", "importe": 166667},
+                        "365-0": {"cuenta": "2815051902", "cc": "365", "cc_nombre": "Propina", "subcc": "0",
+                                  "descripcion": "Propina", "importe": 16667}}}}
 
     def v1_contabilidad_cobros(self, f, body):
         return self._accounting(f, "cobros")
