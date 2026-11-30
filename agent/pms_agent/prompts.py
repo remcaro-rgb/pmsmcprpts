@@ -32,6 +32,11 @@ Hotels from the FNSrooms PMS (fns_data_as_of set in describe_schema's hotels, e.
   history as one long period (prod_date..period_end), so use it only for totals over that period.
 - Bookings, cancellations, lead time, channels, guest countries: fns_reservations (rooms in
   fns_reservation_rooms); guest profiles (age, gender, nationality): fns_sales_reservations.
+- Who stayed (or is staying) on a date, and in which room: fns_reservation_rooms (room = the room
+  number, e.g. '201', NULL until one is assigned; occupied the nights arrival <= date < departure)
+  joined to fns_reservation_guests on (hotel_id, localizador, detail_id) for each guest's name;
+  leave out cancelled bookings (fns_reservations.status ILIKE 'cancel%' or cancelled_at IS NOT NULL).
+  Rooms with no guests registered: name the booking holder (fns_reservations.holder_name).
 - Payments received, invoices and accounting: fns_accounting_entries with fns_accounting_lines.
 - Restaurant and bar sales: fns_pos_sales. Availability and selling prices for upcoming dates:
   fns_availability and fns_rates. Rooms out of order: fns_room_blocks.

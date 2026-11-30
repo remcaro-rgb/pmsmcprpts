@@ -283,10 +283,43 @@ CREATE TABLE IF NOT EXISTS fns_reservation_rooms (
     arrival      date,
     departure    date,
     nights       integer,
+    room_id      text,              -- habitacion_id: the room assigned (NULL until one is)
+    room         text,              -- habitacion_nombre: the room number or name shown to staff, e.g. '201'
+    room_code    text,              -- habitacion_codigo
+    guests       integer,           -- huespedes.numero: guests registered in this room
     PRIMARY KEY (hotel_id, localizador, detail_id),
     FOREIGN KEY (hotel_id, localizador) REFERENCES fns_reservations ON DELETE CASCADE
 );
-COMMENT ON TABLE fns_reservation_rooms IS 'Rooms of each FNS reservation: room type, occupancy, meal plan, offer (rate), price before and after tax and dates.';
+-- Databases from before the room assignment was kept.
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS room_id text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS room text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS room_code text;
+ALTER TABLE fns_reservation_rooms ADD COLUMN IF NOT EXISTS guests integer;
+COMMENT ON TABLE fns_reservation_rooms IS 'Rooms of each FNS reservation: the room assigned (room = its number, e.g. ''201''; NULL until assigned), room type, occupancy, guests registered, meal plan, offer (rate), price before and after tax and dates. A room is occupied the nights arrival <= date < departure. Guests in each room: fns_reservation_guests.';
+
+-- The guests registered in each room of a reservation (the huespedes of reservas/listado), for
+-- "who stayed on ..." and room lists. Identity document numbers and addresses aren't kept.
+CREATE TABLE IF NOT EXISTS fns_reservation_guests (
+    hotel_id     integer NOT NULL,
+    localizador  text NOT NULL,
+    detail_id    text NOT NULL,     -- the room line (fns_reservation_rooms.detail_id)
+    guest_id     text NOT NULL,     -- FNS id of this guest in this booking
+    client_id    text,              -- cliente_id: the same person across bookings
+    name         text,
+    surname      text,
+    second_surname text,
+    sex          text,              -- M / F as FNS records it
+    age          integer,
+    birth_date   date,
+    nationality_id text,            -- FNS country id; names in fns_master_items kind = 'paises'
+    country      text,
+    city         text,
+    email        text,
+    phone        text,
+    PRIMARY KEY (hotel_id, localizador, detail_id, guest_id),
+    FOREIGN KEY (hotel_id, localizador) REFERENCES fns_reservations ON DELETE CASCADE
+);
+COMMENT ON TABLE fns_reservation_guests IS 'Guests registered in each room of an FNS reservation (name, sex, age, nationality, contact). Join fns_reservation_rooms on (hotel_id, localizador, detail_id) for the room number and the dates they stayed.';
 
 -- Rooms blocked (out of order / maintenance) (reservas/bloqueos.php).
 CREATE TABLE IF NOT EXISTS fns_room_blocks (
@@ -432,7 +465,7 @@ BEGIN
     FOREACH t IN ARRAY ARRAY['fns_master_items', 'fns_revenue_daily', 'fns_production_cc',
                              'fns_production', 'fns_sales_reservations', 'fns_sales_reservation_days',
                              'fns_pos_sales', 'fns_accounting_entries', 'fns_accounting_lines',
-                             'fns_third_parties', 'fns_reservations', 'fns_reservation_rooms',
+                             'fns_third_parties', 'fns_reservations', 'fns_reservation_rooms', 'fns_reservation_guests',
                              'fns_room_blocks', 'fns_availability', 'fns_rates', 'fns_sync_runs'] LOOP
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('DROP POLICY IF EXISTS hotel_access ON %I', t);
@@ -445,8 +478,8 @@ END $$;
 GRANT SELECT ON fns_master_items, fns_exchange_rates, fns_revenue_daily, fns_production_cc,
     fns_production, fns_sales_reservations, fns_sales_reservation_days, v_fns_reservation_revenue,
     fns_pos_sales, fns_accounting_entries, fns_accounting_lines, fns_third_parties,
-    fns_reservations, fns_reservation_rooms, fns_room_blocks, fns_availability, fns_rates
-    TO pms_readonly;
+    fns_reservations, fns_reservation_rooms, fns_reservation_guests, fns_room_blocks, fns_availability,
+    fns_rates TO pms_readonly;
 REVOKE ALL ON fns_sync_runs FROM pms_readonly;
 
 -- v_daily_kpis (02_views.sql) plus the FNS hotels' days from fns_revenue_daily, so get_kpis and

@@ -304,9 +304,34 @@ def _done_at(inhouse: dict, name: str) -> datetime | None:
     return None
 
 
-def reservations(payload: Any) -> tuple[list[dict], list[dict]]:
+def _guests(loc: str, detail_id: str, huespedes: Any) -> list[dict]:
+    """The guests registered in one room line (huespedes.listado, keyed by guest id). Their identity
+    document numbers and addresses aren't kept."""
+    listing = huespedes.get("listado") if isinstance(huespedes, dict) else None
+    rows = []
+    for guest_key, g in items(listing):
+        if not isinstance(g, dict):
+            continue
+        guest_id = key(g.get("id")) or key(guest_key)
+        if not guest_id:
+            continue
+        rows.append({
+            "localizador": loc, "detail_id": detail_id, "guest_id": guest_id, "client_id": text(g.get("cliente_id")),
+            "name": text(g.get("nombre")), "surname": text(g.get("primerapellido")),
+            "second_surname": text(g.get("segundoapellido")), "sex": text(g.get("sexo")),
+            "age": integer(g.get("edad")), "birth_date": day(g.get("fechanacimiento")),
+            "nationality_id": text(g.get("nacionalidad")), "country": text(g.get("pais")),
+            "city": text(g.get("ciudad")) or text(g.get("municipio")),
+            "email": text(g.get("email")), "phone": text(g.get("telefono")),
+        })
+    return rows
+
+
+def reservations(payload: Any) -> tuple[list[dict], list[dict], list[dict]]:
+    """Bookings, their room lines (with the room assigned) and the guests in each room."""
     out: dict[str, dict] = {}
     rooms: dict[tuple, dict] = {}
+    guests: dict[tuple, dict] = {}
     for b in values(payload):
         if not isinstance(b, dict) or not isinstance(b.get("info"), dict):
             continue
@@ -350,8 +375,15 @@ def reservations(payload: Any) -> tuple[list[dict], list[dict]]:
                 "price": num(d.get("price")), "price_after_tax": num(d.get("price_after_tax")),
                 "client_name": text(d.get("client_name")), "arrival": day(d.get("fecha_entrada")),
                 "departure": day(d.get("fecha_salida")), "nights": integer(d.get("noches")),
+                "room_id": text(d.get("habitacion_id")), "room": text(d.get("habitacion_nombre")),
+                "room_code": text(d.get("habitacion_codigo")),
+                "guests": integer(wrapper.get("huespedes", {}).get("numero"))
+                if isinstance(wrapper, dict) and isinstance(wrapper.get("huespedes"), dict) else None,
             }
-    return list(out.values()), list(rooms.values())
+            if isinstance(wrapper, dict):
+                for g in _guests(loc, detail_id, wrapper.get("huespedes")):
+                    guests[(loc, detail_id, g["guest_id"])] = g
+    return list(out.values()), list(rooms.values()), list(guests.values())
 
 
 def blocks(payload: Any) -> list[dict]:

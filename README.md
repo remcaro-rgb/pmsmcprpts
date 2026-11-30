@@ -99,7 +99,7 @@ only when an administrator assigns it to them.
 | Production by reservation (`custom/ventas1`) | `fns_sales_reservations`, `fns_sales_reservation_days`, `v_fns_reservation_revenue` | last 7 days and the next 90 |
 | Point-of-sale tickets (`ventas/pos`) | `fns_pos_sales` | last 7 days |
 | Payments, invoices, accounting production (`contabilidad/*`) | `fns_accounting_entries`, `fns_accounting_lines`, `fns_third_parties` | last 7 days |
-| Reservations (`reservas/listado`) | `fns_reservations`, `fns_reservation_rooms` | created in the last 7 days (all, cancelled and modified) |
+| Reservations (`reservas/listado`) | `fns_reservations`, `fns_reservation_rooms` (with the room assigned), `fns_reservation_guests` | the last 7 days (all, cancelled and modified); the "all" search matches the stay, so rooms assigned at check-in are picked up |
 | Room blocks (`reservas/bloqueos`) | `fns_room_blocks` | last 7 days and the next 90 |
 | Availability and rates (`disponibilidad/consulta`) | `fns_availability`, `fns_rates` | the next 180 days |
 
