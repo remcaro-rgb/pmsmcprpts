@@ -36,7 +36,7 @@ export default function HotelPicker({
           onChange={(e) => setQ(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }}
           placeholder={t.hotelSearch}
-          aria-label={t.hotelSearch}
+          aria-label={t.hotelFilterLabel}
           className="min-w-48 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-accent dark:border-stone-700 dark:bg-stone-900"
         />
         <button type="button" className={small} onClick={() => onChange([...new Set([...value, ...visible.map((h) => h.id)])])}>
