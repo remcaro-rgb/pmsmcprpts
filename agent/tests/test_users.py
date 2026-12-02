@@ -175,9 +175,9 @@ async def test_accounts_off_by_default():
 
 def sent_link(http, channel) -> str:
     """The invitation link in the last message simulated on this channel."""
-    outbox = http._transport.app.state.messenger.outbox
-    message = next(m for c, _, m in reversed(outbox) if c.value == channel)
-    return message.body[message.body.index("http"):].split()[0]
+    m = http._transport.app.state.messenger
+    text = {"email": m.email_outbox, "sms": m.sms.outbox, "whatsapp": m.whatsapp.outbox}[channel][-1]["text"]
+    return text[text.index("http"):].split()[0]
 
 
 @needs_db

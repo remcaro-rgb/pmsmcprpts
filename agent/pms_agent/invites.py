@@ -2,10 +2,13 @@
 phone (SMS, WhatsApp) through the messaging layer (messaging.py)."""
 
 import html
+from dataclasses import dataclass
 from typing import Any
 
 from .config import Settings
-from .messaging import CHANNELS, Channel, Message, Messenger, address_for
+import logging
+
+from .messages import CHANNELS, Messenger, normalize_address
 from .users import User, UserDirectory, UserError
 
 TEXT = {
@@ -32,10 +35,20 @@ TEXT = {
 }
 
 
-def render(channel: Channel, user: User, link: str, days: int, language: str) -> Message:
+log = logging.getLogger(__name__)
+
+
+@dataclass
+class Message:
+    body: str
+    subject: str | None = None
+    html: str | None = None
+
+
+def render(channel: str, user: User, link: str, days: int, language: str) -> Message:
     t = TEXT[language]
     fields = {"name": user.name, "email": user.email, "link": link, "days": days}
-    if channel is not Channel.EMAIL:
+    if channel != "email":
         return Message(body=t["short"].format(**fields))
     text = t["email"].format(**fields)
     paragraphs = "".join(f"<p>{html.escape(p)}</p>" for p in text.split("\n\n") if link not in p)
@@ -46,11 +59,19 @@ def render(channel: Channel, user: User, link: str, days: int, language: str) ->
     return Message(subject=t["subject"], body=text, html=page)
 
 
+def address_for(channel: str, user: User) -> str | None:
+    """Where a message on this channel goes for this user; None if they have no usable address."""
+    try:
+        return normalize_address(channel, (user.email if channel == "email" else user.phone) or "")
+    except ValueError:
+        return None
+
+
 class Invitations:
     def __init__(self, settings: Settings, directory: UserDirectory, messenger: Messenger):
         self.settings, self.directory, self.messenger = settings, directory, messenger
 
-    async def invite(self, user: User, channels: list[Channel], language: str = "en") -> list[dict[str, Any]]:
+    async def invite(self, user: User, channels: list[str], language: str = "en") -> list[dict[str, Any]]:
         """Sends the user a fresh invitation link on each channel that has somewhere to go. One result
         per channel asked for (status "sent", "simulated", "failed" or "skipped"). Nothing is created
         when no channel is usable."""
@@ -59,13 +80,12 @@ class Invitations:
             raise UserError("Choose at least one way to send the invitation.")
         t = TEXT[language]
         results: list[dict[str, Any]] = []
-        targets: list[tuple[Channel, str]] = []
+        targets: list[tuple[str, str]] = []
         for channel in wanted:
-            to = address_for(channel, user.email, user.phone)
+            to = address_for(channel, user)
             if to is None:
-                reason = t["no_email"] if channel is Channel.EMAIL else t["no_phone"]
-                results.append({"channel": channel.value, "to": "", "status": "skipped",
-                                "provider": self.messenger.provider_name(channel), "detail": reason})
+                reason = t["no_email"] if channel == "email" else t["no_phone"]
+                results.append({"channel": channel, "to": "", "status": "skipped", "detail": reason})
             else:
                 targets.append((channel, to))
         if targets:
@@ -73,5 +93,11 @@ class Invitations:
             link = f"{self.settings.site_url}/invite?token={token}"
             for channel, to in targets:
                 message = render(channel, user, link, self.settings.invite_days, language)
-                results.append((await self.messenger.send(channel, to, message)).public())
-        return sorted(results, key=lambda r: [c.value for c in CHANNELS].index(r["channel"]))
+                try:
+                    status, detail = await self.messenger.send(
+                        channel, to, message.subject or "", message.body, message.html or "", []), ""
+                except Exception as e:  # noqa: BLE001 - the reason goes to the log, not to the page
+                    log.warning("Sending the invitation by %s failed: %s", channel, e)
+                    status, detail = "failed", "The provider didn't accept the message."
+                results.append({"channel": channel, "to": to, "status": status, "detail": detail})
+        return sorted(results, key=lambda r: CHANNELS.index(r["channel"]))

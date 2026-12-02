@@ -46,11 +46,11 @@ class Settings:
     smtp_from: str | None = field(default_factory=lambda: os.environ.get("SMTP_FROM") or None)
     # "starttls" (port 587), "ssl" (port 465) or "none".
     smtp_security: str = field(default_factory=lambda: (os.environ.get("SMTP_SECURITY") or "starttls").lower())
-    # Messaging (messaging.py): the provider for each channel: simulated, smtp or webhook. Empty:
-    # email through SMTP when SMTP_HOST is set, otherwise simulated; SMS and WhatsApp simulated.
-    email_provider: str = field(default_factory=lambda: os.environ.get("PMS_EMAIL_PROVIDER") or "")
-    sms_provider: str = field(default_factory=lambda: os.environ.get("PMS_SMS_PROVIDER") or "")
-    whatsapp_provider: str = field(default_factory=lambda: os.environ.get("PMS_WHATSAPP_PROVIDER") or "")
+    # Where messages go besides SMTP email (messages.py): "simulated" only logs them; "webhook" POSTs
+    # them to PMS_MESSAGING_WEBHOOK_URL (your provider's API or a gateway). To send for real another
+    # way, add a provider in messages.py and name it here.
+    whatsapp_provider: str = field(default_factory=lambda: (os.environ.get("PMS_WHATSAPP_PROVIDER") or "simulated").lower())
+    sms_provider: str = field(default_factory=lambda: (os.environ.get("PMS_SMS_PROVIDER") or "simulated").lower())
     messaging_webhook_url: str | None = field(default_factory=lambda: os.environ.get("PMS_MESSAGING_WEBHOOK_URL") or None)
     messaging_webhook_token: str | None = field(
         default_factory=lambda: os.environ.get("PMS_MESSAGING_WEBHOOK_TOKEN") or None, repr=False)

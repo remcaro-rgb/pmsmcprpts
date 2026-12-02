@@ -27,6 +27,10 @@ DROP_BEFORE_FALLBACK = {"thinking", "redacted_thinking", "tool_use"}
 Event = dict[str, Any]
 
 
+class ToolFailure(Exception):
+    """A local tool's failure the model can fix by asking the user; its message goes back to it."""
+
+
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
@@ -84,8 +88,12 @@ def _ui_result(structured: Any) -> Any:
 
 
 class ChatAgent:
-    def __init__(self, settings: Settings, client: anthropic.AsyncAnthropic, mcp_target: Any = None):
+    def __init__(self, settings: Settings, client: anthropic.AsyncAnthropic, mcp_target: Any = None,
+                 local_tools: Any = None):
         self.settings = settings
+        # Tools that run here instead of on the MCP server (subscriptions.py): `definitions()` and
+        # `async call(name, args, user, language, hotel)`, which raises ToolFailure.
+        self.local_tools = local_tools
         self.client = client
         # A URL, or an in-process MCPServer (tests).
         self.mcp_target = mcp_target or settings.mcp_url
@@ -116,8 +124,10 @@ class ChatAgent:
 
     async def run_turn(self, conv: Conversation, user_text: str, user: str | None = None,
                        language: str = "en", hotel: str | None = None,
-                       period: str | None = None) -> AsyncIterator[Event]:
+                       period: str | None = None, scheduled: bool = False) -> AsyncIterator[Event]:
         """Run one user turn, yielding UI events. The caller must hold conv.lock.
+
+        `scheduled`: a saved report running by itself, which can't change subscriptions.
 
         History is only kept when the turn completes; on refusal, error or disconnect it is
         rolled back to where the turn started (only the tail is removed, never earlier turns).
@@ -131,11 +141,14 @@ class ChatAgent:
                 # would arrive wrapped in an ExceptionGroup by its task group.
                 try:
                     tools = tool_definitions((await mcp.list_tools()).tools)
+                    local = self.local_tools if user and not scheduled else None
+                    if local:
+                        tools += local.definitions()
                     system = (SYSTEM_PROMPT + LANGUAGE_PROMPTS[language]
                               + ("\n" + mcp.instructions if mcp.instructions else "")
                               + (HOTEL_PROMPT.format(hotel=hotel.upper()) if hotel else "")
                               + (PERIOD_PROMPT.format(period=PERIODS.get(period, period)) if period else ""))
-                    async for event in self._loop(conv, mcp, system, tools, MESSAGES[language]):
+                    async for event in self._loop(conv, mcp, system, tools, MESSAGES[language], local, user, language, hotel):
                         if event["event"] == "done":
                             completed = True
                         yield event
@@ -150,7 +163,8 @@ class ChatAgent:
                 del conv.messages[start:]
 
     async def _loop(self, conv: Conversation, mcp: Client, system: str, tools: list[dict],
-                    text: dict[str, str]) -> AsyncIterator[Event]:
+                    text: dict[str, str], local: Any = None, user: str | None = None, language: str = "en",
+                    hotel: str | None = None) -> AsyncIterator[Event]:
         json_retries = 0
         step = 0
         # Usage summed over every API request in the turn (the done event reports the turn).
@@ -203,7 +217,7 @@ class ChatAgent:
 
             for b in tool_uses:
                 yield _event("tool_call", id=b["id"], name=b["name"], input=b["input"])
-            results = await asyncio.gather(*(self._call_tool(mcp, b) for b in tool_uses))
+            results = await asyncio.gather(*(self._call_tool(mcp, b, local, user, language, hotel) for b in tool_uses))
             for b, (result, ui) in zip(tool_uses, results):
                 yield _event("tool_result", id=b["id"], name=b["name"], is_error=result.get("is_error", False),
                              result=ui)
@@ -215,11 +229,24 @@ class ChatAgent:
         yield _event("error", message=text["max_steps"].format(steps=self.settings.max_tool_steps),
                      usage=totals, requests=requests)
 
-    async def _call_tool(self, mcp: Client, block: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    async def _call_tool(self, mcp: Client, block: dict[str, Any], local: Any = None, user: str | None = None,
+                         language: str = "en", hotel: str | None = None) -> tuple[dict[str, Any], Any]:
         args = block["input"]
         if not isinstance(args, dict):
             text = json.dumps({"INVALID_JSON": json.dumps(args)})
             return {"type": "tool_result", "tool_use_id": block["id"], "is_error": True, "content": text}, text
+        if local and block["name"] in {t["name"] for t in local.definitions()}:
+            try:
+                value = await local.call(block["name"], args, user, language, hotel)
+                text, error = json.dumps(value, ensure_ascii=False), False
+            except Exception as e:
+                if not isinstance(e, ToolFailure):
+                    log.exception("tool %s failed", block["name"])
+                text, error = str(e) if isinstance(e, ToolFailure) else "The tool failed.", True
+            tool_result = {"type": "tool_result", "tool_use_id": block["id"], "content": text}
+            if error:
+                tool_result["is_error"] = True
+            return tool_result, (text if error else value)
         result = await mcp.call_tool(block["name"], args)
         text = "\n".join(c.text for c in result.content if getattr(c, "type", None) == "text")
         if len(text) > MAX_TOOL_RESULT_CHARS:

@@ -5,7 +5,7 @@ import { useI18n } from "./I18n";
 export type InviteChannel = "email" | "sms" | "whatsapp";
 export const INVITE_CHANNELS: InviteChannel[] = ["email", "sms", "whatsapp"];
 /** How the agent sends each channel: "simulated" providers only log the message. */
-export type ChannelStatus = { channel: InviteChannel; provider: string; simulated: boolean };
+export type ChannelStatus = { channel: InviteChannel; simulated: boolean };
 /** What happened to one channel of an invitation. */
 export type Delivery = { channel: InviteChannel; to: string; status: "sent" | "simulated" | "failed" | "skipped"; detail: string };
 

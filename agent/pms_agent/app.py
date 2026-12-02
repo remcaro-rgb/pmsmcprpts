@@ -23,12 +23,13 @@ from .conversations import ConversationStore
 from .digest import Digest
 from .fns_hotels import FnsHotels
 from .invites import Invitations
-from .messaging import Channel, Messenger
 from .prompts import MESSAGES
 from .loop import ChatAgent
 from .recommend import DailyRecommendations, Overviews
 from .reports import Reports
-from .scheduler import every_day
+from .messages import Messenger
+from .scheduler import every_day, every_minute
+from .subscriptions import SubscriptionTools
 from .users import MIN_PASSWORD, User, UserDirectory, UserError
 
 log = logging.getLogger(__name__)
@@ -132,7 +133,7 @@ class UserFields(BaseModel):
 
 class InviteRequest(BaseModel):
     """How to send a user their invitation: on each of these channels (email, sms, whatsapp)."""
-    channels: list[Channel] = Field(min_length=1, max_length=3)
+    channels: list[Literal["email", "sms", "whatsapp"]] = Field(min_length=1, max_length=3)
     language: Literal["en", "es"] = "en"
 
 
@@ -239,6 +240,7 @@ def _user(header: str | None) -> str | None:
 
 def create_app(settings: Settings | None = None, client: Any = None, mcp_target: Any = None) -> FastAPI:
     settings = settings or Settings()
+    messenger = Messenger(settings)
     agent = ChatAgent(settings, client or anthropic.AsyncAnthropic(), mcp_target)
     store = ConversationStore(settings.conversations_db)
     daily = DailyRecommendations(agent, settings.timezone, store)
@@ -267,10 +269,15 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         account = await directory.get_by_email(email) if directory else None
         return account.name if account else None
 
-    messenger = Messenger(settings)
     invitations = Invitations(settings, directory, messenger) if directory else None
     digest = Digest(settings, store, overviews, daily, names=display_name)
-    reports = Reports(settings, store, agent, daily.zone)
+    reports = Reports(settings, store, agent, daily.zone, messenger=messenger)
+
+    async def own_phone(email: str) -> str | None:
+        account = await directory.get_by_email(email) if directory else None
+        return account.phone if account else None
+
+    agent.local_tools = SubscriptionTools(store, messenger, settings.digest_time, contacts=own_phone)
     background: set[asyncio.Task] = set()  # reports being sent on request
 
     async def prepare() -> str:
@@ -281,7 +288,11 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         return f"{made} recommendations, key figures for {await overviews.warm(users)} users"
 
     async def morning() -> str:
-        return f"{await digest.send_all()} daily emails, {await reports.run_due()} reports"
+        return f"{await digest.send_all()} daily emails"
+
+    async def due_reports() -> str:
+        sent = await reports.run_due()
+        return f"{sent} reports sent" if sent else ""
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -289,7 +300,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
                                                "preparing recommendations and key figures"))]
         if digest.available:
             tasks.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning,
-                                                       "daily email and reports")))
+                                                       "daily email")))
+        tasks.append(asyncio.create_task(every_minute(due_reports, "scheduled reports")))
         yield
         for task in tasks:
             task.cancel()
