@@ -62,6 +62,16 @@ CREATE TABLE IF NOT EXISTS app.user_hotels (
     PRIMARY KEY (user_id, hotel_id)
 );
 
+-- Invitation links: one live link per user (only its hash is kept); following it lets the person
+-- set their first password.
+CREATE TABLE IF NOT EXISTS app.user_invites (
+    token_hash text PRIMARY KEY,
+    user_id    integer NOT NULL REFERENCES app.users ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS user_invites_user_idx ON app.user_invites (user_id);
+
 -- The agent's login for user administration. BYPASSRLS so it can list every hotel; it only runs
 -- fixed queries, never SQL written by the model.
 DO $$
@@ -73,7 +83,7 @@ END $$;
 ALTER ROLE pms_app PASSWORD :'app_password';
 GRANT CONNECT ON DATABASE :"DBNAME" TO pms_app;
 GRANT USAGE ON SCHEMA app, pms TO pms_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON app.users, app.user_hotels TO pms_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON app.users, app.user_hotels, app.user_invites TO pms_app;
 GRANT USAGE ON SEQUENCE app.users_id_seq TO pms_app;
 GRANT SELECT ON pms.hotels TO pms_app;
 GRANT UPDATE (alojamiento_id, pms_id) ON pms.hotels TO pms_app;

@@ -28,3 +28,17 @@ async def every_day(zone: tzinfo, at: str, job: Callable[[], Awaitable[object]],
             log.info("%s: %s", name, await job())
         except Exception:
             log.exception("%s failed", name)
+
+
+async def every_minute(job: Callable[[], Awaitable[object]], name: str) -> None:
+    """Runs `job` at the start of every minute (it decides what is due)."""
+    log.info("%s every minute", name)
+    while True:
+        now = datetime.now().astimezone()
+        await asyncio.sleep(60 - now.second - now.microsecond / 1e6)
+        try:
+            result = await job()
+            if result:
+                log.info("%s: %s", name, result)
+        except Exception:
+            log.exception("%s failed", name)

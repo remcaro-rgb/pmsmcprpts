@@ -5,7 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 async function signInAs(page: Page, email: string) {
   await expect(page.getByRole("heading", { name: "Test provider" })).toBeVisible();
-  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Email", { exact: true }).fill(email);
   await page.getByRole("button", { name: "Continue" }).click();
 }
 

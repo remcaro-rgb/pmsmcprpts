@@ -17,7 +17,7 @@ import { messages, requestLocale } from "@/lib/i18n";
 import { messagePage } from "@/lib/pages";
 import { passwordAccepted, passwordChallenge, passwordGate, type PasswordGate } from "@/lib/password";
 
-const PUBLIC_PATHS = ["/auth/", "/signed-out", "/login"];
+const PUBLIC_PATHS = ["/auth/", "/signed-out", "/login", "/invite"];
 
 export async function proxy(req: NextRequest): Promise<Response> {
   // Never trust an identity header sent by the browser.

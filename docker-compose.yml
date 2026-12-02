@@ -90,6 +90,11 @@ services:
       SMTP_FROM: ${SMTP_FROM:-}
       SMTP_SECURITY: ${SMTP_SECURITY:-starttls}
       PMS_DIGEST_TIME: ${PMS_DIGEST_TIME:-07:00}
+      PMS_WHATSAPP_PROVIDER: ${PMS_WHATSAPP_PROVIDER:-simulated}
+      PMS_SMS_PROVIDER: ${PMS_SMS_PROVIDER:-simulated}
+      PMS_MESSAGING_WEBHOOK_URL: ${PMS_MESSAGING_WEBHOOK_URL:-}
+      PMS_MESSAGING_WEBHOOK_TOKEN: ${PMS_MESSAGING_WEBHOOK_TOKEN:-}
+      PMS_INVITE_DAYS: ${PMS_INVITE_DAYS:-7}
       # The day's recommendations are prepared then (after the nightly FNSrooms import).
       PMS_PREPARE_TIME: ${PMS_PREPARE_TIME:-05:00}
       PMS_SITE_URL: ${WEB_PUBLIC_URL:-http://localhost:5050}

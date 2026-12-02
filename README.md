@@ -507,6 +507,19 @@ sign-in), a report can also be emailed every day, every week on a chosen weekday
 every month, at `PMS_DIGEST_TIME`: the agent asks the question as its owner and sends the answer
 with its charts and files attached (and "Email it now" from the sidebar sends one right away).
 
+#### Subscribing from the chat
+
+Signed-in users can also just ask: "send me the revenue report every Monday at 3:00 AM by
+WhatsApp". The assistant has `subscribe_to_report`, `list_report_subscriptions`,
+`change_report_subscription` and `cancel_report_subscription` (agent-side tools, `subscriptions.py`).
+A subscription is a saved report with its own time of day (HH:MM, checked every minute in
+`PMS_TIMEZONE`; default `PMS_DIGEST_TIME`) and a list of recipients: the user's own email or
+WhatsApp number and any extra emails or WhatsApp numbers they name (up to 10, validated; WhatsApp
+numbers in international format). Each report is asked once and sent to everyone. Email needs SMTP.
+WhatsApp is **simulated** until a provider is added: `PMS_WHATSAPP_PROVIDER=simulated` logs the
+message. To send for real, add a class with `async send(to, text, files)` to `PROVIDERS` in
+`agent/pms_agent/messages.py` and set the variable to its name.
+
 ### Daily email
 
 With an SMTP server set in `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,
@@ -710,6 +723,19 @@ delete themselves, and there is always at least one active administrator. Accoun
 assignments (the hotels are recreated), but keeps the accounts. For
 Claude Desktop on the same machine (stdio), `PMS_LOCAL_USER=you@example.com` makes the MCP server
 act as that account.
+
+#### Invite users by email, SMS or WhatsApp
+
+In the Admin page, **New user** can send an invitation instead of setting a password (tick Email,
+SMS and/or WhatsApp), and **Invite** on a user's row sends a new one. The invitation holds a link,
+usable once and valid `PMS_INVITE_DAYS` (7) days, where the person chooses their own password and is
+signed in. SMS and WhatsApp need the user's phone in international form (+57 300 123 4567).
+
+Email uses the `SMTP_*` settings. SMS and WhatsApp are **simulated** until you pick a provider: the
+message is only written to the agent's log (the Admin page says so). Set `PMS_SMS_PROVIDER` /
+`PMS_WHATSAPP_PROVIDER` to `webhook` and `PMS_MESSAGING_WEBHOOK_URL` (and `PMS_MESSAGING_WEBHOOK_TOKEN`)
+to POST each message as JSON to your provider or gateway, or add a provider class in
+`agent/pms_agent/messages.py`. Report subscriptions send through the same layer.
 
 ### Develop
 
