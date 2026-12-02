@@ -46,6 +46,16 @@ class Settings:
     smtp_from: str | None = field(default_factory=lambda: os.environ.get("SMTP_FROM") or None)
     # "starttls" (port 587), "ssl" (port 465) or "none".
     smtp_security: str = field(default_factory=lambda: (os.environ.get("SMTP_SECURITY") or "starttls").lower())
+    # Messaging (messaging.py): the provider for each channel: simulated, smtp or webhook. Empty:
+    # email through SMTP when SMTP_HOST is set, otherwise simulated; SMS and WhatsApp simulated.
+    email_provider: str = field(default_factory=lambda: os.environ.get("PMS_EMAIL_PROVIDER") or "")
+    sms_provider: str = field(default_factory=lambda: os.environ.get("PMS_SMS_PROVIDER") or "")
+    whatsapp_provider: str = field(default_factory=lambda: os.environ.get("PMS_WHATSAPP_PROVIDER") or "")
+    messaging_webhook_url: str | None = field(default_factory=lambda: os.environ.get("PMS_MESSAGING_WEBHOOK_URL") or None)
+    messaging_webhook_token: str | None = field(
+        default_factory=lambda: os.environ.get("PMS_MESSAGING_WEBHOOK_TOKEN") or None, repr=False)
+    # Days an invitation link stays valid.
+    invite_days: int = field(default_factory=lambda: int(os.environ.get("PMS_INVITE_DAYS") or "7"))
     digest_time: str = field(default_factory=lambda: os.environ.get("PMS_DIGEST_TIME") or "07:00")
     # When the day's recommendations are made for everyone who used them lately (after the nightly
     # FNSrooms import, before people arrive), so the first visit doesn't wait for them.

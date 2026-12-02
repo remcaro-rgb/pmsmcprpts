@@ -40,8 +40,8 @@ test("administrators manage users, and users see only their hotels", async ({ pa
   await expect(page.getByRole("heading", { name: "Administration" })).toBeVisible();
   await page.getByRole("button", { name: "New user" }).click();
   await page.getByLabel("Name").fill(user.name);
-  await page.getByLabel("Email").fill(user.email);
-  await page.getByLabel("Phone").fill("+351 912 345 678");
+  await page.getByLabel("Email", { exact: true }).fill(user.email);
+  await page.getByLabel("Phone", { exact: true }).fill("+351 912 345 678");
   await page.getByLabel("Unique ID").fill(`EMP-${Date.now()}`);
   await page.getByLabel("Notes").fill("Front office, Lisbon");
   await page.getByLabel("Password").fill(user.password);
@@ -156,4 +156,47 @@ test("administrators filter the import log", async ({ page }) => {
   await log.getByLabel("Search").fill("");
   for (const status of ["Failed", "Warning", "Information"]) await log.getByRole("checkbox", { name: new RegExp(status) }).uncheck();
   await expect(log.getByTestId("log-line")).toHaveCount(0);
+});
+
+test("administrators invite a user; invitation links that don't work say so", async ({ page }) => {
+  const invited = { name: "Ivy Invited", email: `ivy-${Date.now()}@accounts.test` };
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "New user" }).click();
+  await page.getByLabel("Name").fill(invited.name);
+  await page.getByLabel("Email", { exact: true }).fill(invited.email);
+  // The password is optional once an invitation is chosen; SMS and WhatsApp need a phone number.
+  await expect(page.getByLabel("Password")).toHaveAttribute("required", "");
+  await page.getByRole("checkbox", { name: "By email" }).check();
+  await page.getByRole("checkbox", { name: "By SMS" }).check();
+  await expect(page.getByLabel("Password")).not.toHaveAttribute("required", "");
+  await expect(page.getByText("Add a phone number with the country code")).toBeVisible();
+  await expect(page.getByText("no provider is set up yet")).toBeVisible();
+  await page.getByLabel("Phone", { exact: true }).fill("+57 300 123 4567");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status")).toContainText("Invitation: Email: simulated (not really sent) · SMS: simulated");
+  const row = page.getByRole("row", { name: new RegExp(invited.email) });
+  await expect(row).toBeVisible();
+
+  // Sending again, from the list.
+  await row.getByRole("button", { name: `Invite ${invited.name}` }).click();
+  await expect(page.getByRole("heading", { name: `Invite ${invited.name}` })).toBeVisible();
+  await page.getByRole("checkbox", { name: "By WhatsApp" }).check();
+  await page.getByRole("button", { name: "Send invitation" }).click();
+  await expect(page.getByRole("status")).toContainText("WhatsApp: simulated");
+
+  // Links that were never valid (or were used, or expired) are explained, with no sign-in.
+  await page.context().clearCookies();
+  await page.goto("/invite?token=not-a-real-token-0123456789abcdef");
+  await expect(page.getByRole("heading", { name: "This invitation link doesn't work" })).toBeVisible();
+
+  // Clean up.
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByRole("button", { name: "Account menu" })).toBeVisible();
+  await page.goto("/admin");
+  await page.getByRole("button", { name: `Edit ${invited.name}` }).click();
+  page.once("dialog", (d) => d.accept());
+  await page.getByRole("button", { name: "Delete user" }).click();
+  await expect(page.getByRole("row", { name: new RegExp(invited.email) })).toHaveCount(0);
 });

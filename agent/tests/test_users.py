@@ -171,3 +171,66 @@ async def test_accounts_off_by_default():
         assert (await http.get("/api/admin/users", headers={"x-pms-user": "a@b.c"})).status_code == 404
         assert (await http.post("/api/auth/verify", json={"login": "a", "password": "b"})).status_code == 404
         assert (await http.post("/api/chat", json={"message": "Hi"})).status_code == 200
+
+
+def sent_link(http, channel) -> str:
+    """The invitation link in the last message simulated on this channel."""
+    outbox = http._transport.app.state.messenger.outbox
+    message = next(m for c, _, m in reversed(outbox) if c.value == channel)
+    return message.body[message.body.index("http"):].split()[0]
+
+
+@needs_db
+@pytest.mark.anyio
+async def test_invitations(site):
+    http, email, as_admin = site
+    new = {"name": "Eve", "email": email("eve"), "phone": "+34 600 111 222",
+           "invite": {"channels": ["email", "sms", "whatsapp"], "language": "es"}}
+    # No password and no invitation: refused. With an invitation the password is optional.
+    assert (await http.post("/api/admin/users", json={k: v for k, v in new.items() if k != "invite"},
+                            headers=as_admin)).status_code == 422
+    r = await http.post("/api/admin/users", json=new, headers=as_admin)
+    assert r.status_code == 201, r.text
+    eve = r.json()
+    assert not eve["has_password"]
+    assert [(d["channel"], d["status"]) for d in eve["invitation"]] == [
+        ("email", "simulated"), ("sms", "simulated"), ("whatsapp", "simulated")]
+    assert {d["to"] for d in eve["invitation"]} == {eve["email"], "+34600111222"}
+
+    link = sent_link(http, "email")
+    token = link.split("token=")[1].split()[0]
+    assert (await http.post("/api/auth/verify", json={"login": eve["email"], "password": "anything-long"})).status_code == 401
+    info = await http.get("/api/auth/invite", params={"token": token})
+    assert info.json() == {"name": "Eve", "email": eve["email"]}
+
+    # Weak passwords and unknown tokens are refused; the link works once.
+    assert (await http.post("/api/auth/invite", json={"token": token, "password": "short"})).status_code == 422
+    assert (await http.post("/api/auth/invite", json={"token": "x" * 40, "password": "eve-password-1"})).status_code == 404
+    r = await http.post("/api/auth/invite", json={"token": token, "password": "eve-password-1"})
+    assert r.status_code == 200 and r.json()["has_password"]
+    assert (await http.post("/api/auth/invite", json={"token": token, "password": "eve-password-2"})).status_code == 404
+    assert (await http.get("/api/auth/invite", params={"token": token})).status_code == 404
+    assert (await http.post("/api/auth/verify", json={"login": eve["email"], "password": "eve-password-1"})).status_code == 200
+
+    # Re-inviting replaces the earlier link; channels without an address are skipped, not sent.
+    await http.patch(f"/api/admin/users/{eve['id']}", headers=as_admin, json={"phone": ""})
+    r = await http.post(f"/api/admin/users/{eve['id']}/invite", headers=as_admin, json={"channels": ["email", "sms"]})
+    assert [(d["channel"], d["status"]) for d in r.json()["invitation"]] == [("email", "simulated"), ("sms", "skipped")]
+    newer = sent_link(http, "email").split("token=")[1]
+    assert (await http.get("/api/auth/invite", params={"token": newer})).status_code == 200
+    await http.post(f"/api/admin/users/{eve['id']}/invite", headers=as_admin, json={"channels": ["email"]})
+    assert (await http.get("/api/auth/invite", params={"token": newer})).status_code == 404
+
+    # Only administrators; at least one channel; nothing to send creates no link.
+    assert (await http.post(f"/api/admin/users/{eve['id']}/invite", json={"channels": ["email"]})).status_code == 403
+    assert (await http.post(f"/api/admin/users/{eve['id']}/invite", headers=as_admin, json={"channels": []})).status_code == 422
+    assert (await http.post("/api/admin/users/999999/invite", headers=as_admin, json={"channels": ["email"]})).status_code == 404
+    status = (await http.get("/api/admin/messaging", headers=as_admin)).json()["channels"]
+    assert all(c["simulated"] for c in status)
+
+    # Deactivated accounts can't be invited, and their old links stop working.
+    last = sent_link(http, "email").split("token=")[1]
+    await http.patch(f"/api/admin/users/{eve['id']}", headers=as_admin, json={"active": False})
+    assert (await http.get("/api/auth/invite", params={"token": last})).status_code == 404
+    r = await http.post(f"/api/admin/users/{eve['id']}/invite", headers=as_admin, json={"channels": ["email"]})
+    assert r.status_code == 400

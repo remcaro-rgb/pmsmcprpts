@@ -16,12 +16,14 @@ import anthropic
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .config import Settings
 from .conversations import ConversationStore
 from .digest import Digest
 from .fns_hotels import FnsHotels
+from .invites import Invitations
+from .messaging import Channel, Messenger
 from .prompts import MESSAGES
 from .loop import ChatAgent
 from .recommend import DailyRecommendations, Overviews
@@ -128,9 +130,28 @@ class UserFields(BaseModel):
         return v
 
 
+class InviteRequest(BaseModel):
+    """How to send a user their invitation: on each of these channels (email, sms, whatsapp)."""
+    channels: list[Channel] = Field(min_length=1, max_length=3)
+    language: Literal["en", "es"] = "en"
+
+
 class NewUser(UserFields):
     name: str = Field(min_length=1, max_length=200)
     email: str = Field(min_length=3, max_length=254)
+    password: str | None = Field(default=None, min_length=MIN_PASSWORD, max_length=200)
+    # Instead of choosing a password, send the person an invitation to choose their own.
+    invite: InviteRequest | None = None
+
+    @model_validator(mode="after")
+    def _password_or_invite(self):
+        if not self.password and not self.invite:
+            raise ValueError("Set a password or send an invitation.")
+        return self
+
+
+class AcceptInvite(BaseModel):
+    token: str = Field(min_length=20, max_length=200, pattern=r"^[A-Za-z0-9_\-]+$")
     password: str = Field(min_length=MIN_PASSWORD, max_length=200)
 
 
@@ -246,6 +267,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         account = await directory.get_by_email(email) if directory else None
         return account.name if account else None
 
+    messenger = Messenger(settings)
+    invitations = Invitations(settings, directory, messenger) if directory else None
     digest = Digest(settings, store, overviews, daily, names=display_name)
     reports = Reports(settings, store, agent, daily.zone)
     background: set[asyncio.Task] = set()  # reports being sent on request
@@ -272,6 +295,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             task.cancel()
 
     app = FastAPI(title="PMS Reports agent", lifespan=lifespan)
+    app.state.messenger = messenger  # tests read what "simulated" providers kept
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["*"])
 
@@ -320,10 +344,48 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     @app.post("/api/admin/users", status_code=201)
     async def create_user(body: NewUser, _: User = Depends(admin)) -> dict[str, Any]:
+        data = body.model_dump(exclude_none=True)
+        data.pop("invite", None)
         try:
-            return (await need_directory().create(body.model_dump(exclude_none=True))).public()
+            created = await need_directory().create(data, password_optional=body.invite is not None)
+            result = created.public()
+            if body.invite:
+                result["invitation"] = await invitations.invite(created, body.invite.channels, body.invite.language)
+            return result
         except UserError as e:
             raise user_error(e) from None
+
+    @app.post("/api/admin/users/{user_id}/invite")
+    async def invite_user(user_id: int, body: InviteRequest, _: User = Depends(admin)) -> dict[str, Any]:
+        """Sends the user a (new) invitation link on each chosen channel."""
+        try:
+            account = await need_directory().get(user_id)
+            if account is None:
+                raise UserError("User not found.", 404)
+            return {"invitation": await invitations.invite(account, body.channels, body.language)}
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.get("/api/admin/messaging")
+    async def messaging_status(_: User = Depends(admin)) -> dict[str, Any]:
+        """Which provider carries each channel; "simulated" ones send nothing, only log."""
+        return {"channels": messenger.status()}
+
+    @app.get("/api/auth/invite")
+    async def invite_info(token: str = Query(min_length=20, max_length=200)) -> dict[str, Any]:
+        """Who a live invitation link is for (the set-password page greets them)."""
+        account = await need_directory().invited_user(token)
+        if account is None:
+            raise HTTPException(404, "This invitation link is invalid or has expired.")
+        return {"name": account.name, "email": account.email}
+
+    @app.post("/api/auth/invite")
+    async def accept_invite(body: AcceptInvite) -> dict[str, Any]:
+        """Sets the invited person's password; the website then signs them in."""
+        account = await need_directory().accept_invite(body.token, body.password)
+        if account is None:
+            raise HTTPException(404, "This invitation link is invalid or has expired.")
+        return account.public()
 
     @app.patch("/api/admin/users/{user_id}")
     async def update_user(user_id: int, body: UserFields, acting: User = Depends(admin)) -> dict[str, Any]:

@@ -7,7 +7,7 @@ import hashlib
 import hmac
 import secrets
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import psycopg
@@ -78,6 +78,10 @@ UNIQUE_FIELDS = {"users_email_key": "email", "users_uniqueid_key": "uniqueid",
 USER_FIELDS = ("uniqueid", "name", "email", "phone", "notes", "is_admin", "active")
 
 
+def _digest(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def _clean(value: Any) -> Any:
     if isinstance(value, str):
         value = value.strip()
@@ -123,15 +127,18 @@ class UserDirectory:
             rows = await (await conn.execute(f"{USER_SQL} GROUP BY u.id ORDER BY lower(u.name), u.id")).fetchall()
             return [self._user(r) for r in rows]
 
-    async def create(self, data: dict[str, Any]) -> User:
+    async def create(self, data: dict[str, Any], password_optional: bool = False) -> User:
+        """A new account. Without a password (only when `password_optional`, for an invitation) the
+        person sets one by following the invitation link."""
         data = {k: _clean(v) for k, v in data.items()}
         password = data.pop("password", None)
         hotel_ids = data.pop("hotel_ids", None) or []
-        if not password:
+        if not password and not password_optional:
             raise UserError("Set a password.")
         values = {k: data.get(k) for k in USER_FIELDS if data.get(k) is not None}
         values["email"] = (values.get("email") or "").lower()
-        values["password_hash"] = hash_password(password)
+        if password:
+            values["password_hash"] = hash_password(password)
         async with await self._connect() as conn:
             async with self._errors(), conn.transaction():
                 cols = ", ".join(values)
@@ -188,6 +195,49 @@ class UserDirectory:
                 if current.is_admin and current.active:
                     await self._keep_an_admin(conn, user_id)
                 await conn.execute("DELETE FROM app.users WHERE id = %s", (user_id,))
+
+    async def create_invite(self, user_id: int, days: int) -> str:
+        """A new one-time link token for the user (any earlier one stops working). Only its hash
+        is stored, so the token is only ever shown here."""
+        token = secrets.token_urlsafe(32)
+        async with await self._connect() as conn:
+            async with conn.transaction():
+                current = await self._one(conn, "u.id = %s", (user_id,))
+                if current is None:
+                    raise UserError("User not found.", 404)
+                if not current.active:
+                    raise UserError("Activate the account before inviting this person.")
+                await conn.execute("DELETE FROM app.user_invites WHERE user_id = %s", (user_id,))
+                await conn.execute(
+                    "INSERT INTO app.user_invites (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+                    (_digest(token), user_id, datetime.now(timezone.utc) + timedelta(days=days)))
+        return token
+
+    async def invited_user(self, token: str) -> User | None:
+        """The active user a live invitation token is for, else None."""
+        async with await self._connect() as conn:
+            row = await (await conn.execute(
+                "SELECT user_id FROM app.user_invites WHERE token_hash = %s AND expires_at > now()",
+                (_digest(token),))).fetchone()
+            user = await self._one(conn, "u.id = %s", (row["user_id"],)) if row else None
+            return user if user and user.active else None
+
+    async def accept_invite(self, token: str, password: str) -> User | None:
+        """Sets the invited user's password and uses up the link; None if it isn't valid."""
+        async with await self._connect() as conn:
+            async with conn.transaction():
+                row = await (await conn.execute(
+                    "DELETE FROM app.user_invites WHERE token_hash = %s AND expires_at > now() RETURNING user_id",
+                    (_digest(token),))).fetchone()
+                if row is None:
+                    return None
+                done = await conn.execute(
+                    "UPDATE app.users SET password_hash = %s, updated_at = now() WHERE id = %s AND active",
+                    (hash_password(password), row["user_id"]))
+                if not done.rowcount:
+                    return None
+                await conn.execute("DELETE FROM app.user_invites WHERE user_id = %s", (row["user_id"],))
+            return await self._one(conn, "u.id = %s", (row["user_id"],))
 
     async def list_hotels(self) -> list[dict[str, Any]]:
         async with await self._connect() as conn:

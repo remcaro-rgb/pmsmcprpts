@@ -5,6 +5,7 @@ import type { Account, Hotel } from "@/lib/agent";
 import FnsLog from "./FnsLog";
 import FnsPanel from "./FnsPanel";
 import { useI18n } from "./I18n";
+import { InvitePicker, describeDelivery, type ChannelStatus, type Delivery, type InviteChannel } from "./InvitePicker";
 
 const MIN_PASSWORD = 10; // as the agent requires
 const MAX_ID = 2_147_483_647;
@@ -19,10 +20,11 @@ type Form = {
   is_admin: boolean;
   active: boolean;
   hotel_ids: number[];
+  invite: InviteChannel[]; // new users: where to send the invitation (none: they get the password above)
 };
 
 const EMPTY: Form = {
-  name: "", email: "", phone: "", uniqueid: "", notes: "", password: "", is_admin: false, active: true, hotel_ids: [],
+  name: "", email: "", phone: "", uniqueid: "", notes: "", password: "", is_admin: false, active: true, hotel_ids: [], invite: [],
 };
 
 const input =
@@ -39,6 +41,10 @@ export default function AdminPanel({ me }: { me: Account }) {
   const [notice, setNotice] = useState<string | null>(null);
   // null: no form; "new": creating; a user: editing them.
   const [editing, setEditing] = useState<Account | "new" | null>(null);
+  // A user being sent an invitation again, and how each channel is delivered (simulated or real).
+  const [inviting, setInviting] = useState<Account | null>(null);
+  const [channels, setChannels] = useState<ChannelStatus[]>([]);
+  const { locale } = useI18n();
 
   /** The fields a request was refused for (the agent's validation errors), in words. */
   const invalid = useCallback(
@@ -76,9 +82,10 @@ export default function AdminPanel({ me }: { me: Account }) {
   );
 
   const load = useCallback(async () => {
-    const [u, h] = await Promise.all([api("users"), api("hotels")]);
+    const [u, h, m] = await Promise.all([api("users"), api("hotels"), api("messaging")]);
     if (u) setUsers(u.users);
     if (h) setHotels(h.hotels);
+    if (m) setChannels(m.channels);
   }, [api]);
 
   useEffect(() => {
@@ -135,14 +142,20 @@ export default function AdminPanel({ me }: { me: Account }) {
             user={editing === "new" ? null : editing}
             me={me}
             hotels={hotels}
+            channels={channels}
             onCancel={() => setEditing(null)}
             onSubmit={async (form) => {
               const body: Partial<Form> = { ...form };
-              if (editing !== "new" && !form.password) delete body.password;
+              if (!form.password) delete body.password;
+              delete body.invite;
+              if (editing === "new" && form.invite.length) {
+                if (form.password) delete body.password; // they choose their own
+                (body as Record<string, unknown>).invite = { channels: form.invite, language: locale };
+              }
               const saved = editing === "new" ? await api("users", "POST", body) : await api(`users/${editing.id}`, "PATCH", body);
               if (saved) {
                 setEditing(null);
-                setNotice(t.saved);
+                setNotice(saved.invitation ? t.inviteSent(describeDelivery(t, saved.invitation)) : t.saved);
                 await load();
               }
             }}
@@ -157,6 +170,19 @@ export default function AdminPanel({ me }: { me: Account }) {
                   }
                 : undefined
             }
+          />
+        ) : inviting ? (
+          <InviteForm
+            user={inviting}
+            channels={channels}
+            onCancel={() => setInviting(null)}
+            onSend={async (list) => {
+              const sent = await api(`users/${inviting.id}/invite`, "POST", { channels: list, language: locale });
+              if (sent) {
+                setInviting(null);
+                setNotice(t.inviteSent(describeDelivery(t, sent.invitation as Delivery[])));
+              }
+            }}
           />
         ) : (
           <section className="mt-4">
@@ -183,7 +209,10 @@ export default function AdminPanel({ me }: { me: Account }) {
                       <td className="py-2 pr-3">{u.is_admin ? t.roleAdmin : t.roleUser}</td>
                       <td className="py-2 pr-3">{u.is_admin ? t.allHotels : codes(u.hotel_ids)}</td>
                       <td className="py-2 pr-3">{u.active ? t.active : t.inactive}</td>
-                      <td className="py-2 text-right">
+                      <td className="space-x-2 py-2 text-right">
+                        <button className={button} aria-label={`${t.invite} ${u.name}`} disabled={!u.active} onClick={() => { setNotice(null); setInviting(u); }}>
+                          {t.invite}
+                        </button>
                         <button className={button} aria-label={`${t.edit} ${u.name}`} onClick={() => { setNotice(null); setEditing(u); }}>
                           {t.edit}
                         </button>
@@ -216,6 +245,7 @@ function UserForm({
   user,
   me,
   hotels,
+  channels,
   onCancel,
   onSubmit,
   onDelete,
@@ -223,6 +253,7 @@ function UserForm({
   user: Account | null;
   me: Account;
   hotels: Hotel[];
+  channels: ChannelStatus[];
   onCancel: () => void;
   onSubmit: (form: Form) => Promise<void>;
   onDelete?: () => Promise<void>;
@@ -232,7 +263,7 @@ function UserForm({
     user
       ? {
           name: user.name, email: user.email, phone: user.phone ?? "", uniqueid: user.uniqueid ?? "",
-          notes: user.notes ?? "", password: "", is_admin: user.is_admin, active: user.active, hotel_ids: user.hotel_ids,
+          notes: user.notes ?? "", password: "", is_admin: user.is_admin, active: user.active, hotel_ids: user.hotel_ids, invite: [],
         }
       : EMPTY,
   );
@@ -275,13 +306,24 @@ function UserForm({
           autoComplete="new-password"
           value={form.password}
           onChange={(e) => set("password", e.target.value)}
-          required={!user}
+          required={!user && form.invite.length === 0}
           minLength={MIN_PASSWORD}
           maxLength={200}
           className={input}
         />
         <span className="mt-1 block text-xs text-stone-500">{t.passwordHint(MIN_PASSWORD)}</span>
       </label>
+      {!user && (
+        <div>
+          <InvitePicker
+            value={form.invite}
+            onChange={(v) => set("invite", v)}
+            status={channels}
+            has={{ email: /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim()), phone: form.phone.trim().length > 0 }}
+          />
+          {form.invite.length > 0 && <span className="mt-1 block text-xs text-stone-500">{t.passwordOptionalWithInvite}</span>}
+        </div>
+      )}
 
       <fieldset className="text-sm">
         <legend className="font-medium">{t.roleLabel}</legend>
@@ -337,6 +379,47 @@ function UserForm({
             {t.deleteUser}
           </button>
         )}
+      </div>
+    </form>
+  );
+}
+
+function InviteForm({
+  user,
+  channels,
+  onCancel,
+  onSend,
+}: {
+  user: Account;
+  channels: ChannelStatus[];
+  onCancel: () => void;
+  onSend: (channels: InviteChannel[]) => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const [value, setValue] = useState<InviteChannel[]>(["email"]);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="mt-4 max-w-2xl space-y-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        await onSend(value);
+        setBusy(false);
+      }}
+    >
+      <h2 className="text-base font-semibold">{t.inviteTitle(user.name)}</h2>
+      <p className="text-sm text-stone-500">{t.inviteHint}</p>
+      <InvitePicker
+        value={value}
+        onChange={setValue}
+        status={channels}
+        has={{ email: user.email.length > 0, phone: !!user.phone }}
+      />
+      {value.length === 0 && <p className="text-xs text-amber-700 dark:text-amber-400">{t.inviteChoose}</p>}
+      <div className="flex gap-2">
+        <button type="submit" disabled={busy || value.length === 0} className={primary}>{t.inviteSend}</button>
+        <button type="button" onClick={onCancel} className={button}>{t.cancel}</button>
       </div>
     </form>
   );
