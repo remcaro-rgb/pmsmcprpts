@@ -46,6 +46,9 @@ class Settings:
     smtp_from: str | None = field(default_factory=lambda: os.environ.get("SMTP_FROM") or None)
     # "starttls" (port 587), "ssl" (port 465) or "none".
     smtp_security: str = field(default_factory=lambda: (os.environ.get("SMTP_SECURITY") or "starttls").lower())
+    # Where scheduled reports go besides email. "simulated" only logs the message (messages.py); to
+    # send for real, add a provider there and name it here.
+    whatsapp_provider: str = field(default_factory=lambda: (os.environ.get("PMS_WHATSAPP_PROVIDER") or "simulated").lower())
     digest_time: str = field(default_factory=lambda: os.environ.get("PMS_DIGEST_TIME") or "07:00")
     # When the day's recommendations are made for everyone who used them lately (after the nightly
     # FNSrooms import, before people arrive), so the first visit doesn't wait for them.

@@ -62,6 +62,8 @@ CREATE TABLE IF NOT EXISTS reports (
     language TEXT NOT NULL DEFAULT 'en',
     schedule TEXT NOT NULL DEFAULT 'none',  -- none, daily, weekly or monthly (emailed)
     weekday INTEGER NOT NULL DEFAULT 0,     -- for weekly: 0 = Monday
+    time TEXT NOT NULL DEFAULT '',          -- HH:MM it is sent at; '' for PMS_DIGEST_TIME
+    recipients TEXT NOT NULL DEFAULT '[]',  -- JSON [{channel: email|whatsapp, address}]; none: the owner's email
     created REAL NOT NULL,
     last_run TEXT NOT NULL DEFAULT ''       -- the day it was last emailed
 );
@@ -113,6 +115,10 @@ class ConversationStore:
         columns = {r[1] for r in self.db.execute("PRAGMA table_info(conversations)")}
         if "pinned" not in columns:  # files saved before pinning
             self.db.execute("ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+        report_columns = {r[1] for r in self.db.execute("PRAGMA table_info(reports)")}
+        for column, ddl in (("time", "TEXT NOT NULL DEFAULT ''"), ("recipients", "TEXT NOT NULL DEFAULT '[]'")):
+            if column not in report_columns:  # files saved before reports had a time and recipients
+                self.db.execute(f"ALTER TABLE reports ADD COLUMN {column} {ddl}")
         self.cache_size = cache_size
         # Loaded conversations, with the lock that serializes their turns.
         self._live: OrderedDict[str, Conversation] = OrderedDict()
@@ -267,12 +273,15 @@ class ConversationStore:
                                " ORDER BY last_seen DESC", (time.time() - days * 86400,)).fetchall()
         return [tuple(r) for r in rows]
 
-    REPORT_FIELDS = ("id", "title", "question", "hotel", "language", "schedule", "weekday", "created", "last_run")
+    REPORT_FIELDS = ("id", "title", "question", "hotel", "language", "schedule", "weekday", "time", "recipients",
+                     "created", "last_run")
 
     def _report(self, row) -> dict[str, Any]:
         r = dict(zip(self.REPORT_FIELDS, row))
         r["hotel"] = r["hotel"] or None
         r["last_run"] = r["last_run"] or None
+        r["time"] = r["time"] or None
+        r["recipients"] = json.loads(r["recipients"] or "[]")
         return r
 
     def reports(self, owner: str | None) -> "list[dict[str, Any]]":
@@ -286,17 +295,21 @@ class ConversationStore:
         return self._report(row) if row else None
 
     def create_report(self, owner: str | None, title: str, question: str, hotel: str | None, language: str,
-                      schedule: str = "none", weekday: int = 0) -> dict[str, Any]:
+                      schedule: str = "none", weekday: int = 0, at: str = "",
+                      recipients: "list[dict[str, str]] | None" = None) -> dict[str, Any]:
         report_id = f"rep_{secrets.token_hex(8)}"
         self.db.execute(
-            "INSERT INTO reports (id, owner, title, question, hotel, language, schedule, weekday, created)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO reports (id, owner, title, question, hotel, language, schedule, weekday, time, recipients,"
+            " created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (report_id, owner or "", _title(title), question, (hotel or "").upper(), language, schedule, weekday,
-             time.time()))
+             at, json.dumps(recipients or []), time.time()))
         return self.report(owner, report_id)
 
     def update_report(self, owner: str | None, report_id: str, **changes: Any) -> dict[str, Any] | None:
-        allowed = {k: v for k, v in changes.items() if k in ("title", "schedule", "weekday", "last_run") and v is not None}
+        allowed = {k: v for k, v in changes.items() if k in ("title", "schedule", "weekday", "time", "recipients", "last_run")
+                   and v is not None}
+        if "recipients" in allowed:
+            allowed["recipients"] = json.dumps(allowed["recipients"])
         if "title" in allowed:
             allowed["title"] = _title(allowed["title"])
         if allowed:
@@ -309,7 +322,8 @@ class ConversationStore:
         return self.db.execute("DELETE FROM reports WHERE owner = ? AND id = ?", (owner or "", report_id)).rowcount > 0
 
     def due_reports(self, day: str, weekday: int, day_of_month: int) -> "list[tuple[str, dict[str, Any]]]":
-        """(owner, report) of the scheduled reports to email today that haven't been yet."""
+        """(owner, report) of the scheduled reports to send today that haven't been yet (whatever
+        their time of day: see Reports.run_due)."""
         rows = self.db.execute(
             f"SELECT owner, {', '.join(self.REPORT_FIELDS)} FROM reports WHERE schedule <> 'none' AND last_run <> ?"
             " AND owner <> '' AND (schedule = 'daily' OR (schedule = 'weekly' AND weekday = ?)"
