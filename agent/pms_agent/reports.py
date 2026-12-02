@@ -1,7 +1,6 @@
 """Saved reports: a question kept to ask again on fresh data, from the sidebar or by email every
 day, week or month (with its charts and files attached)."""
 
-import asyncio
 import html
 import json
 import logging
