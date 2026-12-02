@@ -302,11 +302,12 @@ function HotelForm({
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({ ...f, [key]: value }));
   const field = (key: keyof Omit<Form, "enabled">, label: string, extra: Record<string, unknown> = {}, hint?: string) => (
     <div className="text-sm">
-      <label className="block">
-        <span className="font-medium">{label}</span>
+      <div className="block">
+        <label htmlFor={`fns-${key}`} className="font-medium">{label}</label>
         {(() => {
           const { type, ...rest } = extra;
           const props = {
+            id: `fns-${key}`,
             name: key,
             value: form[key],
             onChange: (e: React.ChangeEvent<HTMLInputElement>) => set(key, e.target.value),
@@ -316,7 +317,7 @@ function HotelForm({
           };
           return type === "password" ? <PasswordInput {...props} /> : <input {...props} type={type as string | undefined} />;
         })()}
-      </label>
+      </div>
       {hint && <span id={`fns-${key}-hint`} className="mt-1 block text-xs text-stone-500">{hint}</span>}
     </div>
   );

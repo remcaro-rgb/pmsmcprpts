@@ -293,9 +293,10 @@ function UserForm({
         <span className="font-medium">{t.fieldNotes}</span>
         <textarea name="notes" value={form.notes} onChange={(e) => set("notes", e.target.value)} rows={3} maxLength={2000} className={input} />
       </label>
-      <label className="block text-sm">
-        <span className="font-medium">{user ? t.newPasswordLabel : t.fieldPassword}</span>
+      <div className="block text-sm">
+        <label htmlFor="user-password" className="font-medium">{user ? t.newPasswordLabel : t.fieldPassword}</label>
         <PasswordInput
+          id="user-password"
           name="password"
           autoComplete="new-password"
           value={form.password}
@@ -306,7 +307,7 @@ function UserForm({
           className={input}
         />
         <span className="mt-1 block text-xs text-stone-500">{t.passwordHint(MIN_PASSWORD)}</span>
-      </label>
+      </div>
 
       <fieldset className="text-sm">
         <legend className="font-medium">{t.roleLabel}</legend>
