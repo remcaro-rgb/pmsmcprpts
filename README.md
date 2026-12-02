@@ -507,6 +507,19 @@ sign-in), a report can also be emailed every day, every week on a chosen weekday
 every month, at `PMS_DIGEST_TIME`: the agent asks the question as its owner and sends the answer
 with its charts and files attached (and "Email it now" from the sidebar sends one right away).
 
+#### Subscribing from the chat
+
+Signed-in users can also just ask: "send me the revenue report every Monday at 3:00 AM by
+WhatsApp". The assistant has `subscribe_to_report`, `list_report_subscriptions`,
+`change_report_subscription` and `cancel_report_subscription` (agent-side tools, `subscriptions.py`).
+A subscription is a saved report with its own time of day (HH:MM, checked every minute in
+`PMS_TIMEZONE`; default `PMS_DIGEST_TIME`) and a list of recipients: the user's own email or
+WhatsApp number and any extra emails or WhatsApp numbers they name (up to 10, validated; WhatsApp
+numbers in international format). Each report is asked once and sent to everyone. Email needs SMTP.
+WhatsApp is **simulated** until a provider is added: `PMS_WHATSAPP_PROVIDER=simulated` logs the
+message. To send for real, add a class with `async send(to, text, files)` to `PROVIDERS` in
+`agent/pms_agent/messages.py` and set the variable to its name.
+
 ### Daily email
 
 With an SMTP server set in `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,

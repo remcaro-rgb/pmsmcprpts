@@ -12,8 +12,8 @@ from typing import Any
 
 from .config import Settings
 from .conversations import Conversation, ConversationStore
-from .digest import send_email
 from .loop import ChatAgent
+from .messages import Messenger, whatsapp_text
 
 log = logging.getLogger(__name__)
 
@@ -81,7 +81,8 @@ async def run_report(agent: ChatAgent, settings: Settings, owner: str | None,
     files: list[tuple[str, str, bytes]] = []
     error = None
     async with conv.lock:
-        async for ev in agent.run_turn(conv, report["question"], owner, report["language"], report["hotel"]):
+        async for ev in agent.run_turn(conv, report["question"], owner, report["language"], report["hotel"],
+                                      scheduled=True):
             data = ev["data"]
             if ev["event"] == "text":
                 texts.append(data["text"])
@@ -120,32 +121,52 @@ def render(report: dict[str, Any], answer: str, files: list[tuple[str, str, byte
 
 
 class Reports:
-    """Runs saved reports and emails them; `run_due` sends today's scheduled ones."""
+    """Runs saved reports and sends them (email and/or WhatsApp); `run_due` sends the scheduled ones
+    whose time has come."""
 
-    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, zone, sender=None):
+    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, zone, sender=None,
+                 messenger: Messenger | None = None):
         self.settings = settings
         self.store = store
         self.agent = agent
         self.zone = zone
-        self.sender = sender  # replaces send_email (tests)
+        self.messenger = messenger or Messenger(settings, email_sender=sender)  # sender replaces send_email (tests)
+        self.tried: dict[str, str] = {}  # report id -> the day it was tried, so a failing one isn't rerun each minute
 
     @property
     def available(self) -> bool:
-        return bool(self.settings.smtp_host)
+        return self.messenger.available("email")
 
     async def send(self, owner: str, report: dict[str, Any]) -> str:
-        """Runs the report now and emails it to its owner; returns the subject."""
+        """Runs the report now and sends it to its recipients (its owner's email if it has none);
+        returns the subject. Raises if it reached nobody."""
         answer, files = await run_report(self.agent, self.settings, owner, report)
         today = datetime.now(self.zone).date().isoformat()
         subject, text, body = render(report, answer, files, self.settings.site_url, today)
-        await asyncio.to_thread(self.sender or send_email, self.settings, owner, subject, text, body, files)
+        chat = whatsapp_text(report["title"], answer, files, self.settings.site_url)
+        failed: list[str] = []
+        recipients = report.get("recipients") or [{"channel": "email", "address": owner}]
+        for r in recipients:
+            try:
+                await self.messenger.send(r["channel"], r["address"], subject,
+                                          chat if r["channel"] == "whatsapp" else text, body, files)
+            except Exception:
+                log.exception("report %s to %s (%s) failed", report["id"], r["address"], r["channel"])
+                failed.append(r["address"])
+        if len(failed) == len(recipients):
+            raise RuntimeError(f"The report couldn't be sent to {', '.join(failed)}.")
         return subject
 
-    async def run_due(self) -> int:
-        now = datetime.now(self.zone)
-        today = now.date().isoformat()
+    async def run_due(self, now: datetime | None = None) -> int:
+        """Sends the scheduled reports due today whose time (their own, or PMS_DIGEST_TIME) has
+        passed and that haven't gone out yet. Called every minute; each is tried once a day."""
+        now = now or datetime.now(self.zone)
+        today, clock = now.date().isoformat(), now.strftime("%H:%M")
         sent = 0
         for owner, report in self.store.due_reports(today, now.weekday(), now.day):
+            if (report["time"] or self.settings.digest_time) > clock or self.tried.get(report["id"]) == today:
+                continue
+            self.tried[report["id"]] = today
             try:
                 await self.send(owner, report)
                 self.store.update_report(owner, report["id"], last_run=today)
