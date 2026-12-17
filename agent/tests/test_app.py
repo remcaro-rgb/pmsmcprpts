@@ -136,3 +136,57 @@ async def test_rename_pin_and_answer_feedback():
         await http.post("/api/feedback", json={"kind": "answer", "ref": f"{first}:0", "value": "down"})
         saved = (await http.get(f"/api/conversations/{first}")).json()
         assert saved["turns"][0]["feedback"] == "down"
+
+
+def xlsx_bytes() -> bytes:
+    import io
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/workbook.xml", "<workbook/>")
+    return buf.getvalue()
+
+
+async def test_attached_files(tmp_path):
+    client = FakeClient(text_reply("Read it."), text_reply("Again."))
+    app = create_app(Settings(mcp_url="unused", conversations_db=":memory:", artifacts_dir=str(tmp_path)),
+                     client, toy_server())
+    ana, luis = {"x-pms-user": "ana@example.com"}, {"x-pms-user": "luis@example.com"}
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as http:
+        r = await http.post("/api/uploads", params={"filename": "C:\\docs\\Plantilla mensual.xlsx"},
+                            content=xlsx_bytes(), headers=ana)
+        assert r.status_code == 201, r.text
+        file = r.json()
+        assert file["filename"] == "Plantilla mensual.xlsx" and file["ext"] == "xlsx"
+        saved = json.loads((tmp_path / "uploads" / f"{file['file_id']}.json").read_text())
+        assert saved["owner"] == "ana@example.com" and (tmp_path / "uploads" / file["file_id"]).is_file()
+        # Not served as a download, and refused: other kinds, renamed files, empty and oversized ones.
+        assert (await http.get(f"/files/{file['file_id']}")).status_code == 404
+        for name, body, status in (("run.exe", b"MZ", 415), ("fake.xlsx", b"hello", 400), ("empty.csv", b"", 400),
+                                   ("big.csv", b"a" * (10 * 1024 * 1024 + 1), 413), ("blob.csv", b"a\x00b", 400)):
+            assert (await http.post("/api/uploads", params={"filename": name}, content=body,
+                                    headers=ana)).status_code == status, name
+        r = await http.post("/api/uploads", params={"filename": "x.exe", "language": "es"}, content=b"MZ", headers=ana)
+        assert r.json()["detail"].startswith("No se puede adjuntar")
+
+        # Someone else's file, or an unknown one, can't be attached.
+        for files, headers in (([file["file_id"]], luis), (["f" * 32], ana)):
+            r = await http.post("/api/chat", json={"message": "Use it", "files": files}, headers=headers)
+            assert r.status_code == 410
+        assert (await http.post("/api/chat", json={"message": " ", "files": []}, headers=ana)).status_code == 422
+        assert (await http.post("/api/chat", json={"message": "x", "files": ["f" * 32] * 6}, headers=ana)).status_code == 422
+
+        r = await http.post("/api/chat", json={"message": "A report like this", "files": [file["file_id"]]}, headers=ana)
+        events = parse_sse(r.text)
+        assert [e for e, _ in events] == ["conversation", "text", "done"]
+        asked = client.messages.requests[-1]["messages"][0]["content"]
+        assert asked == ("A report like this\n\n<attached_files>\n"
+                         f'- "Plantilla mensual.xlsx" (file_id {file["file_id"]}, xlsx, 1 KB)\n</attached_files>')
+        # The saved turn shows the user's words and the attachment, not the note for the model.
+        turn = (await http.get(f"/api/conversations/{events[0][1]['id']}", headers=ana)).json()["turns"][0]
+        assert turn["user"] == "A report like this"
+        assert turn["events"][0] == {"event": "files", "data": {"files": [file]}}
+
+        # A file alone is a message too.
+        r = await http.post("/api/chat", json={"files": [file["file_id"]], "language": "es"}, headers=ana)
+        assert client.messages.requests[-1]["messages"][0]["content"].startswith("Usa el archivo adjunto.\n\n<attached")

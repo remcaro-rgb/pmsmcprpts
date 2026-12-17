@@ -219,6 +219,20 @@ access to the database. Tools:
 | `make_spreadsheet(title, sheets)` | Excel workbook, one sheet per dataset, with number formats, frozen headers, filters and an About sheet listing each sheet's source query. |
 | `make_presentation(title, slides, subtitle?)` | 16:9 PowerPoint deck: title slide, then KPI tiles, charts (with optional takeaways), tables and bullet slides, each with a source footer. |
 | `make_report(title, sections, format)` | PDF or Word report: sections with headings, narrative, KPI tiles, charts and tables. |
+| `read_uploaded_file(file_id, sheet?, ...)` | Reads a file the user attached in the chat: an Excel workbook's layout (cells, formulas, merged ranges, number formats), or the text of a CSV, PDF, Word or text file. |
+| `fill_spreadsheet(file_id, writes)` | A report in the layout of an attached Excel workbook: a copy with labels and dataset values written into its cells, keeping its formatting, formulas and other sheets. |
+
+### Attached files
+
+In the chat, the paperclip (or drag and drop, or paste) attaches up to 5 files to a message:
+Excel (`.xlsx`, `.xlsm`), CSV/TSV, PDF, Word (`.docx`) or text, up to 10 MB each. For example,
+attach last month's Excel report and ask for "this report for November": the assistant reads the
+layout, queries the PMS for the same figures and returns a copy of the workbook filled in, with
+its formatting and formulas kept. Files belong to the user who attached them, are kept for 24
+hours under `uploads/` in the artifacts volume (shared by the agent, which receives them, and the
+MCP server, which reads them), and are never served for download. Charts and images inside an
+uploaded workbook are not carried over to the filled copy, and scanned PDFs (no text layer) can't
+be read. A saved or scheduled report doesn't keep its attachment.
 
 The document tools read every number from stored datasets (by `dataset_id` and column), never
 from text the model types, so the numbers in a file always match the query. Charts are Vega-Lite

@@ -16,7 +16,9 @@ import { INTL_LOCALE } from "@/lib/i18n";
 import type { Report, ReportList } from "@/lib/reports";
 import { readSse } from "@/lib/sse";
 import type { Theme } from "@/lib/theme";
+import { MAX_FILES_PER_MESSAGE, UPLOAD_ACCEPT, uploadProblem, type Attachment } from "@/lib/uploads";
 import AlertsBell from "./AlertsBell";
+import { formatSize } from "./ArtifactCard";
 import AssistantMessageView from "./AssistantMessageView";
 import ReportDialog, { type ReportDraft } from "./ReportDialog";
 import Home from "./Home";
@@ -26,6 +28,9 @@ import { useI18n } from "./I18n";
 import Sidebar from "./Sidebar";
 import UserMenu from "./UserMenu";
 import { useResume } from "./useResume";
+
+/** A file picked for the next message: on its way to the server, or kept there (`file`). */
+type PendingFile = { key: string; name: string; size: number; file?: Attachment };
 
 const HOTEL_KEY = "pms_hotel";
 const PERIOD_KEY = "pms_period";
@@ -59,6 +64,9 @@ export default function Chat({
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingFile[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -239,10 +247,47 @@ export default function Chat({
     if (el && stickToBottom.current) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
+  /** Uploads the files picked, dropped or pasted, to attach them to the next message. */
+  function attach(list: FileList | File[]) {
+    const files = Array.from(list);
+    if (!files.length) return;
+    const room = MAX_FILES_PER_MESSAGE - pending.length;
+    if (files.length > room) flash(t.uploadTooMany(MAX_FILES_PER_MESSAGE));
+    for (const file of files.slice(0, Math.max(0, room))) {
+      const problem = uploadProblem(file);
+      if (problem) {
+        flash(problem === "type" ? t.uploadType : problem === "empty" ? t.uploadEmpty : t.uploadTooBig);
+        continue;
+      }
+      const key = crypto.randomUUID();
+      setPending((p) => [...p, { key, name: file.name, size: file.size }]);
+      fetch(`/api/uploads?filename=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: file,
+      })
+        .then(async (r) => {
+          if (!r.ok) throw new Error(httpErrorMessage(r.status, await r.text(), { ...t, requestFailed: () => t.uploadFailed }));
+          const saved: Attachment = await r.json();
+          setPending((p) => p.map((f) => (f.key === key ? { ...f, file: saved } : f)));
+        })
+        .catch((e) => {
+          setPending((p) => p.filter((f) => f.key !== key));
+          flash(e instanceof Error && e.message && !(e instanceof TypeError) ? e.message : t.uploadFailed);
+        });
+    }
+  }
+
+  const uploading = pending.some((f) => !f.file);
+  const canSend = !uploading && (!!input.trim() || pending.length > 0);
+
   /** Asks a question; `fresh` starts a new conversation (a saved report), `forHotel` overrides the
    * hotel picked in the header. */
-  async function send(text: string, { fresh = false, forHotel }: { fresh?: boolean; forHotel?: string | null } = {}) {
-    text = text.trim();
+  async function send(
+    text: string,
+    { fresh = false, forHotel, files = [] }: { fresh?: boolean; forHotel?: string | null; files?: Attachment[] } = {},
+  ) {
+    text = text.trim() || (files.length ? t.useAttached : "");
     if (!text || busy) return;
     stopDictation(); // no more words into the box once the message is on its way
     const assistantId = crypto.randomUUID();
@@ -256,10 +301,11 @@ export default function Chat({
     }
     setMessages((m) => [
       ...(fresh ? [] : m),
-      { role: "user", id: crypto.randomUUID(), text },
+      { role: "user", id: crypto.randomUUID(), text, ...(files.length ? { files } : {}) },
       { role: "assistant", id: assistantId, parts: [], status: "streaming", turn, feedback: null },
     ]);
     setInput("");
+    if (files.length) setPending([]);
     setBusy(true);
     stickToBottom.current = true;
     const update = (fn: (m: AssistantMessage) => AssistantMessage) =>
@@ -273,6 +319,7 @@ export default function Chat({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           message: text, conversation_id: askConversation, language: locale, hotel: forHotel ?? hotel, period,
+          files: files.map((f) => f.file_id),
         }),
         signal: controller.signal,
       });
@@ -367,6 +414,12 @@ export default function Chat({
     setConversationId(null);
     setSidebarOpen(false);
     showInAddressBar(null);
+  }
+
+  /** Sends what's in the box, with the files attached to it. */
+  function submit() {
+    if (!canSend) return;
+    send(input, { files: pending.flatMap((f) => (f.file ? [f.file] : [])) });
   }
 
   const current = overview?.find((h) => h.hotel_code === hotel) ?? null;
@@ -491,7 +544,18 @@ export default function Chat({
             <div className="mx-auto max-w-3xl space-y-6 px-4 py-6">
               {messages.map((m, i) =>
                 m.role === "user" ? (
-                  <div key={m.id} className="flex justify-end">
+                  <div key={m.id} className="flex flex-col items-end gap-1.5">
+                    {m.files?.map((f) => (
+                      <span
+                        key={f.file_id}
+                        data-testid="attachment"
+                        className="flex max-w-[85%] items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-1.5 text-sm dark:border-stone-700 dark:bg-stone-900"
+                      >
+                        <Icon name="clip" className="size-4 text-stone-500" />
+                        <span className="truncate font-medium">{f.filename}</span>
+                        <span className="shrink-0 text-xs text-stone-500">{formatSize(f.size)}</span>
+                      </span>
+                    ))}
                     <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-stone-200/80 px-4 py-2 text-[15px] dark:bg-stone-800">
                       {m.text}
                     </p>
@@ -521,11 +585,76 @@ export default function Chat({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            send(input);
+            submit();
+          }}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            setDragging(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+          }}
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            setDragging(false);
+            attach(e.dataTransfer.files);
           }}
           className="border-t border-stone-200 bg-white px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-3 sm:px-4 dark:border-stone-800 dark:bg-stone-950"
         >
-          <div className="mx-auto flex max-w-3xl items-end gap-1.5 rounded-2xl border border-stone-300 bg-white py-1.5 pl-3.5 pr-1.5 shadow-sm focus-within:border-accent dark:border-stone-700 dark:bg-stone-900">
+          {pending.length > 0 && (
+            <ul className="mx-auto mb-2 flex max-w-3xl flex-wrap gap-1.5" aria-label={t.attach}>
+              {pending.map((f) => (
+                <li
+                  key={f.key}
+                  data-testid="pending-file"
+                  className="flex max-w-full items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 py-1 pl-2.5 pr-1 text-sm dark:border-stone-700 dark:bg-stone-900"
+                >
+                  <Icon name="clip" className="size-4 text-stone-500" />
+                  <span className="truncate font-medium">{f.name}</span>
+                  <span className="shrink-0 text-xs text-stone-500" aria-live="polite">
+                    {f.file ? formatSize(f.size) : t.uploading}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPending((p) => p.filter((x) => x.key !== f.key))}
+                    aria-label={t.removeFile(f.name)}
+                    title={t.removeFile(f.name)}
+                    className="flex size-7 shrink-0 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-200 dark:hover:bg-stone-800"
+                  >
+                    <Icon name="close" className="size-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div
+            className={`mx-auto flex max-w-3xl items-end gap-1.5 rounded-2xl border bg-white py-1.5 pl-1.5 pr-1.5 shadow-sm focus-within:border-accent dark:bg-stone-900 ${
+              dragging ? "border-dashed border-accent" : "border-stone-300 dark:border-stone-700"
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={UPLOAD_ACCEPT}
+              className="hidden"
+              data-testid="file-input"
+              onChange={(e) => {
+                if (e.target.files) attach(e.target.files);
+                e.target.value = ""; // the same file can be picked again
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              aria-label={t.attach}
+              title={`${t.attach} · ${t.attachHint}`}
+              className="flex size-9 shrink-0 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800"
+            >
+              <Icon name="clip" className="size-5" />
+            </button>
             <textarea
               ref={inputRef}
               value={input}
@@ -533,11 +662,16 @@ export default function Chat({
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
-                  send(input);
+                  submit();
                 }
               }}
+              onPaste={(e) => {
+                if (!e.clipboardData.files.length) return;
+                e.preventDefault();
+                attach(e.clipboardData.files);
+              }}
               rows={1}
-              placeholder={listening ? t.listening : placeholder}
+              placeholder={dragging ? t.dropHere : listening ? t.listening : placeholder}
               aria-label={t.message}
               className="field-sizing-content max-h-40 min-h-9 flex-1 resize-none bg-transparent py-1.5 text-[15px] outline-none placeholder:text-stone-400"
             />
@@ -565,7 +699,7 @@ export default function Chat({
             ) : (
               <button
                 type="submit"
-                disabled={!input.trim()}
+                disabled={!canSend}
                 aria-label={t.send}
                 title={t.send}
                 className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent text-white disabled:bg-stone-300 disabled:text-stone-500 dark:disabled:bg-stone-700 dark:disabled:text-stone-400"

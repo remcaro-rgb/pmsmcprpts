@@ -1,5 +1,6 @@
 import { INTL_LOCALE, messages, type Locale, type Messages } from "./i18n";
 import type { SseEvent } from "./sse";
+import type { Attachment } from "./uploads";
 
 export type Column = { name: string; type: string };
 
@@ -74,7 +75,7 @@ export type AssistantMessage = {
   feedback?: "up" | "down" | null;
 };
 
-export type UserMessage = { role: "user"; id: string; text: string };
+export type UserMessage = { role: "user"; id: string; text: string; files?: Attachment[] };
 
 export type Message = UserMessage | AssistantMessage;
 
@@ -204,8 +205,10 @@ export function messagesFromSaved(saved: SavedConversation): Message[] {
       role: "assistant", id: `${saved.id}-${i}-a`, parts: [], status: "streaming", turn: i, feedback: turn.feedback ?? null,
     };
     const answer = turn.events.reduce(applyEvent, start);
+    // The turn's attachments are saved as its first event.
+    const files = (turn.events.find((e) => e.event === "files")?.data as { files?: Attachment[] } | undefined)?.files;
     return [
-      { role: "user", id: `${saved.id}-${i}-u`, text: turn.user },
+      { role: "user", id: `${saved.id}-${i}-u`, text: turn.user, ...(files?.length ? { files } : {}) },
       answer.status === "streaming" ? { ...answer, status: "done" } : answer,
     ];
   });

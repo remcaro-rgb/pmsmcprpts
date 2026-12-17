@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -149,6 +150,14 @@ PLANS = {
             {"kind": "chart", "title": "Barcelona leads RevPAR", "chart_id": r[2]["chart_id"]},
             {"kind": "table", "title": "KPIs by hotel", "table": {"dataset_id": r[1]["dataset_id"]}}]}),
     ], "The Q3 2026 deck is ready: headline KPIs, RevPAR by hotel and a KPI table."),
+    # A report in the layout of an attached workbook (the file_id comes from the message's note).
+    "template": ([
+        lambda r: ("read_uploaded_file", {"file_id": ATTACHED["file_id"]}),
+        lambda r: ("get_kpis", Q3),
+        lambda r: ("fill_spreadsheet", {"file_id": ATTACHED["file_id"], "writes": [
+            {"cell": "B1", "text": "Q3 2026"},
+            {"cell": "A4", "dataset_id": r[1]["dataset_id"], "columns": ["hotel_code", "occupancy", "adr"]}]}),
+    ], "I filled in your template with Q3 2026 figures for the three hotels."),
     "report": ([
         lambda r: ("get_kpis", MONTHLY),
         lambda r: ("make_chart", {"dataset_id": r[0]["dataset_id"], "x": "period", "y": "occupancy",
@@ -160,10 +169,13 @@ PLANS = {
 }
 
 
+ATTACHED: dict[str, str] = {}  # the file attached to the question being answered
+
 # Spanish versions for when the system prompt asks for Latin American Spanish: keywords that pick
 # each plan, closing texts, and the titles the plans give their documents.
-KEYWORDS_ES = {"trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
+KEYWORDS_ES = {"template": "plantilla", "trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
 CLOSINGS_ES = {
+    "template": "Llené tu plantilla con las cifras del T3 2026 de los tres hoteles.",
     "trend": "Ocupación mensual con su línea de tendencia y el ADR en el eje derecho.",
     "chart": "Esta es la ocupación mensual por hotel de los últimos 12 meses. Los tres hoteles tuvieron su pico en verano.",
     "excel": "Puse los KPI mensuales por hotel en una hoja de cálculo.",
@@ -221,6 +233,9 @@ class ScriptedMessages:
         messages = params["messages"]
         question = next(m["content"] for m in reversed(messages)
                         if m["role"] == "user" and isinstance(m["content"], str)).lower()
+        attached = re.search(r"file_id ([0-9a-f]{32})", question)
+        if attached:
+            ATTACHED["file_id"] = attached.group(1)
         last = messages[-1]
         if isinstance(last["content"], list) and any(b.get("is_error") for b in last["content"]):
             return text_stream("The tool failed: " + last["content"][0]["content"])
