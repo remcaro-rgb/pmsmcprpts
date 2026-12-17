@@ -100,7 +100,8 @@ services:
       FNS_SECRET_KEY: ${FNS_SECRET_KEY:-}
       FNS_BASE_URL: ${FNS_BASE_URL:-https://ms.fnsmanager.com}
     volumes:
-      - artifacts:/artifacts:ro
+      # Writable: the agent saves the files people attach in the chat under /artifacts/uploads.
+      - artifacts:/artifacts
       - agentdata:/data
     ports:
       - "127.0.0.1:${PMS_AGENT_PORT:-7001}:7001"
@@ -213,5 +214,6 @@ volumes:
   agentdata:
   mcpdata:
   caddy_data:
-  # Generated charts and documents: written by mcp, served for download by agent.
+  # Generated charts and documents: written by mcp, served for download by agent. Files attached
+  # in the chat (uploads/): written by agent, read by mcp.
   artifacts:

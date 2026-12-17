@@ -40,8 +40,8 @@ async def call_error(client, tool, **args) -> str:
 
 async def test_lists_read_only_tools(client):
     tools = {t.name: t for t in (await client.list_tools()).tools}
-    read_only = {"describe_schema", "run_sql", "get_kpis", "get_dataset", "get_overview"}
-    creates_files = {"make_chart", "make_spreadsheet", "make_presentation", "make_report"}
+    read_only = {"describe_schema", "run_sql", "get_kpis", "get_dataset", "get_overview", "read_uploaded_file"}
+    creates_files = {"make_chart", "make_spreadsheet", "make_presentation", "make_report", "fill_spreadsheet"}
     assert set(tools) == read_only | creates_files
     assert all(tools[n].annotations.read_only_hint for n in read_only)
     assert not any(tools[n].annotations.read_only_hint or tools[n].annotations.destructive_hint

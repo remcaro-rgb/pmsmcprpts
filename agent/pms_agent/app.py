@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anthropic
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -27,6 +27,7 @@ from .loop import ChatAgent
 from .recommend import DailyRecommendations, Overviews
 from .reports import Reports
 from .scheduler import every_day
+from .uploads import MAX_BYTES, MAX_FILES_PER_MESSAGE, UploadError, UploadStore, attachment_note
 from .users import MIN_PASSWORD, User, UserDirectory, UserError
 
 log = logging.getLogger(__name__)
@@ -39,7 +40,10 @@ Period = Literal["mtd", "last_month", "last_7", "last_30", "ytd"]
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=8000)
+    # May be empty when files are attached ("here is the template").
+    message: str = Field(default="", max_length=8000)
+    # Files attached to this message: ids from POST /api/uploads.
+    files: list[str] = Field(default_factory=list, max_length=MAX_FILES_PER_MESSAGE)
     conversation_id: str | None = Field(default=None, max_length=64)
     # Website language: "es" answers in Latin American Spanish.
     language: Literal["en", "es"] = "en"
@@ -220,6 +224,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     settings = settings or Settings()
     agent = ChatAgent(settings, client or anthropic.AsyncAnthropic(), mcp_target)
     store = ConversationStore(settings.conversations_db)
+    uploads = UploadStore(settings.artifacts_dir)
     daily = DailyRecommendations(agent, settings.timezone, store)
     overviews = Overviews(agent)
     directory = UserDirectory(settings.app_database_url) if settings.app_database_url else None
@@ -556,9 +561,42 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         user = await active_user(x_pms_user, "en")
         store.set_feedback(user, body.kind, body.ref, body.value, body.note)
 
+    @app.post("/api/uploads", status_code=201)
+    async def upload(request: Request, filename: str = Query(min_length=1, max_length=300),
+                     language: Literal["en", "es"] = Query(default="en"),
+                     x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
+        """Keeps a file to attach to a chat message (the request body is the file). Returns its
+        file_id, to send in /api/chat's `files`."""
+        user = await active_user(x_pms_user, language)
+        try:
+            declared = int(request.headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        data = bytearray()
+        if declared <= MAX_BYTES:
+            async for chunk in request.stream():
+                data += chunk
+                if len(data) > MAX_BYTES:
+                    break
+        try:
+            if declared > MAX_BYTES or len(data) > MAX_BYTES:
+                raise UploadError("upload_too_big", 413)
+            return uploads.save(user, filename, bytes(data))
+        except UploadError as e:
+            raise HTTPException(e.status, MESSAGES[language][e.code]) from None
+
     @app.post("/api/chat")
     async def chat(req: ChatRequest, x_pms_user: str | None = Header(default=None)) -> StreamingResponse:
         user = await active_user(x_pms_user, req.language)
+        files = [uploads.get(file_id, user) for file_id in dict.fromkeys(req.files)]
+        if not all(files):
+            raise HTTPException(410, MESSAGES[req.language]["upload_missing"])
+        message = req.message.strip()
+        if not message and not files:
+            raise HTTPException(422, "Write a message.")
+        # What is shown and saved as the user's message, and what the model reads.
+        shown = message or MESSAGES[req.language]["upload_ask"]
+        asked = shown + (attachment_note(files) if files else "")
         try:
             conv = store.get_or_create(req.conversation_id, user)
         except LookupError:
@@ -569,13 +607,14 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         async def stream() -> AsyncIterator[str]:
             async with conv.lock:
                 yield _sse("conversation", {"id": conv.id})
-                events = []
-                async for ev in agent.run_turn(conv, req.message, user, req.language, req.hotel, req.period):
+                # Saved with the turn, so the attachments show again when the conversation is reopened.
+                events = [{"event": "files", "data": {"files": files}}] if files else []
+                async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period):
                     events.append(ev)
                     yield _sse(ev["event"], ev["data"])
                 # Only completed turns are kept, matching the history (failed turns are rolled back).
                 if events and events[-1]["event"] == "done":
-                    store.save_turn(conv, req.message, events)
+                    store.save_turn(conv, shown, events)
 
         return StreamingResponse(stream(), media_type="text/event-stream",
                                  headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

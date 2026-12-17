@@ -447,6 +447,43 @@ for (const [prompt, ext, magic] of [
   });
 }
 
+test("an attached Excel file becomes a report in its layout", async ({ page }) => {
+  await open(page);
+  const send = page.getByRole("button", { name: "Send" });
+  // Files of other kinds are refused before they're sent.
+  await page.getByTestId("file-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await expect(page.getByRole("status")).toContainText("can't be attached");
+  await expect(page.getByTestId("pending-file")).toHaveCount(0);
+
+  await page.getByTestId("file-input").setInputFiles("e2e/fixtures/layout.xlsx");
+  const pending = page.getByTestId("pending-file");
+  await expect(pending).toContainText("layout.xlsx");
+  await expect(pending).toContainText("KB"); // uploaded
+  await pending.getByRole("button", { name: "Remove layout.xlsx" }).click();
+  await expect(pending).toHaveCount(0);
+  await expect(send).toBeDisabled();
+
+  await page.getByTestId("file-input").setInputFiles("e2e/fixtures/layout.xlsx");
+  await expect(pending).toContainText("KB");
+  await page.getByLabel("Message").fill("Fill this template with last quarter");
+  await send.click();
+  await expect(pending).toHaveCount(0);
+  await expect(page.getByTestId("attachment")).toContainText("layout.xlsx");
+
+  const answer = page.getByTestId("assistant-message");
+  await expect(answer).toContainText("I filled in your template");
+  await expect(answer.getByTestId("how")).toContainText("3 steps");
+  const card = answer.getByTestId("artifact");
+  await expect(card).toContainText("layout.xlsx");
+  const [download] = await Promise.all([page.waitForEvent("download"), card.getByRole("link", { name: "Download" }).click()]);
+  expect(download.suggestedFilename()).toBe("layout.xlsx");
+
+  // The attachment is still on the message when the conversation is opened again.
+  await page.reload();
+  await expect(page.getByTestId("attachment")).toContainText("layout.xlsx");
+  await expect(page.getByTestId("assistant-message")).toContainText("I filled in your template");
+});
+
 test("saves conversations to reopen, reload and delete from the sidebar", async ({ page }) => {
   await open(page);
   const box = page.getByLabel("Message");
