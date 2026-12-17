@@ -4,7 +4,10 @@ import { useCallback, useEffect, useState } from "react";
 import type { Account, Hotel } from "@/lib/agent";
 import FnsLog from "./FnsLog";
 import FnsPanel from "./FnsPanel";
+import { isValidEmail, isValidPhone } from "@/lib/validate";
+import HotelPicker from "./HotelPicker";
 import { useI18n } from "./I18n";
+import PasswordInput from "./PasswordInput";
 
 const MIN_PASSWORD = 10; // as the agent requires
 const MAX_ID = 2_147_483_647;
@@ -239,18 +242,41 @@ function UserForm({
   const [busy, setBusy] = useState(false);
   const self = user?.id === me.id;
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({ ...f, [key]: value }));
-  const text = (key: "name" | "email" | "phone" | "uniqueid", label: string, extra: object = {}) => (
-    <label className="block text-sm">
-      <span className="font-medium">{label}</span>
-      <input name={key} value={form[key]} onChange={(e) => set(key, e.target.value)} className={input} {...extra} />
-    </label>
-  );
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const errors: Partial<Record<"email" | "phone", string>> = {
+    ...(isValidEmail(form.email) ? {} : { email: t.invalidEmail }),
+    ...(isValidPhone(form.phone) ? {} : { phone: t.invalidPhone }),
+  };
+  const text = (key: "name" | "email" | "phone" | "uniqueid", label: string, extra: object = {}) => {
+    const error = key === "email" || key === "phone" ? errors[key] : undefined;
+    const show = !!error && touched[key];
+    return (
+      <label className="block text-sm">
+        <span className="font-medium">{label}</span>
+        <input
+          name={key}
+          value={form[key]}
+          onChange={(e) => set(key, e.target.value)}
+          onBlur={() => setTouched((x) => ({ ...x, [key]: true }))}
+          aria-invalid={show || undefined}
+          aria-describedby={show ? `user-${key}-error` : undefined}
+          className={`${input} ${show ? "border-red-500 focus:border-red-500" : ""}`}
+          {...extra}
+        />
+        {show && <span id={`user-${key}-error`} role="alert" className="mt-1 block text-xs text-red-700 dark:text-red-400">{error}</span>}
+      </label>
+    );
+  };
 
   return (
     <form
       className="mt-4 max-w-2xl space-y-4"
       onSubmit={async (e) => {
         e.preventDefault();
+        if (errors.email || errors.phone) {
+          setTouched({ email: true, phone: true });
+          return;
+        }
         setBusy(true);
         await onSubmit(form);
         setBusy(false);
@@ -259,19 +285,19 @@ function UserForm({
       <h2 className="text-base font-semibold">{user ? t.editUser : t.newUser}</h2>
       <div className="grid gap-4 sm:grid-cols-2">
         {text("name", t.fieldName, { required: true, maxLength: 200 })}
-        {text("email", t.fieldEmail, { required: true, type: "email", maxLength: 254 })}
-        {text("phone", t.fieldPhone, { type: "tel", maxLength: 40 })}
+        {text("email", t.fieldEmail, { required: true, type: "text", inputMode: "email", maxLength: 254 })}
+        {text("phone", t.fieldPhone, { type: "text", inputMode: "tel", maxLength: 40 })}
         {text("uniqueid", t.fieldUniqueId, { maxLength: 100 })}
       </div>
       <label className="block text-sm">
         <span className="font-medium">{t.fieldNotes}</span>
         <textarea name="notes" value={form.notes} onChange={(e) => set("notes", e.target.value)} rows={3} maxLength={2000} className={input} />
       </label>
-      <label className="block text-sm">
-        <span className="font-medium">{user ? t.newPasswordLabel : t.fieldPassword}</span>
-        <input
+      <div className="block text-sm">
+        <label htmlFor="user-password" className="font-medium">{user ? t.newPasswordLabel : t.fieldPassword}</label>
+        <PasswordInput
+          id="user-password"
           name="password"
-          type="password"
           autoComplete="new-password"
           value={form.password}
           onChange={(e) => set("password", e.target.value)}
@@ -281,7 +307,7 @@ function UserForm({
           className={input}
         />
         <span className="mt-1 block text-xs text-stone-500">{t.passwordHint(MIN_PASSWORD)}</span>
-      </label>
+      </div>
 
       <fieldset className="text-sm">
         <legend className="font-medium">{t.roleLabel}</legend>
@@ -304,22 +330,7 @@ function UserForm({
           <p className="mt-1 text-stone-500">{t.allHotels}</p>
         ) : (
           <>
-            <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
-              {hotels.map((h) => (
-                <label key={h.id} className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    name="hotel"
-                    value={h.code}
-                    checked={form.hotel_ids.includes(h.id)}
-                    onChange={(e) =>
-                      set("hotel_ids", e.target.checked ? [...form.hotel_ids, h.id] : form.hotel_ids.filter((id) => id !== h.id))
-                    }
-                  />
-                  {h.code} · {h.name}
-                </label>
-              ))}
-            </div>
+            <HotelPicker hotels={hotels} value={form.hotel_ids} onChange={(ids) => set("hotel_ids", ids)} />
             {form.hotel_ids.length === 0 && <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">{t.noHotelsHint}</span>}
           </>
         )}
