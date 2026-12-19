@@ -18,12 +18,46 @@ KNOWN_CURRENCIES = {1: "EUR", 2: "USD"}
 log = logging.getLogger("fns_sync")
 
 
+REQUIRED_TABLES = (
+    "pms.fns_hotels",
+    "pms.fns_sync_runs",
+    "pms.fns_sync_steps",
+    "pms.fns_sync_log",
+    "pms.fns_revenue_daily",
+)
+
+
 def ensure_schema(conn: psycopg.Connection) -> None:
+    existing = all(
+        conn.execute("SELECT to_regclass(%s)", (tbl,)).fetchone()[0] is not None
+        for tbl in REQUIRED_TABLES
+    )
+    if existing:
+        is_owner = conn.execute(
+            "SELECT pg_has_role(current_user, c.relowner, 'USAGE') OR "
+            "(SELECT rolsuper FROM pg_roles WHERE rolname = current_user) "
+            "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'pms' AND c.relname = 'fns_hotels'",
+        ).fetchone()
+        if is_owner and not is_owner[0]:
+            log.info("FNS schema already present; skipping DDL under non-owner role")
+            return
     path = next((p for p in SCHEMA_PATHS if p.exists()), None)
     if path is None:
+        if existing:
+            return
         raise RuntimeError("06_fns.sql not found (mount db/init/06_fns.sql at /app/schema.sql).")
-    with conn.transaction():
-        conn.execute(path.read_text())
+    try:
+        with conn.transaction():
+            conn.execute(path.read_text())
+    except psycopg.errors.InsufficientPrivilege as e:
+        if existing:
+            log.info("FNS schema already present; skipping DDL under restricted role")
+            return
+        raise RuntimeError(
+            "FNS schema is missing and this database role cannot run DDL; "
+            "apply db/init/06_fns.sql as POSTGRES_USER first."
+        ) from e
 
 
 def ensure_hotel(conn: psycopg.Connection, cfg: Config) -> int:
@@ -205,13 +239,64 @@ def link_hotel(conn: psycopg.Connection, fns_hotel_id: int, hotel_id: int) -> No
                      (hotel_id, fns_hotel_id, hotel_id))
 
 
+def all_loaded_steps(conn: psycopg.Connection) -> dict[int, set[str]]:
+    """Every hotel's loaded history steps in one query."""
+    out: dict[int, set[str]] = {}
+    for hotel_id, step in conn.execute("SELECT hotel_id, step FROM pms.fns_sync_steps").fetchall():
+        out.setdefault(hotel_id, set()).add(step)
+    return out
+
+
 def run_times(conn: psycopg.Connection, hotel_id: int | None) -> dict:
-    """The hotel's last import (started, finished, status) and when the last one that stored data started."""
+    """The hotel's last import (started, finished, status), last ok/partial start, and consecutive failures."""
     last = conn.execute("SELECT started_at, finished_at, status FROM pms.fns_sync_runs WHERE hotel_id = %s "
                         "ORDER BY id DESC LIMIT 1", (hotel_id,)).fetchone() or (None, None, None)
     ok = conn.execute("SELECT max(started_at) FROM pms.fns_sync_runs WHERE hotel_id = %s AND status IN ('ok', 'partial')",
                       (hotel_id,)).fetchone()[0]
-    return {"started": last[0], "finished": last[1], "status": last[2], "last_ok": ok}
+    consec = 0
+    if last[2] == "failed":
+        consec = conn.execute(
+            "SELECT count(*) FROM ("
+            "  SELECT status FROM pms.fns_sync_runs WHERE hotel_id = %s ORDER BY id DESC LIMIT 10"
+            ") r WHERE status = 'failed' AND NOT EXISTS ("
+            "  SELECT 1 FROM pms.fns_sync_runs o WHERE o.hotel_id = %s AND o.status <> 'failed' "
+            "  AND o.started_at > coalesce(%s, '-infinity'::timestamptz)"
+            ")",
+            (hotel_id, hotel_id, ok),
+        ).fetchone()[0]
+    return {"started": last[0], "finished": last[1], "status": last[2], "last_ok": ok,
+            "consecutive_failures": consec}
+
+
+def all_run_times(conn: psycopg.Connection) -> dict[int, dict]:
+    """Latest run, last ok/partial run, and consecutive failure count for every hotel in two queries."""
+    last_rows = conn.execute(
+        "SELECT DISTINCT ON (hotel_id) hotel_id, started_at, finished_at, status "
+        "FROM pms.fns_sync_runs ORDER BY hotel_id, id DESC"
+    ).fetchall()
+    ok_rows = dict(conn.execute(
+        "SELECT hotel_id, max(started_at) FROM pms.fns_sync_runs "
+        "WHERE status IN ('ok', 'partial') GROUP BY hotel_id"
+    ).fetchall())
+    fail_rows = dict(conn.execute(
+        "WITH last_non_fail AS ("
+        "  SELECT hotel_id, max(id) AS ok_id FROM pms.fns_sync_runs WHERE status <> 'failed' GROUP BY hotel_id"
+        ") "
+        "SELECT r.hotel_id, count(*) FROM pms.fns_sync_runs r "
+        "LEFT JOIN last_non_fail l ON l.hotel_id = r.hotel_id "
+        "WHERE r.status = 'failed' AND r.id > coalesce(l.ok_id, 0) "
+        "GROUP BY r.hotel_id"
+    ).fetchall())
+    return {
+        hotel_id: {
+            "started": started,
+            "finished": finished,
+            "status": status,
+            "last_ok": ok_rows.get(hotel_id),
+            "consecutive_failures": fail_rows.get(hotel_id, 0) if status == "failed" else 0,
+        }
+        for hotel_id, started, finished, status in last_rows
+    }
 
 
 def interrupt_running(conn: psycopg.Connection) -> int:

@@ -44,10 +44,14 @@ async def test_limits_per_client_and_window():
 async def test_forwarded_for_only_when_trusted_and_service_token_exempt():
     clock = Clock()
     async with make_client(clock, trust_proxy=True, service_token="s" * 40) as http:
-        for ip in ("1.1.1.1", "1.1.1.1"):
-            assert (await http.post("/token", headers={"x-forwarded-for": f"{ip}, 172.18.0.5"})).status_code == 200
-        assert (await http.post("/token", headers={"x-forwarded-for": "1.1.1.1"})).status_code == 429
-        assert (await http.post("/token", headers={"x-forwarded-for": "2.2.2.2"})).status_code == 200
+        # Spoofed left-most XFF values cannot bypass rate limits: right-most hop (172.18.0.5) counts.
+        assert (await http.post("/token", headers={"x-forwarded-for": "1.1.1.1, 172.18.0.5"})).status_code == 200
+        assert (await http.post("/token", headers={"x-forwarded-for": "9.9.9.9, 172.18.0.5"})).status_code == 200
+        assert (await http.post("/token", headers={"x-forwarded-for": "8.8.8.8, 172.18.0.5"})).status_code == 429
+        # CF-Connecting-IP takes precedence when present behind Cloudflare Tunnel.
+        assert (await http.post("/token", headers={"cf-connecting-ip": "2.2.2.2", "x-forwarded-for": "1.1.1.1"})).status_code == 200
+        assert (await http.post("/token", headers={"cf-connecting-ip": "2.2.2.2", "x-forwarded-for": "9.9.9.9"})).status_code == 200
+        assert (await http.post("/token", headers={"cf-connecting-ip": "2.2.2.2", "x-forwarded-for": "8.8.8.8"})).status_code == 429
         for _ in range(5):
             assert (await http.post("/token", headers={"authorization": "Bearer " + "s" * 40})).status_code == 200
             assert (await http.post("/token", headers={"authorization": "Bearer " + "s" * 40 + ":YQ"})).status_code == 200
@@ -55,6 +59,10 @@ async def test_forwarded_for_only_when_trusted_and_service_token_exempt():
         statuses = [(await http.post("/token", headers={"authorization": "Bearer " + "s" * 41})).status_code
                     for _ in range(3)]
         assert statuses[-1] == 429
+    async with make_client(clock, trust_proxy=True, trusted_hops=2) as http:
+        assert (await http.post("/token", headers={"x-forwarded-for": "1.1.1.1, 172.18.0.5"})).status_code == 200
+        assert (await http.post("/token", headers={"x-forwarded-for": "1.1.1.1, 172.18.0.6"})).status_code == 200
+        assert (await http.post("/token", headers={"x-forwarded-for": "1.1.1.1, 172.18.0.7"})).status_code == 429
     async with make_client(clock) as http:  # untrusted: the header is ignored, the socket address counts
         await http.post("/token", headers={"x-forwarded-for": "3.3.3.3"})
         await http.post("/token", headers={"x-forwarded-for": "4.4.4.4"})

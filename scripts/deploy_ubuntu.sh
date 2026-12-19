@@ -155,16 +155,18 @@ fresh_db=1
 $DOCKER volume inspect "${project}_pgdata" >/dev/null 2>&1 && fresh_db=0
 if [ "$fresh_db" -eq 1 ]; then
   # Database passwords only take effect when the database is first created, so set them now.
-  for key in POSTGRES_PASSWORD PMS_READONLY_PASSWORD PMS_APP_PASSWORD; do
-    case "$(env_get $key)" in ""|pms|pms_readonly|pms_app) env_set "$key" "$(secret)" ;; esac
+  for key in POSTGRES_PASSWORD PMS_READONLY_PASSWORD PMS_APP_PASSWORD PMS_SYNC_PASSWORD; do
+    case "$(env_get $key)" in ""|pms|pms_readonly|pms_app|pms_sync) env_set "$key" "$(secret)" ;; esac
   done
 fi
+case "$(env_get PMS_SYNC_PASSWORD)" in ""|pms_sync) env_set PMS_SYNC_PASSWORD "$(secret)" ;; esac
 db_name="$(env_get POSTGRES_DB)"; db_user="$(env_get POSTGRES_USER)"
 env_set PMS_APP_DATABASE_URL "postgresql://pms_app:$(env_get PMS_APP_PASSWORD)@db:5432/${db_name:-pms}"
 ask_secret ANTHROPIC_API_KEY "Anthropic API key (input hidden)"
 ask_secret CLOUDFLARE_TUNNEL_TOKEN "Cloudflare tunnel token (input hidden)"
 [ -n "$(env_get WEB_SESSION_SECRET)" ] || env_set WEB_SESSION_SECRET "$(secret)"
 [ -n "$(env_get PMS_MCP_SERVICE_TOKEN)" ] || env_set PMS_MCP_SERVICE_TOKEN "$(secret)"
+[ -n "$(env_get AGENT_SERVICE_TOKEN)" ] || env_set AGENT_SERVICE_TOKEN "$(secret)"
 [ -n "$(env_get FNS_SECRET_KEY)" ] || env_set FNS_SECRET_KEY "$(secret)"   # FNS passwords saved per hotel
 [ -n "$(env_get WEB_AUTH)" ] || env_set WEB_AUTH password   # sign in with user accounts
 env_set PMS_USER_DIRECTORY true
@@ -186,6 +188,12 @@ compose exec -T db pg_isready -q -U "${db_user:-pms}" >/dev/null 2>&1 || die "th
 if [ "$SEED" -eq 1 ]; then
   step "Loading the sample data (first run only, about a minute)"
   compose run --rm seed
+fi
+
+if [ "$fresh_db" -eq 0 ]; then
+  step "Applying idempotent DB security, performance, and sync-role migrations"
+  compose exec -T db psql -v ON_ERROR_STOP=1 -U "${db_user:-pms}" -d "${db_name:-pms}" < db/init/07_security_and_perf.sql
+  compose exec -T -e PMS_SYNC_PASSWORD="$(env_get PMS_SYNC_PASSWORD)" db bash < db/init/08_sync_role.sh
 fi
 
 step "Building and starting the MCP server, agent, website and tunnel (a few minutes the first time)"

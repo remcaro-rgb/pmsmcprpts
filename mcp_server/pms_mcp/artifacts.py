@@ -27,6 +27,7 @@ class FileInfo:
     filename: str
     mime: str
     size: int
+    owner: str = "local"
 
 
 def safe_filename(name: str, ext: str) -> str:
@@ -39,14 +40,21 @@ def safe_filename(name: str, ext: str) -> str:
     return f"{stem}.{ext}"
 
 
+EXPIRE_INTERVAL_SECONDS = 300.0
+
+
 class ArtifactStore:
     def __init__(self, directory: str | Path):
         self.dir = Path(directory)
         self.dir.mkdir(parents=True, exist_ok=True)
+        self._last_expire = 0.0
 
-    def save(self, data: bytes, name: str, ext: str) -> FileInfo:
-        self._expire()
-        info = FileInfo(secrets.token_hex(16), safe_filename(name, ext), MIME_TYPES[ext], len(data))
+    def save(self, data: bytes, name: str, ext: str, owner: str = "local") -> FileInfo:
+        now = time.monotonic()
+        if now - self._last_expire >= EXPIRE_INTERVAL_SECONDS:
+            self._expire()
+            self._last_expire = now
+        info = FileInfo(secrets.token_hex(16), safe_filename(name, ext), MIME_TYPES[ext], len(data), owner)
         (self.dir / info.file_id).write_bytes(data)
         (self.dir / f"{info.file_id}.json").write_text(json.dumps({**asdict(info), "created": time.time()}))
         return info
@@ -60,7 +68,7 @@ class ArtifactStore:
         if not FILE_ID.match(file_id) or not (self.dir / f"{file_id}.json").is_file():
             raise KeyError(file_id)
         meta = json.loads((self.dir / f"{file_id}.json").read_text())
-        return FileInfo(meta["file_id"], meta["filename"], meta["mime"], meta["size"])
+        return FileInfo(meta["file_id"], meta["filename"], meta["mime"], meta["size"], meta.get("owner", ""))
 
     def _expire(self) -> None:
         cutoff = time.time() - TTL_SECONDS

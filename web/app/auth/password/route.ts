@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { AGENT_URL } from "@/lib/agent";
+import { AGENT_URL, agentHeaders } from "@/lib/agent";
 import { SESSION_COOKIE, authConfig, cookieOptions, safeReturnTo, seal, sessionTtl, siteOrigin } from "@/lib/auth";
 import { SlidingWindowLimiter, clientKey } from "@/lib/ratelimit";
 
@@ -28,8 +28,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   try {
     upstream = await fetch(`${AGENT_URL}/api/auth/verify`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: agentHeaders(null, { "content-type": "application/json" }),
       body: JSON.stringify({ login: String(form.get("login") ?? ""), password: String(form.get("password") ?? "") }),
+      signal: AbortSignal.timeout(15_000),
     });
   } catch {
     return back("unavailable");

@@ -243,14 +243,18 @@ def send_email(settings: Settings, to: str, subject: str, text: str, body: str,
 class Digest:
     """Builds and sends the daily email; `run` sends it every morning."""
 
+    CONCURRENCY = 3
+    TIMEOUT = 180.0
+
     def __init__(self, settings: Settings, store: ConversationStore, overviews: Overviews,
-                 daily: DailyRecommendations, names=None, sender=None):
+                 daily: DailyRecommendations, names=None, sender=None, is_active=None):
         self.settings = settings
         self.store = store
         self.overviews = overviews
         self.daily = daily
         self.names = names  # async email -> display name, from the user directory
         self.sender = sender  # replaces send_email (tests)
+        self.is_active = is_active  # async email -> bool, skips deactivated accounts
         self.zone = daily.zone
 
     @property
@@ -270,19 +274,30 @@ class Digest:
         return subject
 
     async def send_all(self) -> int:
-        """Today's email to every subscriber that hasn't had it yet."""
+        """Today's email to every active subscriber that hasn't had it yet."""
         today = datetime.now(self.zone).date().isoformat()
-        sent = 0
-        for user, prefs in self.store.subscribers():
+        sem = asyncio.Semaphore(self.CONCURRENCY)
+
+        async def _one(user: str, prefs: dict[str, Any]) -> int:
             if prefs["last_sent"] == today:
-                continue
-            try:
-                await self.send_to(user, prefs["language"], prefs["hotel"])
-                self.store.set_prefs(user, last_sent=today)
-                sent += 1
-            except Exception:
-                log.exception("daily email to %s failed", user)
-        return sent
+                return 0
+            if self.is_active and not await self.is_active(user):
+                log.info("skipping daily email for inactive user %s", user)
+                return 0
+            async with sem:
+                try:
+                    await asyncio.wait_for(
+                        self.send_to(user, prefs["language"], prefs["hotel"]),
+                        timeout=self.TIMEOUT,
+                    )
+                    self.store.set_prefs(user, last_sent=today)
+                    return 1
+                except Exception:
+                    log.exception("daily email to %s failed", user)
+                    return 0
+
+        results = await asyncio.gather(*(_one(user, prefs) for user, prefs in self.store.subscribers()))
+        return sum(results)
 
     def next_run(self, now: datetime) -> datetime:
         return next_run(now, self.settings.digest_time)

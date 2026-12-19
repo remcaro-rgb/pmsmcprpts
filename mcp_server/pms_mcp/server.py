@@ -1,10 +1,12 @@
 """MCP server exposing the sample hotel PMS database as read-only tools."""
 
+import asyncio
 import base64
 import json
 import os
 import tempfile
 import time
+from collections import OrderedDict
 from datetime import date
 from typing import Any, Literal
 from urllib.parse import quote
@@ -20,7 +22,8 @@ from starlette.responses import Response
 from .access import HotelAccess, Scope
 from .artifacts import ArtifactStore, FileInfo
 from .auth import SCOPE, AuthConfig, OIDCAuthProvider, current_user
-from .charts import CHART_TYPES, ChartError, build_chart, build_custom, chart_payload, chart_variants, render_png
+from .charts import (CHART_TYPES, ChartError, build_chart, build_custom, chart_payload, chart_variants,
+                     preview_png, render_png)
 from .datasets import Dataset, DatasetStore
 from .db import Database, QueryError
 from .documents import DocError, Section, SheetSpec, Slide, build_docx, build_pdf, build_pptx, build_xlsx
@@ -65,6 +68,7 @@ FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'pms'
 JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
 WHERE c.relkind IN ('r', 'v')
+  AND has_column_privilege(current_user, c.oid, a.attnum, 'SELECT')
 GROUP BY c.oid, c.relname, c.relkind
 ORDER BY c.relkind DESC, c.relname
 """
@@ -72,6 +76,7 @@ ORDER BY c.relkind DESC, c.relname
 KPI_GRANULARITIES = ("day", "week", "month", "quarter", "year")
 MAX_STORED_ROWS = 50_000
 MAX_PREVIEW_ROWS = 1000
+MAX_CHARTS = 200
 SCHEMA_TTL_SECONDS = 600
 
 
@@ -112,7 +117,7 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
     artifacts = ArtifactStore(artifacts_dir or os.environ.get("PMS_ARTIFACTS_DIR")
                               or os.path.join(tempfile.gettempdir(), "pms-artifacts"))
     uploads = UploadStore(artifacts.dir)
-    charts: dict[str, tuple[str, bytes]] = {}  # chart_id -> (owner, PNG), for embedding in documents
+    charts: OrderedDict[str, tuple[str, bytes]] = OrderedDict()  # bounded LRU: chart_id -> (owner, PNG)
     provider = OIDCAuthProvider(auth, oidc_http_client) if auth else None
     if provider:
         mcp = MCPServer(
@@ -141,6 +146,12 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
 
     def my_store():
         return store.scoped(current_user())
+
+    def remember_chart(file_id: str, owner: str, png: bytes) -> None:
+        charts[file_id] = (owner, png)
+        charts.move_to_end(file_id)
+        while len(charts) > MAX_CHARTS:
+            charts.popitem(last=False)
 
     def my_charts() -> dict[str, bytes]:
         user = current_user()
@@ -427,20 +438,28 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
         """
         try:
             ds = _get(dataset_id)
-            variants: dict[str, Any] = {}
-            if spec:
-                chart = build_custom(ds, spec, title, subtitle, language, currency)
-            else:
-                def build(kind):
-                    return build_chart(ds, kind, title, x, y, series, subtitle, y_format, language, currency,
-                                       trend, trend_window, y2, y2_type, y2_format)
-                chart = build(chart_type)
-                variants = chart_variants(chart_type, build)
-            png = render_png(chart)
+            owner = current_user()
+
+            def _make():
+                variants_local: dict[str, Any] = {}
+                if spec:
+                    chart_local = build_custom(ds, spec, title, subtitle, language, currency, validate=False)
+                else:
+                    def build(kind):
+                        return build_chart(ds, kind, title, x, y, series, subtitle, y_format, language, currency,
+                                           trend, trend_window, y2, y2_type, y2_format)
+                    chart_local = build(chart_type)
+                    variants_local = chart_variants(chart_type, build)
+                png_2x = render_png(chart_local)
+                png_1x = preview_png(png_2x, chart_local)
+                info_local = artifacts.save(png_2x, title, "png", owner=owner)
+                payload_local = chart_payload(chart_local, None if spec else chart_type, variants_local)
+                return chart_local, png_2x, png_1x, info_local, payload_local
+
+            chart, png, small_png, info, payload = await asyncio.to_thread(_make)
         except ChartError as e:
             raise doc_error(e) from e
-        info = artifacts.save(png, title, "png")
-        charts[info.file_id] = (current_user(), png)
+        remember_chart(info.file_id, owner, png)
         summary = {
             "chart_id": info.file_id,
             "file": file_ref(info),
@@ -451,9 +470,7 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
         }
         # A 1x image for clients that display tool images (e.g. Claude apps) and for the model to
         # check its work; the website draws the interactive chart from the payload instead.
-        image = ImageContent(type="image", data=base64.b64encode(render_png(chart, scale=1)).decode(),
-                             mime_type="image/png")
-        payload = chart_payload(chart, None if spec else chart_type, variants)
+        image = ImageContent(type="image", data=base64.b64encode(small_png).decode(), mime_type="image/png")
         return _ok({**summary, "chart": payload}, for_model=summary, extra_content=[image])
 
     @mcp.tool(annotations=CREATES_FILE)
@@ -475,11 +492,13 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
                 "en", or "es" for Latin American Spanish. Write titles and text in the same language.
         """
         schema = await load_schema(with_hotels=False)
+        owner = current_user()
+        scoped = my_store()
         try:
-            data = build_xlsx(my_store(), title, sheets, schema["business_date"], language, currency)
+            data = await asyncio.to_thread(build_xlsx, scoped, title, sheets, schema["business_date"], language, currency)
         except DocError as e:
             raise doc_error(e) from e
-        info = artifacts.save(data, filename or title, "xlsx")
+        info = await asyncio.to_thread(artifacts.save, data, filename or title, "xlsx", owner)
         return _ok({"file": file_ref(info), "sheets": len(sheets)})
 
     @mcp.tool(annotations=CREATES_FILE)
@@ -504,12 +523,14 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
                 "en", or "es" for Latin American Spanish. Write titles and text in the same language.
         """
         schema = await load_schema(with_hotels=False)
+        owner = current_user()
+        scoped, user_charts = my_store(), my_charts()
         try:
-            data = build_pptx(my_store(), my_charts(), title, subtitle, slides, schema["business_date"], language,
-                              currency)
+            data = await asyncio.to_thread(build_pptx, scoped, user_charts, title, subtitle, slides,
+                                           schema["business_date"], language, currency)
         except DocError as e:
             raise doc_error(e) from e
-        info = artifacts.save(data, filename or title, "pptx")
+        info = await asyncio.to_thread(artifacts.save, data, filename or title, "pptx", owner)
         return _ok({"file": file_ref(info), "slides": len(slides) + 1})
 
     @mcp.tool(annotations=CREATES_FILE)
@@ -535,13 +556,15 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
         if not sections:
             raise ToolError("Provide at least one section.")
         schema = await load_schema(with_hotels=False)
+        owner = current_user()
+        scoped, user_charts = my_store(), my_charts()
         build = build_pdf if format == "pdf" else build_docx
         try:
-            data = build(my_store(), my_charts(), title, subtitle, sections, schema["business_date"], language,
-                         currency)
+            data = await asyncio.to_thread(build, scoped, user_charts, title, subtitle, sections,
+                                           schema["business_date"], language, currency)
         except DocError as e:
             raise doc_error(e) from e
-        info = artifacts.save(data, filename or title, format)
+        info = await asyncio.to_thread(artifacts.save, data, filename or title, format, owner)
         return _ok({"file": file_ref(info), "sections": len(sections)})
 
     def my_upload(file_id: str):
@@ -572,7 +595,7 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
         """
         upload = my_upload(file_id)
         try:
-            result = read_upload(upload, sheet, start_row, max_rows, start_char)
+            result = await asyncio.to_thread(read_upload, upload, sheet, start_row, max_rows, start_char)
         except DocError as e:
             raise doc_error(e) from e
         # The website shows a one-line summary; the cells and text are for the model.
@@ -602,12 +625,14 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
             filename: Optional file name without extension (default: the uploaded file's name).
         """
         upload = my_upload(file_id)
+        owner = current_user()
+        scoped = my_store()
         try:
-            data, summary = fill_workbook(my_store(), upload, writes)
+            data, summary = await asyncio.to_thread(fill_workbook, scoped, upload, writes)
         except DocError as e:
             raise doc_error(e) from e
         name = filename or upload.filename.rsplit(".", 1)[0]
-        info = artifacts.save(data, name, "xlsx")
+        info = await asyncio.to_thread(artifacts.save, data, name, "xlsx", owner)
         return _ok({"file": file_ref(info), **summary})
 
     def _get(dataset_id: str) -> Dataset:
@@ -628,13 +653,15 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
                                           request.query_params.get("sig", "")):
                 return Response("This download link is invalid or has expired.", status_code=403)
             try:
-                info, data = artifacts.info(file_id), artifacts.read(file_id)
+                info, data = await asyncio.to_thread(lambda: (artifacts.info(file_id), artifacts.read(file_id)))
             except KeyError:
                 return Response("File not found or expired.", status_code=404)
             disposition = "inline" if info.mime.startswith("image/") else "attachment"
             return Response(data, media_type=info.mime, headers={
                 "Content-Disposition": f"{disposition}; filename*=utf-8''{quote(info.filename)}",
-                "Cache-Control": "private, max-age=3600"})
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+                "Referrer-Policy": "no-referrer"})
 
     @mcp.resource("pms://schema", name="schema", mime_type="application/json",
                   description="Tables, views, hotels and business date of the PMS database.")

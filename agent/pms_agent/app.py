@@ -1,6 +1,7 @@
 """FastAPI service: POST /api/chat streams a Claude answer as server-sent events."""
 
 import asyncio
+import hmac
 import json
 import logging
 import re
@@ -15,7 +16,7 @@ from typing import Any, Literal
 import anthropic
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from .config import Settings
@@ -220,15 +221,51 @@ def _user(header: str | None) -> str | None:
     return header.strip().lower() if header and header.strip() else None
 
 
+MAX_FAILURE_KEYS = 10_000
+FAILURE_WINDOW = 900.0
+FAILURE_LIMIT = 10
+EMAIL_RATE_LIMIT = 5
+EMAIL_RATE_WINDOW = 3600.0
+MAX_EMAIL_KEYS = 10_000
+MAX_BACKGROUND_REPORTS = 20
+REPORT_SEND_CONCURRENCY = 3
+REPORT_SEND_TIMEOUT = 180.0
+
+
+def _read_artifact_meta(root: Path, file_id: str) -> dict[str, Any] | None:
+    payload = root / file_id
+    meta_path = root / f"{file_id}.json"
+    if not payload.is_file() or not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text())
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def _prune_window(buckets: dict[str, list[float]], now: float, window: float, max_keys: int) -> None:
+    expired = [k for k, ts in buckets.items() if not ts or now - ts[-1] >= window]
+    for k in expired:
+        buckets.pop(k, None)
+    if len(buckets) > max_keys:
+        # Drop oldest-activity keys first.
+        oldest = sorted(buckets.items(), key=lambda item: item[1][-1] if item[1] else 0.0)
+        for k, _ in oldest[: len(buckets) - max_keys]:
+            buckets.pop(k, None)
+
+
 def create_app(settings: Settings | None = None, client: Any = None, mcp_target: Any = None) -> FastAPI:
     settings = settings or Settings()
+    if settings.service_token and len(settings.service_token) < 32:
+        raise ValueError("AGENT_SERVICE_TOKEN must be at least 32 characters.")
     agent = ChatAgent(settings, client or anthropic.AsyncAnthropic(), mcp_target)
     store = ConversationStore(settings.conversations_db)
     uploads = UploadStore(settings.artifacts_dir)
-    daily = DailyRecommendations(agent, settings.timezone, store)
     overviews = Overviews(agent)
     directory = UserDirectory(settings.app_database_url) if settings.app_database_url else None
-    failures: dict[str, list[float]] = {}  # sign-in failures per login, for a simple lockout
+    failures: dict[str, list[float]] = {}  # sign-in failures per login / user id, for lockout
+    email_sends: dict[str, list[float]] = {}  # manual email triggers per user, rate-limited
 
     def need_directory() -> UserDirectory:
         if directory is None:
@@ -251,19 +288,42 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         account = await directory.get_by_email(email) if directory else None
         return account.name if account else None
 
-    digest = Digest(settings, store, overviews, daily, names=display_name)
-    reports = Reports(settings, store, agent, daily.zone)
+    async def is_active_user(email: str) -> bool:
+        if directory is None:
+            return True
+        account = await directory.get_by_email(email)
+        return bool(account and account.active)
+
+    daily = DailyRecommendations(agent, settings.timezone, store, is_active=is_active_user)
+    digest = Digest(settings, store, overviews, daily, names=display_name, is_active=is_active_user)
+    reports = Reports(settings, store, agent, daily.zone, is_active=is_active_user)
     background: set[asyncio.Task] = set()  # reports being sent on request
+    inflight_reports: set[tuple[str, str]] = set()
+    report_sem = asyncio.Semaphore(REPORT_SEND_CONCURRENCY)
+
+    def check_email_rate(user: str) -> None:
+        now = time.monotonic()
+        if len(email_sends) >= MAX_EMAIL_KEYS // 2:
+            _prune_window(email_sends, now, EMAIL_RATE_WINDOW, MAX_EMAIL_KEYS)
+        recent = [t for t in email_sends.get(user, []) if now - t < EMAIL_RATE_WINDOW]
+        if len(recent) >= EMAIL_RATE_LIMIT:
+            email_sends[user] = recent
+            raise HTTPException(429, "Too many email requests. Try again later.")
+        email_sends[user] = [*recent, now]
 
     async def prepare() -> str:
         """The day's recommendations, then the key figures, for everyone who looked lately (after
         the nightly import), so the first visit of the day doesn't wait for either."""
         made = await daily.prepare()
-        users = {owner or None for owner, _, _ in store.recommendation_readers()}
-        return f"{made} recommendations, key figures for {await overviews.warm(users)} users"
+        readers = {owner or None for owner, _, _ in store.recommendation_readers()}
+        active_readers = [u for u in readers if not u or await is_active_user(u)]
+        return f"{made} recommendations, key figures for {await overviews.warm(active_readers)} users"
 
     async def morning() -> str:
         return f"{await digest.send_all()} daily emails, {await reports.run_due()} reports"
+
+    fns = FnsHotels(settings.app_database_url, settings.fns_secret_key, settings.fns_user, settings.fns_password,
+                    settings.fns_base_url) if settings.app_database_url else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -272,42 +332,98 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         if digest.available:
             tasks.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning,
                                                        "daily email and reports")))
-        yield
-        for task in tasks:
-            task.cancel()
+        try:
+            yield
+        finally:
+            for task in [*tasks, *background]:
+                task.cancel()
+            if directory is not None:
+                await directory.close()
+            if fns is not None:
+                await fns.close()
 
     app = FastAPI(title="PMS Reports agent", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["*"])
+
+    if settings.service_token:
+        expected_token = settings.service_token
+
+        @app.middleware("http")
+        async def require_service_token(request: Request, call_next):
+            if request.url.path == "/api/health" or request.method == "OPTIONS":
+                return await call_next(request)
+            token = request.headers.get("x-agent-token", "")
+            if not token or not hmac.compare_digest(token, expected_token):
+                return JSONResponse({"detail": "Unauthorized."}, status_code=401)
+            return await call_next(request)
+
+    async def active_user(header: str | None, language: str) -> str | None:
+        """With accounts on, only active users get answers; the database limits them to their hotels."""
+        user = _user(header)
+        if directory is not None:
+            if user is None:
+                raise HTTPException(401, MESSAGES[language]["sign_in"])
+            account = await directory.get_by_email(user)
+            if account is None or not account.active:
+                raise HTTPException(403, MESSAGES[language]["no_account"])
+        return user
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "model": settings.model}
 
     @app.get("/files/{file_id}")
-    async def download(file_id: str) -> FileResponse:
+    async def download(file_id: str, x_pms_user: str | None = Header(default=None)) -> FileResponse:
         """Files generated by the MCP server's document tools (shared artifacts directory)."""
-        root = Path(settings.artifacts_dir)
-        if not FILE_ID.match(file_id) or not (root / file_id).is_file():
+        user = await active_user(x_pms_user, "en")
+        if not FILE_ID.match(file_id):
             raise HTTPException(404, "File not found or expired.")
-        meta = json.loads((root / f"{file_id}.json").read_text())
-        inline = meta["mime"].startswith("image/")
-        return FileResponse(root / file_id, media_type=meta["mime"], filename=meta["filename"],
-                            content_disposition_type="inline" if inline else "attachment")
+        root = Path(settings.artifacts_dir)
+        meta = await asyncio.to_thread(_read_artifact_meta, root, file_id)
+        if meta is None:
+            raise HTTPException(404, "File not found or expired.")
+        owner = str(meta.get("owner") or "").strip().lower()
+        if directory is not None:
+            if not owner or owner == "local" or owner != user:
+                raise HTTPException(404, "File not found or expired.")
+        elif owner and owner != "local" and owner != (user or ""):
+            raise HTTPException(404, "File not found or expired.")
+        inline = str(meta["mime"]).startswith("image/")
+        return FileResponse(
+            root / file_id,
+            media_type=meta["mime"],
+            filename=meta["filename"],
+            content_disposition_type="inline" if inline else "attachment",
+            headers={"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"},
+        )
 
     @app.post("/api/auth/verify")
     async def verify(body: SignIn) -> dict[str, Any]:
-        """Password sign-in for the website. At most 10 failures per login in 15 minutes."""
+        """Password sign-in for the website. At most 10 failures per login/account in 15 minutes."""
         directory = need_directory()
-        key, now = body.login.strip().lower(), time.monotonic()
-        recent = [t for t in failures.get(key, []) if now - t < 900]
-        if len(recent) >= 10:
-            raise HTTPException(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        raw_key, now = body.login.strip().lower(), time.monotonic()
+        if len(failures) >= MAX_FAILURE_KEYS // 2:
+            _prune_window(failures, now, FAILURE_WINDOW, MAX_FAILURE_KEYS)
+        uid = await directory.resolve_login_id(body.login)
+        keys = [raw_key] if uid is None else [raw_key, f"uid:{uid}"]
+        for k in keys:
+            recent = [t for t in failures.get(k, []) if now - t < FAILURE_WINDOW]
+            if recent:
+                failures[k] = recent
+            else:
+                failures.pop(k, None)
+            if len(recent) >= FAILURE_LIMIT:
+                raise HTTPException(429, "Too many failed sign-ins. Try again in 15 minutes.")
         account = await directory.verify(body.login, body.password)
         if account is None:
-            failures[key] = [*recent, now]
+            for k in keys:
+                failures[k] = [*(failures.get(k, [])), now]
+            if len(failures) > MAX_FAILURE_KEYS:
+                _prune_window(failures, now, FAILURE_WINDOW, MAX_FAILURE_KEYS)
             raise HTTPException(401, "Wrong email or password.")
-        failures.pop(key, None)
+        for k in {*keys, account.email.lower(), f"uid:{account.id}"}:
+            failures.pop(k, None)
         return account.public()
 
     @app.get("/api/me")
@@ -343,9 +459,6 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             await need_directory().delete(user_id, acting.email)
         except UserError as e:
             raise user_error(e) from None
-
-    fns = FnsHotels(settings.app_database_url, settings.fns_secret_key, settings.fns_user, settings.fns_password,
-                    settings.fns_base_url) if settings.app_database_url else None
 
     def need_fns() -> FnsHotels:
         if fns is None:
@@ -426,17 +539,6 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         except UserError as e:
             raise user_error(e) from None
 
-    async def active_user(header: str | None, language: str) -> str | None:
-        """With accounts on, only active users get answers; the database limits them to their hotels."""
-        user = _user(header)
-        if directory is not None:
-            if user is None:
-                raise HTTPException(401, MESSAGES[language]["sign_in"])
-            account = await directory.get_by_email(user)
-            if account is None or not account.active:
-                raise HTTPException(403, MESSAGES[language]["no_account"])
-        return user
-
     @app.get("/api/recommendations")
     async def recommendations(language: Literal["en", "es"] = Query(default="en"),
                               hotel: str | None = Query(default=None, pattern=HOTEL_CODE),
@@ -492,6 +594,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         user = await active_user(x_pms_user, body.language)
         if not user or not digest.available:
             raise HTTPException(503, MESSAGES[body.language]["no_digest"])
+        check_email_rate(user)
         try:
             await digest.send_to(user, body.language, body.hotel)
         except Exception:
@@ -543,12 +646,22 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             raise HTTPException(404, "Report not found.")
         if not user or not reports.available:
             raise HTTPException(503, MESSAGES[report["language"]]["no_digest"])
+        inflight_key = (user, report_id)
+        if inflight_key in inflight_reports:
+            return {"status": "sending"}
+        if len(background) >= MAX_BACKGROUND_REPORTS:
+            raise HTTPException(429, "Too many reports are currently being sent. Try again shortly.")
+        check_email_rate(user)
+        inflight_reports.add(inflight_key)
 
         async def go():
             try:
-                await reports.send(user, report)
+                async with report_sem:
+                    await asyncio.wait_for(reports.send(user, report), timeout=REPORT_SEND_TIMEOUT)
             except Exception:
                 log.exception("sending report %s failed", report_id)
+            finally:
+                inflight_reports.discard(inflight_key)
 
         task = asyncio.create_task(go())
         background.add(task)
@@ -581,7 +694,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         try:
             if declared > MAX_BYTES or len(data) > MAX_BYTES:
                 raise UploadError("upload_too_big", 413)
-            return uploads.save(user, filename, bytes(data))
+            return await asyncio.to_thread(uploads.save, user, filename, bytes(data))
         except UploadError as e:
             raise HTTPException(e.status, MESSAGES[language][e.code]) from None
 
@@ -621,11 +734,13 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     @app.get("/api/conversations")
     async def list_conversations(x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
-        return {"conversations": store.list(_user(x_pms_user))}
+        user = await active_user(x_pms_user, "en")
+        return {"conversations": store.list(user)}
 
     @app.get("/api/conversations/{conversation_id}")
     async def get_conversation(conversation_id: str, x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
-        conv = store.load(conversation_id, _user(x_pms_user))
+        user = await active_user(x_pms_user, "en")
+        conv = store.load(conversation_id, user)
         if conv is None:
             raise HTTPException(404, "Conversation not found.")
         return conv
@@ -634,14 +749,16 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def change_conversation(conversation_id: str, body: ConversationChange,
                                   x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
         """Renames or pins a conversation."""
-        if not store.update(conversation_id, _user(x_pms_user), body.title, body.pinned):
+        user = await active_user(x_pms_user, "en")
+        if not store.update(conversation_id, user, body.title, body.pinned):
             raise HTTPException(404, "Conversation not found.")
         return {"id": conversation_id}
 
     @app.delete("/api/conversations/{conversation_id}", status_code=204)
     async def delete_conversation(conversation_id: str, x_pms_user: str | None = Header(default=None)) -> None:
+        user = await active_user(x_pms_user, "en")
         try:
-            deleted = store.delete(conversation_id, _user(x_pms_user))
+            deleted = store.delete(conversation_id, user)
         except RuntimeError:
             raise HTTPException(409, "This conversation is answering a message; try again when it's done.") from None
         if not deleted:

@@ -54,14 +54,17 @@ def fake_fns(request: httpx2.Request) -> httpx2.Response:
 seen: list[tuple[str, dict]] = []
 
 
+TEST_SECRET = "test-secret-key-at-least-32-chars!"
+
+
 @pytest.fixture
 async def site():
     tag = secrets.token_hex(4)
     admin = await UserDirectory(APP_DSN).upsert_admin(f"boss-{tag}@agent.test", "Boss", "boss-password-1")
     settings = Settings(mcp_url="unused", conversations_db=":memory:", app_database_url=APP_DSN,
-                        fns_user="fns-user", fns_password="fns-secret", fns_secret_key="test-key")
+                        fns_user="fns-user", fns_password="fns-secret", fns_secret_key=TEST_SECRET)
     app = create_app(settings, FakeClient(text_reply("Hi.")), toy_server())
-    fns = FnsHotels(APP_DSN, "test-key", "fns-user", "fns-secret", transport=httpx2.MockTransport(fake_fns))
+    fns = FnsHotels(APP_DSN, TEST_SECRET, "fns-user", "fns-secret", transport=httpx2.MockTransport(fake_fns))
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as http:
         try:
             yield http, {"x-pms-user": admin.email}, fns
@@ -90,7 +93,7 @@ async def test_adding_a_hotel_queues_its_first_import(site):
     assert hotel["state"] == "queued" and hotel["current"] is None and hotel["history"]["loaded"] == 0
     with owner() as c:
         stored = c.execute("SELECT fns_password FROM pms.fns_hotels WHERE id = %s", (hotel["id"],)).fetchone()[0]
-    assert stored.startswith("fernet:") and decrypt(stored, "test-key") == "own-secret"
+    assert stored.startswith("fernet:") and decrypt(stored, TEST_SECRET) == "own-secret"
 
     # The same alojamiento twice, a code a sample hotel has, a wrong time zone: refused with the reason.
     again = await http.post("/api/admin/fns/hotels", headers=as_admin, json={**NEW, "code": "OTHER"})

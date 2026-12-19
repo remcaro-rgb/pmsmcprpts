@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { memo, useState } from "react";
 import { groupConversations, shortDate, type ConversationSummary } from "@/lib/chat";
 import type { Report } from "@/lib/reports";
 import { Icon } from "./Icons";
@@ -27,7 +27,7 @@ type Props = {
 
 /** New chat, search, and the saved conversations: pinned first, then by day. Before the first
  * conversation, a short guide to what the assistant can do. */
-export default function Sidebar(props: Props) {
+function Sidebar(props: Props) {
   const { conversations, activeId, disabled, open, onSelect, onNewChat, onDelete, onPin, onRename, onClose } = props;
   const { reports, canEmailReports, onRunReport, onEditReport, onEmailReport, onDeleteReport } = props;
   const { locale, t } = useI18n();
@@ -166,3 +166,5 @@ export default function Sidebar(props: Props) {
     </>
   );
 }
+
+export default memo(Sidebar);

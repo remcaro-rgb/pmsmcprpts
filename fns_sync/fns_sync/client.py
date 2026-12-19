@@ -10,6 +10,7 @@ from typing import Any
 import httpx2
 
 from .config import Config
+from .runlog import redact_pii
 
 ENDPOINTS = {
     "master": "/v1/maestros/alojamiento.php",
@@ -59,6 +60,7 @@ class MissingRate(FNSError):
 NO_DATA = re.compile(r"no se (han )?encontrad|sin (datos|resultados)|no hay (datos|resultados|registros)", re.I)
 MISSING_RATE = re.compile(r"no existe tipo de cambio", re.I)
 RANGE_TOO_LONG = re.compile(r"rango de fechas no puede|superior a \d+ d[ií]as|period not valid", re.I)
+SAFE_KEY_RE = re.compile(r"[A-Za-z_@ ]{1,30}")
 
 
 def _without_blank_central(body: dict[str, Any]) -> dict[str, Any]:
@@ -74,6 +76,18 @@ def _message(payload: Any, fallback: str) -> str:
             if payload.get(key):
                 return str(payload[key])
     return fallback
+
+
+def _summarize_response(payload: Any, nbytes: int) -> str:
+    """Compact structural summary of a successful response without raw guest values."""
+    if isinstance(payload, dict):
+        keys = list(payload)
+        named = all(SAFE_KEY_RE.fullmatch(str(k)) for k in keys[:20])
+        desc = f"keys={','.join(map(str, keys[:10]))}" if named else f"{len(keys)} entries"
+        return f"body omitted ({nbytes:,} bytes, dict: {desc})"
+    if isinstance(payload, list):
+        return f"body omitted ({nbytes:,} bytes, list: {len(payload)} items)"
+    return f"body omitted ({nbytes:,} bytes)"
 
 
 class FNSClient:
@@ -136,17 +150,22 @@ class FNSClient:
                 continue
             attempts.append(f"HTTP {r.status_code} in {took()}")
             if r.status_code >= 500 and attempt < self.retries:
-                attempts[-1] += f": {r.text[:300]}"
+                attempts[-1] += f": {redact_pii(r.text, limit=300)}"
                 self.sleep(2 ** (attempt + 1))
                 continue
             break
-        self.last["output"] = "\n".join(attempts) + "\n" + r.text
         try:
             payload = r.json()
         except (json.JSONDecodeError, ValueError):
             payload = None
         message = _message(payload, "")
-        if r.status_code == 404 or (r.status_code >= 400 and NO_DATA.search(message)):
+        no_data = r.status_code == 404 or (r.status_code >= 400 and NO_DATA.search(message))
+        if r.status_code < 400 or no_data:
+            # Never persist raw 2xx/404 response bodies (which contain guest PII) into fns_sync_log.
+            self.last["output"] = "\n".join(attempts) + "\n" + _summarize_response(payload, len(r.content))
+        else:
+            self.last["output"] = "\n".join(attempts) + "\n" + (redact_pii(r.text, limit=2000) or "")
+        if no_data:
             return None
         if MISSING_RATE.search(message):
             raise MissingRate(f"{path}: {message} (HTTP {r.status_code})", r.status_code)
@@ -157,11 +176,13 @@ class FNSClient:
                             "Check FNS_USER, FNS_PASSWORD, FNS_CENTRAL_ID and FNS_ALOJAMIENTO_ID.",
                             r.status_code)
         if r.status_code >= 400:
-            raise FNSError(f"{path}: {_message(payload, r.text[:300])} (HTTP {r.status_code})", r.status_code)
+            raise FNSError(f"{path}: {_message(payload, redact_pii(r.text, limit=300) or '')} (HTTP {r.status_code})",
+                           r.status_code)
         if payload is None:
             if not r.text.strip():
                 return None
-            raise FNSError(f"{path}: the response is not JSON: {r.text[:300]!r}", r.status_code)
+            raise FNSError(f"{path}: the response is not JSON: {(redact_pii(r.text, limit=300) or '')!r}",
+                           r.status_code)
         if isinstance(payload, dict) and set(payload) <= {"error", "@attributes", "mensaje"} and payload:
             raise FNSError(f"{path}: {_message(payload, 'error')}", r.status_code)
         return payload

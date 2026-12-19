@@ -23,10 +23,14 @@ describe("helpers", () => {
     expect(parseLimit(undefined)).toEqual({ limit: 20, windowMs: 600_000 });
   });
 
-  it("keys by user, else by trusted forwarded IP", () => {
+  it("keys by user, else by CF-Connecting-IP or right-most untrusted XFF hop", () => {
     const h = new Headers({ "x-forwarded-for": "1.2.3.4, 10.0.0.1" });
     expect(clientKey(h, "ann@hotel.example", true)).toBe("user:ann@hotel.example");
-    expect(clientKey(h, null, true)).toBe("ip:1.2.3.4");
+    // Spoofed left-most IP (1.2.3.4) is ignored for 1 trusted hop.
+    expect(clientKey(h, null, true, 1)).toBe("ip:10.0.0.1");
+    expect(clientKey(h, null, true, 2)).toBe("ip:1.2.3.4");
     expect(clientKey(h, null, false)).toBe("ip:local");
+    const cf = new Headers({ "cf-connecting-ip": "203.0.113.5", "x-forwarded-for": "1.2.3.4, 10.0.0.1" });
+    expect(clientKey(cf, null, true)).toBe("ip:203.0.113.5");
   });
 });

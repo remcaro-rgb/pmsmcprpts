@@ -52,15 +52,32 @@ describe("password sign-in (WEB_AUTH=password)", () => {
     }
   });
 
-  it("redirects to where the site is reached, behind a tunnel or proxy too", () => {
-    const c = authConfig(PASSWORD)!;
+  it("redirects to where the site is reached, behind a trusted tunnel or proxy only", () => {
+    const untrusted = authConfig(PASSWORD)!;
     const direct = new Request("http://localhost:5050/admin");
-    expect(siteOrigin(c, direct)).toBe("http://localhost:5050");
+    expect(siteOrigin(untrusted, direct)).toBe("http://localhost:5050");
     const tunneled = new Request("http://web:3000/admin", {
       headers: { "x-forwarded-host": "pms.example.com", "x-forwarded-proto": "https" },
     });
-    expect(siteOrigin(c, tunneled)).toBe("https://pms.example.com");
-    expect(cookieOptions(c, 60, siteOrigin(c, tunneled)).secure).toBe(true);
+    // Without TRUST_PROXY=true, spoofed forwarded headers are ignored.
+    expect(siteOrigin(untrusted, tunneled)).toBe("http://web:3000");
+
+    const trusted = authConfig({ ...PASSWORD, TRUST_PROXY: "true" })!;
+    expect(siteOrigin(trusted, tunneled)).toBe("https://pms.example.com");
+    expect(cookieOptions(trusted, 60, siteOrigin(trusted, tunneled)).secure).toBe(true);
+
+    // Right-most hop wins when multiple proxies or a spoofed left-most header are present.
+    const spoofed = new Request("http://web:3000/admin", {
+      headers: { "x-forwarded-host": "evil.example, pms.example.com", "x-forwarded-proto": "http, https" },
+    });
+    expect(siteOrigin(trusted, spoofed)).toBe("https://pms.example.com");
+
+    // Malformed host/scheme falls back to request origin.
+    const badHost = new Request("http://web:3000/admin", {
+      headers: { "x-forwarded-host": "evil.com/path@x", "x-forwarded-proto": "javascript" },
+    });
+    expect(siteOrigin(trusted, badHost)).toBe("http://web:3000");
+
     const fixed = authConfig({ ...PASSWORD, WEB_PUBLIC_URL: "https://reports.example.com/" })!;
     expect(siteOrigin(fixed, tunneled)).toBe("https://reports.example.com");
   });

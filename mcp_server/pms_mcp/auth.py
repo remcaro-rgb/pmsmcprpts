@@ -17,6 +17,7 @@ import hmac
 import json
 import secrets
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -105,6 +106,8 @@ class AuthConfig:
     db_path: str = "pms-auth.sqlite"
     service_token: str | None = None  # lets the website's agent call the server
     signing_key: str | None = None  # for download links; generated and stored if unset
+    allow_preferred_username: bool = False
+    allow_unverified_email: bool = False
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> "AuthConfig | None":
@@ -126,6 +129,8 @@ class AuthConfig:
             db_path=env.get("PMS_AUTH_DB", "pms-auth.sqlite"),
             service_token=env.get("PMS_MCP_SERVICE_TOKEN") or None,
             signing_key=env.get("PMS_SIGNING_KEY") or None,
+            allow_preferred_username=env.get("PMS_OIDC_ALLOW_PREFERRED_USERNAME", "").lower() == "true",
+            allow_unverified_email=env.get("PMS_OIDC_ALLOW_UNVERIFIED_EMAIL", "").lower() == "true",
         )
         if not (config.allowed_emails or config.allowed_domains or config.allow_any_user):
             raise ValueError("Set PMS_ALLOWED_EMAILS and/or PMS_ALLOWED_DOMAINS to say who may connect "
@@ -146,7 +151,11 @@ class AuthConfig:
 
 class AuthStore:
     def __init__(self, path: str):
+        self._lock = threading.Lock()
         self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode = WAL")
+        self.db.execute("PRAGMA synchronous = NORMAL")
+        self.db.execute("PRAGMA busy_timeout = 5000")
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS clients (client_id TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS logins (state TEXT PRIMARY KEY, data TEXT NOT NULL, expires REAL NOT NULL);
@@ -159,12 +168,22 @@ class AuthStore:
         self.db.commit()
 
     def execute(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
-        cur = self.db.execute(sql, args)
-        self.db.commit()
-        return cur
+        with self._lock:
+            cur = self.db.execute(sql, args)
+            self.db.commit()
+            return cur
+
+    def fetchone(self, sql: str, args: tuple = ()):
+        with self._lock:
+            return self.db.execute(sql, args).fetchone()
+
+    def executemany(self, sql: str, rows: list[tuple]) -> None:
+        with self._lock:
+            self.db.executemany(sql, rows)
+            self.db.commit()
 
     def setting(self, key: str, default: Callable[[], str]) -> str:
-        row = self.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        row = self.fetchone("SELECT value FROM settings WHERE key = ?", (key,))
         if row:
             return row[0]
         value = default()
@@ -173,8 +192,10 @@ class AuthStore:
 
     def purge(self) -> None:
         now = time.time()
-        for table in ("logins", "codes", "tokens"):
-            self.execute(f"DELETE FROM {table} WHERE expires < ?", (now,))
+        with self._lock:
+            for table in ("logins", "codes", "tokens"):
+                self.db.execute(f"DELETE FROM {table} WHERE expires < ?", (now,))
+            self.db.commit()
 
 
 class OIDCAuthProvider:
@@ -298,10 +319,10 @@ class OIDCAuthProvider:
                             issuer=meta["issuer"], options={"require": ["exp", "iat", "sub"]})
         if not hmac.compare_digest(claims.get("nonce", ""), login["nonce"]):
             raise ValueError("nonce mismatch")
-        email = claims.get("email") or claims.get("preferred_username")
+        email = claims.get("email") or (claims.get("preferred_username") if self.config.allow_preferred_username else None)
         if not email or "@" not in email:
             raise ValueError("the provider did not share an email address")
-        if claims.get("email_verified") is False:
+        if not self.config.allow_unverified_email and claims.get("email_verified") is not True:
             raise ValueError(f"the email address {email} is not verified")
         return email.lower()
 
@@ -309,8 +330,8 @@ class OIDCAuthProvider:
 
     async def load_authorization_code(self, client: OAuthClientInformationFull,
                                       authorization_code: str) -> AuthorizationCode | None:
-        row = self.store.execute("SELECT data, expires FROM codes WHERE code_hash = ?",
-                                 (_hash(authorization_code),)).fetchone()
+        row = self.store.fetchone("SELECT data, expires FROM codes WHERE code_hash = ?",
+                                  (_hash(authorization_code),))
         if not row or row[1] < time.time():
             return None
         code = AuthorizationCode.model_validate_json(row[0])
@@ -331,15 +352,14 @@ class OIDCAuthProvider:
                  now + ACCESS_TTL),
                 (_hash(refresh), "refresh", _hash(access), client_id, subject, json.dumps(scopes), resource,
                  now + REFRESH_TTL)]
-        self.store.db.executemany("INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
-        self.store.db.commit()
+        self.store.executemany("INSERT INTO tokens VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=ACCESS_TTL,
                           refresh_token=refresh, scope=" ".join(scopes))
 
     def _load(self, token: str, kind: str) -> tuple | None:
-        row = self.store.execute(
+        row = self.store.fetchone(
             "SELECT client_id, subject, scopes, resource, expires FROM tokens WHERE token_hash = ? AND kind = ?",
-            (_hash(token), kind)).fetchone()
+            (_hash(token), kind))
         if not row or row[4] < time.time() or not self.config.allows(row[1]):
             return None
         return row
@@ -353,7 +373,19 @@ class OIDCAuthProvider:
 
     async def exchange_refresh_token(self, client: OAuthClientInformationFull, refresh_token: RefreshToken,
                                      scopes: list[str]) -> OAuthToken:
-        await self.revoke_token(refresh_token)  # rotate
+        h = _hash(refresh_token.token)
+        with self.store._lock:
+            row = self.store.db.execute(
+                "SELECT pair_hash FROM tokens WHERE token_hash = ? AND kind = 'refresh' AND client_id = ?",
+                (h, client.client_id)).fetchone()
+            deleted = self.store.db.execute(
+                "DELETE FROM tokens WHERE token_hash = ? AND kind = 'refresh' AND client_id = ?",
+                (h, client.client_id))
+            if deleted.rowcount == 1 and row and row[0]:
+                self.store.db.execute("DELETE FROM tokens WHERE token_hash = ?", (row[0],))
+            self.store.db.commit()
+        if deleted.rowcount != 1:
+            raise TokenError("invalid_grant", "refresh token already used")
         return self._issue(client.client_id, refresh_token.subject or "", scopes or refresh_token.scopes,
                            refresh_token.resource)
 
@@ -371,8 +403,10 @@ class OIDCAuthProvider:
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         h = _hash(token.token)
-        row = self.store.execute("SELECT pair_hash FROM tokens WHERE token_hash = ?", (h,)).fetchone()
-        self.store.execute("DELETE FROM tokens WHERE token_hash IN (?, ?)", (h, row[0] if row else h))
+        with self.store._lock:
+            row = self.store.db.execute("SELECT pair_hash FROM tokens WHERE token_hash = ?", (h,)).fetchone()
+            self.store.db.execute("DELETE FROM tokens WHERE token_hash IN (?, ?)", (h, row[0] if row else h))
+            self.store.db.commit()
 
     # ---------- signed download links ----------
 

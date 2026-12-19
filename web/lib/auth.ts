@@ -23,7 +23,10 @@ export type AuthConfig = {
   allowedEmails: Set<string>;
   allowedDomains: Set<string>;
   allowAnyUser: boolean;
+  allowPreferredUsername: boolean; // opt-in fallback when OIDC provider omits email claim
+  allowUnverifiedEmail: boolean; // opt-in for providers that omit email_verified
   allowHttp: boolean; // tests only: plain-HTTP identity provider
+  trustProxy: boolean; // trust X-Forwarded-Host/Proto only behind a trusted proxy/tunnel
   secret: string;
 };
 
@@ -34,6 +37,7 @@ const csv = (v: string | undefined) =>
 export function authConfig(env: Record<string, string | undefined> = process.env): AuthConfig | null {
   // Tolerate spaces and quotes copied into .env.
   const mode = (env.WEB_AUTH ?? "").trim().replace(/^(["'])(.*)\1$/, "$2").trim().toLowerCase();
+  const trustProxy = env.TRUST_PROXY === "true";
   if (mode === "password") {
     const secret = env.WEB_SESSION_SECRET ?? "";
     if (secret.length < 32) throw new Error("WEB_SESSION_SECRET must be at least 32 characters.");
@@ -46,7 +50,10 @@ export function authConfig(env: Record<string, string | undefined> = process.env
       allowedEmails: new Set(),
       allowedDomains: new Set(),
       allowAnyUser: true, // the user directory decides, through the agent
+      allowPreferredUsername: false,
+      allowUnverifiedEmail: false,
       allowHttp: false,
+      trustProxy,
       secret,
     };
   }
@@ -61,7 +68,10 @@ export function authConfig(env: Record<string, string | undefined> = process.env
     allowedEmails: csv(env.PMS_ALLOWED_EMAILS),
     allowedDomains: csv(env.PMS_ALLOWED_DOMAINS),
     allowAnyUser: env.PMS_ALLOW_ANY_USER === "true",
+    allowPreferredUsername: env.PMS_OIDC_ALLOW_PREFERRED_USERNAME === "true",
+    allowUnverifiedEmail: env.PMS_OIDC_ALLOW_UNVERIFIED_EMAIL === "true",
     allowHttp: env.PMS_OIDC_ALLOW_HTTP === "true",
+    trustProxy,
     secret: env.WEB_SESSION_SECRET ?? "",
   };
   const missing = Object.entries({
@@ -119,21 +129,45 @@ export function safeReturnTo(value: string | null): string {
   return value && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\") ? value : "/";
 }
 
-/** Where the site is reached: the configured public URL, else the request's own origin (as seen by
- * the browser, behind a proxy or tunnel). */
-export function siteOrigin(config: AuthConfig, req: Request): string {
-  if (config.publicUrl) return config.publicUrl;
+const VALID_HOST = /^(?:[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*|\[[0-9a-fA-F:]+\])(?::\d{1,5})?$/;
+const LOCAL_HTTP = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i;
+
+function rightMostHeader(value: string | null): string | null {
+  if (!value) return null;
+  const parts = value.split(",").map((p) => p.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : null;
+}
+
+/** Where the site is reached: the configured public URL, else the request's own origin (only
+ * honoring X-Forwarded-Host/Proto when TRUST_PROXY=true, with strict hostname/scheme checks). */
+export function siteOrigin(config: AuthConfig | null, req: Request): string {
+  if (config?.publicUrl) return config.publicUrl;
   const url = new URL(req.url);
-  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? url.host;
-  const proto = req.headers.get("x-forwarded-proto") ?? url.protocol.replace(":", "");
-  return `${proto.split(",")[0].trim()}://${host.split(",")[0].trim()}`;
+  const trustProxy = config ? config.trustProxy : process.env.TRUST_PROXY === "true";
+  if (trustProxy) {
+    const rawHost = rightMostHeader(req.headers.get("x-forwarded-host"));
+    const rawProto = rightMostHeader(req.headers.get("x-forwarded-proto"))?.toLowerCase();
+    const proto = rawProto === "http" || rawProto === "https" ? rawProto : url.protocol.replace(":", "");
+    if (rawHost && VALID_HOST.test(rawHost) && (proto === "http" || proto === "https")) {
+      return `${proto}://${rawHost}`;
+    }
+  }
+  const hostHeader = req.headers.get("host")?.trim();
+  const proto = url.protocol.replace(":", "");
+  if (hostHeader && VALID_HOST.test(hostHeader) && (proto === "http" || proto === "https")) {
+    return `${proto}://${hostHeader}`;
+  }
+  return url.origin;
 }
 
 export function cookieOptions(config: AuthConfig, maxAge: number, origin = config.publicUrl) {
+  const secure =
+    origin.startsWith("https://") ||
+    (process.env.NODE_ENV === "production" && !LOCAL_HTTP.test(origin));
   return {
     httpOnly: true,
     sameSite: "lax" as const,
-    secure: origin.startsWith("https://"),
+    secure,
     path: "/",
     maxAge,
   };

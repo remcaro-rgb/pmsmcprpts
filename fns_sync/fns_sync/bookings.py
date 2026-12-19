@@ -65,12 +65,24 @@ def active_bookings(cfg: Config, client: FNSClient, today: date, created_days: i
     return sorted(found.values(), key=lambda r: (r["check_in"] or date.max, r["booking_number"]))
 
 
+FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def _safe_csv_cell(value: object) -> object:
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in ("\t", "\r") or value.lstrip().startswith(FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def write_csv(rows: Iterable[dict], out: IO[str]) -> int:
     writer = csv.DictWriter(out, fieldnames=COLUMNS)
     writer.writeheader()
     n = 0
     for row in rows:
-        writer.writerow({**row, "check_in": row["check_in"].isoformat() if row["check_in"] else ""})
+        raw = {**row, "check_in": row["check_in"].isoformat() if row["check_in"] else ""}
+        writer.writerow({k: _safe_csv_cell(v) for k, v in raw.items()})
         n += 1
     return n
 

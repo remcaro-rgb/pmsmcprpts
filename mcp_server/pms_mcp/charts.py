@@ -406,7 +406,7 @@ def _defined_fields(spec: dict[str, Any]) -> set[str]:
 
 
 def build_custom(ds: Dataset, spec: dict[str, Any], title: str, subtitle: str | None = None,
-                 lang: Lang = "en", currency: str = "EUR") -> Chart:
+                 lang: Lang = "en", currency: str = "EUR", validate: bool = True) -> Chart:
     if not isinstance(spec, dict) or not spec:
         raise ChartError("spec must be a Vega-Lite specification (a JSON object).")
     spec = copy.deepcopy(spec)
@@ -430,7 +430,8 @@ def build_custom(ds: Dataset, spec: dict[str, Any], title: str, subtitle: str | 
     used = [v for _, k, v in _walk(spec) if k == "field" and isinstance(v, str) and v in columns]
     chart = Chart(spec=spec, rows=_rows(ds, kinds), title=title, lang=lang, currency=currency,
                   table=_table(ds, kinds, used or [c["name"] for c in ds.columns], lang, currency))
-    render_png(chart, scale=1)  # compile now, so mistakes come back as errors
+    if validate:
+        render_png(chart, scale=1)  # compile now, so mistakes come back as errors
     return chart
 
 
@@ -457,6 +458,22 @@ def render_png(chart: Chart, scale: float = 2) -> bytes:
     except Exception as e:  # vl-convert reports spec errors as plain exceptions
         reason = " ".join(str(e).split()).replace("Vega-Lite to PNG conversion failed: ", "").split(" at ")[0]
         raise ChartError(f"The chart could not be drawn (check the Vega-Lite spec): {reason[:400]}") from e
+
+
+def preview_png(png_2x: bytes, chart: Chart) -> bytes:
+    """Derive a 1x preview PNG from the 2x PNG without invoking vl-convert a second time."""
+    try:
+        import io
+        from PIL import Image
+
+        with Image.open(io.BytesIO(png_2x)) as img:
+            w, h = max(1, img.width // 2), max(1, img.height // 2)
+            resized = img.resize((w, h), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            resized.save(buf, format="PNG", optimize=True)
+            return buf.getvalue()
+    except Exception:
+        return render_png(chart, scale=1)
 
 
 # The types a chart can switch between on the website, by the type it was made as.

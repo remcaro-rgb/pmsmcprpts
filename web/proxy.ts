@@ -13,16 +13,19 @@ import {
   type AuthConfig,
   type Session,
 } from "@/lib/auth";
+import { AGENT_TOKEN_HEADER } from "@/lib/agent";
 import { messages, requestLocale } from "@/lib/i18n";
 import { messagePage } from "@/lib/pages";
 import { passwordAccepted, passwordChallenge, passwordGate, type PasswordGate } from "@/lib/password";
 
 const PUBLIC_PATHS = ["/auth/", "/signed-out", "/login"];
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export async function proxy(req: NextRequest): Promise<Response> {
-  // Never trust an identity header sent by the browser.
+  // Never trust internal identity or service-token headers sent by the browser.
   const headers = new Headers(req.headers);
   headers.delete(USER_HEADER);
+  headers.delete(AGENT_TOKEN_HEADER);
 
   let auth: AuthConfig | null;
   let gate: PasswordGate | null;
@@ -34,6 +37,17 @@ export async function proxy(req: NextRequest): Promise<Response> {
     return messagePage(messages(locale).misconfiguredTitle, e instanceof Error ? e.message : String(e), 500, false, locale);
   }
   if (gate && !passwordAccepted(gate, req.headers.get("authorization"))) return passwordChallenge();
+
+  // CSRF defense-in-depth: reject cross-origin mutating requests when browsers send Origin.
+  if (MUTATING_METHODS.has(req.method.toUpperCase())) {
+    const origin = req.headers.get("origin");
+    if (origin) {
+      const expected = siteOrigin(auth, req);
+      if (origin !== expected) {
+        return Response.json({ detail: "Cross-origin request rejected." }, { status: 403 });
+      }
+    }
+  }
 
   const { pathname, search } = req.nextUrl;
   if (!auth || PUBLIC_PATHS.some((p) => pathname.startsWith(p))) {

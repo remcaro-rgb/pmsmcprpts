@@ -188,12 +188,24 @@ def excel_currency_format(currency: str) -> str:
     return (prefix if len(prefix) == 1 else f'"{prefix}"') + "#,##0.00"
 
 
+FORMULA_PREFIXES = ("=", "+", "-", "@")
+
+
+def neutralize_formula(value: Any) -> Any:
+    """Prevent spreadsheet formula injection (CWE-1236) when writing untrusted strings to cells."""
+    if not isinstance(value, str) or not value:
+        return value
+    if value[0] in ("\t", "\r") or value.lstrip(" \t\r\n").startswith(FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def excel_value(value: Any, kind: Kind) -> Any:
     if kind == "date" and to_date(value):
         return to_date(value)
     if kind == "points" and isinstance(value, (int, float)):
         return value * 100  # Excel has no points format; store points with a unit suffix
-    return value
+    return neutralize_formula(value)
 
 
 def excel_points_format(lang: Lang) -> str:
@@ -228,7 +240,7 @@ def build_xlsx(store: DatasetStore, title: str, sheets: list[SheetSpec], busines
             n += 1
         used.add(name.lower())
         ws = wb.create_sheet(name)
-        ws.append(table.headers)
+        ws.append([neutralize_formula(h) for h in table.headers])
         for cell in ws[1]:
             cell.font, cell.fill, cell.border = header_font, header_fill, header_border
             cell.alignment = Alignment(vertical="center")
@@ -253,7 +265,7 @@ def build_xlsx(store: DatasetStore, title: str, sheets: list[SheetSpec], busines
     while about.lower() in used:  # a data sheet already has that name
         about += " "
     ws = wb.create_sheet(about)
-    ws.append([title])
+    ws.append([neutralize_formula(title)])
     ws["A1"].font = Font(bold=True, size=14)
     ws.append([i18n_text("generated", lang), datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")])
     ws.append([i18n_text("as_of", lang), business_date])
@@ -262,7 +274,7 @@ def build_xlsx(store: DatasetStore, title: str, sheets: list[SheetSpec], busines
     for cell in ws[5]:
         cell.font, cell.fill = header_font, header_fill
     for r in about_rows:
-        ws.append(list(r))
+        ws.append([neutralize_formula(v) for v in r])
     ws.column_dimensions["A"].width = 28
     ws.column_dimensions["C"].width = 100
     for (cell,) in ws.iter_rows(min_row=6, min_col=3, max_col=3):

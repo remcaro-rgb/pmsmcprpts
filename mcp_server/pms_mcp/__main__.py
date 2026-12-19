@@ -59,9 +59,10 @@ def main() -> None:
     if service_token and not auth:
         app = ServiceTokenMiddleware(app, service_token)
     if os.environ.get("PMS_RATE_LIMIT", "on").lower() != "off":
-        # Trust X-Forwarded-For only behind a proxy (e.g. the bundled Caddy); otherwise clients could spoof it.
+        # Trust proxy IP headers only behind a proxy (e.g. Caddy or Cloudflare Tunnel).
+        trusted_hops = max(1, int(os.environ.get("PMS_TRUST_PROXY_HOPS", "1")))
         app = RateLimitMiddleware(app, trust_proxy=os.environ.get("PMS_TRUST_PROXY", "").lower() == "true",
-                                  service_token=service_token)
+                                  service_token=service_token, trusted_hops=trusted_hops)
     uvicorn.run(app, host=args.host, port=args.port)
 
 

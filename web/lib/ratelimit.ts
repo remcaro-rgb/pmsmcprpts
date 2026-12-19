@@ -1,3 +1,5 @@
+const MAX_KEYS = 10_000;
+
 /** In-memory sliding-window limiter (one Next.js server process). */
 export class SlidingWindowLimiter {
   private hits = new Map<string, number[]>();
@@ -19,8 +21,17 @@ export class SlidingWindowLimiter {
     }
     hits.push(now);
     this.hits.set(key, hits);
-    if (++this.checks % 1000 === 0) {
-      for (const [k, v] of this.hits) if (!v.length || v[v.length - 1] <= now - this.windowMs) this.hits.delete(k);
+    if (++this.checks % 1000 === 0 || this.hits.size > MAX_KEYS) {
+      for (const [k, v] of this.hits) {
+        if (!v.length || v[v.length - 1] <= now - this.windowMs) this.hits.delete(k);
+      }
+      if (this.hits.size > MAX_KEYS) {
+        let drop = this.hits.size - MAX_KEYS;
+        for (const k of this.hits.keys()) {
+          this.hits.delete(k);
+          if (--drop <= 0) break;
+        }
+      }
     }
     return 0;
   }
@@ -33,9 +44,31 @@ export function parseLimit(spec: string | undefined, fallback = "20/600"): { lim
   return { limit, windowMs: seconds * 1000 };
 }
 
-/** Who a request counts against: the signed-in user, else the client IP (proxy header only if trusted). */
-export function clientKey(headers: Headers, user: string | null, trustProxy: boolean): string {
+function defaultTrustedHops(): number {
+  const raw = Number(process.env.TRUST_PROXY_HOPS ?? 1);
+  return Number.isInteger(raw) && raw >= 1 ? raw : 1;
+}
+
+/** Who a request counts against: the signed-in user, else the client IP.
+ * Behind a trusted proxy/Cloudflare Tunnel, prefers CF-Connecting-IP, otherwise takes the
+ * right-most untrusted X-Forwarded-For hop so spoofed left-most headers cannot bypass limits. */
+export function clientKey(
+  headers: Headers,
+  user: string | null,
+  trustProxy: boolean,
+  trustedHops: number = defaultTrustedHops(),
+): string {
   if (user) return `user:${user}`;
-  const forwarded = trustProxy ? headers.get("x-forwarded-for")?.split(",")[0]?.trim() : undefined;
-  return `ip:${forwarded || "local"}`;
+  if (!trustProxy) return "ip:local";
+  const cfIp = headers.get("cf-connecting-ip")?.trim();
+  if (cfIp) return `ip:${cfIp}`;
+  const xff = headers.get("x-forwarded-for");
+  if (xff) {
+    const parts = xff.split(",").map((s) => s.trim()).filter(Boolean);
+    if (parts.length) {
+      const idx = Math.max(0, parts.length - Math.max(1, trustedHops));
+      return `ip:${parts[idx]}`;
+    }
+  }
+  return "ip:local";
 }
