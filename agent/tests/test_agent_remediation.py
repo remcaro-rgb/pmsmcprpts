@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import timezone
 from types import SimpleNamespace
 
 import httpx2
