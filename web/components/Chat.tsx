@@ -23,6 +23,7 @@ import AssistantMessageView from "./AssistantMessageView";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import ReportDialog, { type ReportDraft } from "./ReportDialog";
 import Home from "./Home";
+import HotelPicker from "./HotelPicker";
 import { Icon } from "./Icons";
 import { GoliattWordmark } from "./Logo";
 import { useI18n } from "./I18n";
@@ -34,6 +35,8 @@ import { useResume } from "./useResume";
 type PendingFile = { key: string; name: string; size: number; file?: Attachment };
 
 const HOTEL_KEY = "pms_hotel";
+// More hotels than this and the header's list gets a search box.
+const MANY_HOTELS = 8;
 const PERIOD_KEY = "pms_period";
 // The last key figures, per user and period: shown at once on the next visit while fresh ones load.
 const OVERVIEW_KEY = (user: string | null, period: string) => `pms_overview:${user ?? ""}:${period}`;
@@ -482,6 +485,8 @@ export default function Chat({
   }
 
   const current = overview?.find((h) => h.hotel_code === hotel) ?? null;
+  // The message box lines up with the view above it: the start page is wider than a conversation.
+  const wide = messages.length === 0 ? "max-w-5xl" : "max-w-3xl";
   const placeholder = current ? t.placeholderHotel(current.name) : t.placeholder;
 
   return (
@@ -519,7 +524,7 @@ export default function Chat({
           <button
             onClick={() => setSidebarOpen(true)}
             aria-label={t.showConversations}
-            className="flex size-8 shrink-0 items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 md:hidden dark:text-stone-300 dark:hover:bg-stone-900"
+            className="flex size-11 shrink-0 items-center justify-center rounded-lg text-stone-600 hover:bg-stone-100 md:hidden dark:text-stone-300 dark:hover:bg-stone-900"
           >
             <Icon name="menu" className="size-5" />
           </button>
@@ -528,7 +533,7 @@ export default function Chat({
             disabled={busy}
             aria-label={`${t.appName}: ${t.home}`}
             title={t.home}
-            className="flex min-w-0 shrink-0 items-center gap-2 rounded-xl disabled:cursor-default"
+            className="flex min-w-0 shrink-0 items-center gap-2 rounded-xl disabled:cursor-default max-sm:min-h-11"
           >
             <GoliattWordmark className="h-7 text-accent dark:text-sky-400" />
             <h1 className="sr-only">{t.appName}</h1>
@@ -545,14 +550,16 @@ export default function Chat({
           {/* The hotel and the period: a row of their own on phones, in line from tablets up. One
               period picker, on every screen size: it sets the key figures and what's asked next. */}
           <div className="order-last flex w-full min-w-0 gap-2 sm:contents">
-            {overview && overview.length > 1 ? (
+            {overview && overview.length > MANY_HOTELS ? (
+              <HotelPicker hotels={overview} value={hotel} onChange={pickHotel} />
+            ) : overview && overview.length > 1 ? (
               <label className="flex min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-stone-200 bg-white py-1 pl-2.5 pr-1 text-sm font-medium focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/40 sm:flex-none dark:border-stone-700 dark:bg-stone-900">
                 <Icon name="building" className="size-4 text-stone-500" />
                 <select
                   value={hotel ?? ""}
                   onChange={(e) => pickHotel(e.target.value)}
                   aria-label={t.hotel}
-                  className="min-w-0 flex-1 cursor-pointer truncate bg-white py-0.5 outline-none sm:max-w-44 dark:bg-stone-900"
+                  className="min-w-0 flex-1 cursor-pointer truncate bg-white py-0.5 outline-none max-sm:py-2 sm:max-w-44 dark:bg-stone-900"
                 >
                   {overview.map((h) => (
                     <option key={h.hotel_code} value={h.hotel_code}>
@@ -575,7 +582,7 @@ export default function Chat({
                 value={period}
                 onChange={(e) => pickPeriod(e.target.value as Period)}
                 aria-label={t.period}
-                className="cursor-pointer bg-white py-0.5 outline-none dark:bg-stone-900"
+                className="cursor-pointer bg-white py-0.5 outline-none max-sm:py-2 dark:bg-stone-900"
               >
                 {PERIODS.map((p) => (
                   <option key={p} value={p}>
@@ -592,7 +599,7 @@ export default function Chat({
             disabled={busy || messages.length === 0}
             aria-label={t.newChat}
             title={t.newChat}
-            className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-100 disabled:opacity-40 md:hidden dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-900"
+            className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-100 disabled:opacity-40 md:hidden dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-900"
           >
             <Icon name="edit" />
           </button>
@@ -627,7 +634,7 @@ export default function Chat({
                         <span className="shrink-0 text-xs text-stone-500">{formatSize(f.size)}</span>
                       </span>
                     ))}
-                    <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-stone-200/80 px-4 py-2 text-[15px] dark:bg-stone-800">
+                    <p className="max-w-[85%] whitespace-pre-wrap rounded-2xl bg-stone-200/80 px-4 py-2 text-base dark:bg-stone-800">
                       {m.text}
                     </p>
                   </div>
@@ -690,7 +697,7 @@ export default function Chat({
           className="border-t border-stone-200 bg-white px-3 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-3 sm:px-4 dark:border-stone-800 dark:bg-stone-950"
         >
           {pending.length > 0 && (
-            <ul className="mx-auto mb-2 flex max-w-3xl flex-wrap gap-1.5" aria-label={t.attach}>
+            <ul className={`mx-auto mb-2 flex ${wide} flex-wrap gap-1.5`} aria-label={t.attach}>
               {pending.map((f) => (
                 <li
                   key={f.key}
@@ -716,7 +723,7 @@ export default function Chat({
             </ul>
           )}
           <div
-            className={`mx-auto flex max-w-3xl items-end gap-1.5 rounded-2xl border bg-white py-1.5 pl-1.5 pr-1.5 shadow-sm focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/40 dark:bg-stone-900 ${
+            className={`mx-auto flex ${wide} items-end gap-1.5 rounded-2xl border bg-white py-1.5 pl-1.5 pr-1.5 shadow-sm focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/40 dark:bg-stone-900 ${
               dragging ? "border-dashed border-accent" : "border-stone-300 dark:border-stone-700"
             }`}
           >
@@ -737,7 +744,7 @@ export default function Chat({
               onClick={() => fileInputRef.current?.click()}
               aria-label={t.attach}
               title={`${t.attach} · ${t.attachHint}`}
-              className="flex size-9 shrink-0 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800"
+              className="flex size-11 shrink-0 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 sm:size-9 dark:hover:bg-stone-800"
             >
               <Icon name="clip" className="size-5" />
             </button>
@@ -759,7 +766,7 @@ export default function Chat({
               rows={1}
               placeholder={dragging ? t.dropHere : listening ? t.listening : placeholder}
               aria-label={t.message}
-              className="field-sizing-content max-h-40 min-h-9 flex-1 resize-none bg-transparent py-1.5 text-[15px] outline-none placeholder:text-stone-500 dark:placeholder:text-stone-400"
+              className="field-sizing-content max-h-40 min-h-9 flex-1 resize-none self-center bg-transparent py-1.5 text-base outline-none placeholder:text-stone-500 dark:placeholder:text-stone-400"
             />
             {canDictate && !busy && (
               <button
@@ -768,7 +775,7 @@ export default function Chat({
                 aria-label={t.dictate}
                 title={t.dictate}
                 aria-pressed={listening}
-                className="flex size-9 shrink-0 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 aria-pressed:bg-red-50 aria-pressed:text-red-600 dark:hover:bg-stone-800"
+                className="flex size-11 shrink-0 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 sm:size-9 aria-pressed:bg-red-50 aria-pressed:text-red-600 dark:hover:bg-stone-800"
               >
                 <Icon name="mic" className="size-5" />
               </button>
@@ -777,7 +784,7 @@ export default function Chat({
               <button
                 type="button"
                 onClick={() => abortRef.current?.abort()}
-                className="flex h-9 shrink-0 items-center gap-1.5 rounded-xl border border-stone-300 px-3 text-sm font-medium hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-800"
+                className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-stone-300 px-3 sm:h-9 text-sm font-medium hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-800"
               >
                 <Icon name="stop" className="size-3.5" />
                 {t.stop}
@@ -788,13 +795,13 @@ export default function Chat({
                 disabled={!canSend}
                 aria-label={t.send}
                 title={t.send}
-                className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-accent text-white disabled:bg-stone-300 disabled:text-stone-500 dark:disabled:bg-stone-700 dark:disabled:text-stone-400"
+                className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent text-white sm:size-9 disabled:bg-stone-300 disabled:text-stone-500 dark:disabled:bg-stone-700 dark:disabled:text-stone-400"
               >
                 <Icon name="send" className="size-5" />
               </button>
             )}
           </div>
-          <p className="mx-auto mt-1.5 flex max-w-3xl flex-wrap gap-x-4 text-xs text-stone-600 dark:text-stone-400">
+          <p className={`mx-auto mt-1.5 flex ${wide} flex-wrap gap-x-4 text-xs text-stone-600 dark:text-stone-400`}>
             <span data-testid="ai-disclosure">{t.aiDisclosure}</span>
             <span className="hidden sm:inline">{t.hintKeys}</span>
           </p>

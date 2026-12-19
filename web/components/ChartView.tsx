@@ -67,7 +67,7 @@ function VegaChart({ chart, onError }: { chart: ChartPayload; onError: () => voi
 function DataTable({ table }: { table: ChartPayload["table"] }) {
   return (
     <div className="max-h-72 overflow-auto border-t border-black/5 dark:border-white/5">
-      <table className="w-full text-[13px]">
+      <table className="w-full text-sm">
         <thead className="sticky top-0 bg-stone-100 dark:bg-stone-900">
           <tr>
             {table.columns.map((c, i) => (

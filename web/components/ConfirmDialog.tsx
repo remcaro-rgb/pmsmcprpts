@@ -24,7 +24,7 @@ export function ConfirmDialog({
   return (
     <Modal label={text} onClose={onClose} className={placed}>
       <div className={card}>
-        <p className="text-[15px] font-medium">{text}</p>
+        <p className="text-base font-medium">{text}</p>
         <div className="flex justify-end gap-2">
           <button type="button" autoFocus onClick={onClose} className={cancelButton}>
             {t.cancel}

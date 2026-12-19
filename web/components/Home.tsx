@@ -73,7 +73,7 @@ function KpiGrid({ hotel, stale, onAsk }: { hotel: HotelOverview; stale: boolean
           >
             <span className="w-full truncate text-xs font-medium text-stone-500">{k.label}</span>
             <span className="whitespace-nowrap text-lg font-bold tracking-tight tabular-nums sm:text-xl">{k.value}</span>
-            {k.sub && <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${badge[k.tone]}`}>{k.sub}</span>}
+            {k.sub && <span className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${badge[k.tone]}`}>{k.sub}</span>}
             {k.series && (
               <span className="hidden w-full sm:block">
                 <Sparkline values={k.series} tone={k.tone === "flat" ? "flat" : k.tone} />
@@ -100,7 +100,9 @@ function Questions({ hotelName, onAsk }: { hotelName: string; onAsk: (q: string)
   const { t } = useI18n();
   const [cat, setCat] = useState<StarterCategory | "all">("all");
   const all = t.starters(hotelName);
-  const shown = cat === "all" ? all : all.filter((s) => s.cat === cat);
+  const [more, setMore] = useState(false);
+  // Three to start from; a topic or "More questions" shows the rest.
+  const shown = cat !== "all" ? all.filter((s) => s.cat === cat) : more ? all : all.slice(0, 3);
   const cats = (Object.keys(t.categories) as (StarterCategory | "all")[]).filter(
     (c) => c === "all" || all.some((s) => s.cat === c),
   );
@@ -114,19 +116,18 @@ function Questions({ hotelName, onAsk }: { hotelName: string; onAsk: (q: string)
             key={c}
             aria-pressed={c === cat}
             onClick={() => setCat(c)}
-            className="shrink-0 rounded-full border border-stone-200 bg-white px-3 py-1 text-sm hover:bg-stone-50 aria-pressed:border-stone-900 aria-pressed:bg-stone-900 aria-pressed:text-white dark:border-stone-700 dark:bg-stone-900 dark:aria-pressed:border-stone-100 dark:aria-pressed:bg-stone-100 dark:aria-pressed:text-stone-900"
+            className="shrink-0 rounded-full border border-stone-200 bg-white px-3 py-1 text-sm max-sm:py-2.5 hover:bg-stone-50 aria-pressed:border-stone-900 aria-pressed:bg-stone-900 aria-pressed:text-white dark:border-stone-700 dark:bg-stone-900 dark:aria-pressed:border-stone-100 dark:aria-pressed:bg-stone-100 dark:aria-pressed:text-stone-900"
           >
             {t.categories[c]}
           </button>
         ))}
       </div>
       <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {shown.map((s, i) => (
+        {shown.map((s) => (
           <button
             key={s.text}
             onClick={() => onAsk(s.text)}
-            // Phones show four; the topic filters reach the rest.
-            className={`${cat === "all" && i >= 4 ? "hidden sm:flex" : "flex"} flex-col gap-1 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-left text-sm hover:border-stone-300 hover:bg-stone-50 sm:p-3 dark:border-stone-800 dark:bg-stone-900 dark:hover:bg-stone-800`}
+            className={`flex flex-col gap-1 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-left text-sm hover:border-stone-300 hover:bg-stone-50 sm:p-3 dark:border-stone-800 dark:bg-stone-900 dark:hover:bg-stone-800`}
           >
             <span className="hidden text-xs font-semibold text-stone-500 sm:block">
               {s.kind ? `${s.kind} ` : ""}
@@ -136,6 +137,14 @@ function Questions({ hotelName, onAsk }: { hotelName: string; onAsk: (q: string)
           </button>
         ))}
       </div>
+      {cat === "all" && !more && all.length > shown.length && (
+        <button
+          onClick={() => setMore(true)}
+          className="mt-2 rounded-lg px-2 py-1.5 text-sm font-medium text-accent hover:underline max-sm:min-h-11 dark:text-sky-400"
+        >
+          {t.moreQuestions}
+        </button>
+      )}
     </section>
   );
 }

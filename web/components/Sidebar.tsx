@@ -75,7 +75,7 @@ function Sidebar(props: Props) {
   // A drawer is a dialog, and <aside> can't take that role.
   const Panel = open ? "div" : "aside";
   const action =
-    "flex size-7 items-center justify-center rounded-md text-stone-500 hover:bg-stone-300 hover:text-stone-900 disabled:opacity-30 dark:hover:bg-stone-700 dark:hover:text-stone-100";
+    "flex size-10 items-center justify-center rounded-md text-stone-500 md:size-7 hover:bg-stone-300 hover:text-stone-900 disabled:opacity-30 dark:hover:bg-stone-700 dark:hover:text-stone-100";
 
   return (
     <>
@@ -91,17 +91,17 @@ function Sidebar(props: Props) {
           <button
             onClick={onNewChat}
             disabled={disabled}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50"
+            className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-50 max-md:min-h-11"
           >
             <Icon name="plus" />
             {t.newChat}
           </button>
-          <button ref={closeRef} onClick={onClose} aria-label={t.close} className="rounded-lg p-2 text-stone-500 hover:bg-stone-200 md:hidden dark:hover:bg-stone-800">
+          <button ref={closeRef} onClick={onClose} aria-label={t.close} className="flex size-11 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-200 md:hidden dark:hover:bg-stone-800">
             <Icon name="close" />
           </button>
         </div>
         {!!conversations?.length && (
-          <label className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-sm focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/40 dark:border-stone-700 dark:bg-stone-950">
+          <label className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-sm max-md:py-2.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/40 dark:border-stone-700 dark:bg-stone-950">
             <Icon name="search" className="size-4 text-stone-500" />
             <input
               type="search"
@@ -134,7 +134,7 @@ function Sidebar(props: Props) {
           ) : (
             groups.map((g) => (
               <div key={g.key} className="mb-3">
-                <h3 className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">{t.groups[g.key]}</h3>
+                <h3 className="px-2 pb-1 text-xs font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">{t.groups[g.key]}</h3>
                 <ul className="space-y-0.5">
                   {g.items.map((c) => (
                     <li key={c.id} className="group relative">
@@ -142,7 +142,7 @@ function Sidebar(props: Props) {
                         onClick={() => onSelect(c.id)}
                         disabled={disabled}
                         aria-current={c.id === activeId ? "true" : undefined}
-                        className="flex w-full items-baseline gap-2 rounded-lg py-1.5 pl-2.5 pr-24 text-left text-sm hover:bg-stone-200/70 disabled:opacity-50 aria-[current]:bg-stone-200 aria-[current]:font-medium md:pr-2 md:group-focus-within:pr-24 md:group-hover:pr-24 dark:hover:bg-stone-800 dark:aria-[current]:bg-stone-800"
+                        className="flex w-full items-baseline gap-2 rounded-lg py-1.5 pl-2.5 pr-32 text-left max-md:min-h-11 text-sm hover:bg-stone-200/70 disabled:opacity-50 aria-[current]:bg-stone-200 aria-[current]:font-medium md:pr-2 md:group-focus-within:pr-24 md:group-hover:pr-24 dark:hover:bg-stone-800 dark:aria-[current]:bg-stone-800"
                       >
                         {c.pinned && <Icon name="pin" className="size-3.5 self-center text-stone-400" />}
                         <span className="min-w-0 flex-1 truncate">{c.title}</span>
@@ -168,7 +168,7 @@ function Sidebar(props: Props) {
         </nav>
         {reports.length > 0 && (
           <section aria-labelledby="reports-title" className="-mx-1 max-h-[40%] overflow-y-auto border-t border-stone-200 px-1 pt-2 dark:border-stone-800" data-testid="reports">
-            <h3 id="reports-title" className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">{t.reportsTitle}</h3>
+            <h3 id="reports-title" className="px-2 pb-1 text-xs font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">{t.reportsTitle}</h3>
             <ul className="space-y-0.5">
               {reports.map((r) => (
                 <li key={r.id} className="group relative">
@@ -176,7 +176,7 @@ function Sidebar(props: Props) {
                     onClick={() => onRunReport(r)}
                     disabled={disabled}
                     aria-label={t.runReport(r.title)}
-                    className="flex w-full items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-24 text-left text-sm hover:bg-stone-200/70 disabled:opacity-50 md:pr-2 md:group-focus-within:pr-24 md:group-hover:pr-24 dark:hover:bg-stone-800"
+                    className="flex w-full items-center gap-2 rounded-lg py-1.5 pl-2.5 pr-32 text-left max-md:min-h-11 text-sm hover:bg-stone-200/70 disabled:opacity-50 md:pr-2 md:group-focus-within:pr-24 md:group-hover:pr-24 dark:hover:bg-stone-800"
                   >
                     <Icon name={r.schedule === "none" ? "save" : "clock"} className="size-3.5 text-stone-400" />
                     <span className="min-w-0 flex-1 truncate">{r.title}</span>

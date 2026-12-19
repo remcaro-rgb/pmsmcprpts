@@ -91,10 +91,17 @@ textarea,
 
 /* Markdown answer styling (no typography plugin needed). */
 .markdown {
-  @apply text-[15px] leading-7;
+  @apply text-base leading-7;
 }
 .markdown > * + * {
   @apply mt-3;
+}
+/* Prose keeps to a readable line (tables and charts take the full width). */
+.markdown > p,
+.markdown > ul,
+.markdown > ol,
+.markdown > blockquote {
+  max-width: 72ch;
 }
 .markdown h1,
 .markdown h2,
@@ -120,7 +127,7 @@ textarea,
   @apply text-accent underline;
 }
 .markdown code {
-  @apply rounded bg-stone-200/70 px-1 py-0.5 font-mono text-[13px] dark:bg-stone-800;
+  @apply rounded bg-stone-200/70 px-1 py-0.5 font-mono text-sm dark:bg-stone-800;
 }
 .markdown pre {
   @apply overflow-x-auto rounded-lg bg-stone-900 p-3 text-stone-100;

@@ -91,7 +91,7 @@ function Actions({
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const button =
-    "inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1 text-[13px] text-stone-600 hover:bg-stone-50 aria-pressed:border-blue-200 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800 dark:aria-pressed:border-blue-900 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300";
+    "inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1 text-sm text-stone-600 max-sm:min-h-11 max-sm:px-3 hover:bg-stone-50 aria-pressed:border-blue-200 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800 dark:aria-pressed:border-blue-900 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300";
   async function copy() {
     try {
       await navigator.clipboard.writeText(answerText(message));
@@ -106,11 +106,11 @@ function Actions({
         <Icon name={copied ? "check" : "copy"} className="size-3.5" />
         {copied ? t.copied : t.copy}
       </button>
-      <button onClick={() => onAsk(t.askExcel)} className={button}>
+      <button onClick={() => onAsk(t.askExcel)} title={t.makeFileHint} className={button}>
         <Icon name="sheet" className="size-3.5" />
         {t.toExcel}
       </button>
-      <button onClick={() => onAsk(t.askPdf)} className={button}>
+      <button onClick={() => onAsk(t.askPdf)} title={t.makeFileHint} className={button}>
         <Icon name="doc" className="size-3.5" />
         {t.toPdf}
       </button>
@@ -219,13 +219,13 @@ function AssistantMessageView({
       )}
       {!streaming && (hasSteps || (showUsage && message.usage)) && (
         <details className="group text-sm" data-testid="how">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[13px] text-stone-500 select-none hover:text-stone-700 dark:hover:text-stone-300">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm text-stone-500 select-none hover:text-stone-700 dark:hover:text-stone-300">
             <Chevron /> {t.howWorked(tools.length)}
           </summary>
           <div className="mt-2 space-y-2 border-l-2 border-stone-200 pl-3 dark:border-stone-800">
             {message.parts.map((part, i) =>
               part.kind === "thinking" ? (
-                <p key={i} className="whitespace-pre-wrap text-[13px] text-stone-500">{part.text}</p>
+                <p key={i} className="whitespace-pre-wrap text-sm text-stone-500">{part.text}</p>
               ) : part.kind === "tool" ? (
                 <ToolCard key={part.id} part={part} />
               ) : null,
@@ -249,7 +249,7 @@ function AssistantMessageView({
               <button
                 key={s}
                 onClick={() => onAsk(s)}
-                className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-left text-sm font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-200 dark:hover:bg-blue-900"
+                className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-left text-sm max-sm:py-2.5 font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-200 dark:hover:bg-blue-900"
               >
                 {s}
               </button>

@@ -160,6 +160,9 @@ test("the home screen shows the key figures, recommendations and questions", asy
   await expect(section.getByRole("listitem")).toHaveCount(3);
   const saved = () => page.waitForResponse((r) => r.url().endsWith("/api/feedback") && r.status() === 204);
   await Promise.all([saved(), first.getByRole("button", { name: "Mark done" }).click()]);
+  // The thumbs come out when asked for, and stay out once used.
+  await expect(first.getByRole("button", { name: "Useful", exact: true })).toHaveCount(0);
+  await first.getByRole("button", { name: "Rate this recommendation" }).click();
   await Promise.all([saved(), first.getByRole("button", { name: "Useful", exact: true }).click()]);
   await expect(first.getByRole("button", { name: "Useful", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.reload();
@@ -169,6 +172,10 @@ test("the home screen shows the key figures, recommendations and questions", asy
   // Questions grouped by topic.
   const questions = page.getByRole("region", { name: "What would you like to know?" });
   await expect(questions.getByRole("button", { name: /occupancy, ADR and RevPAR/ })).toHaveCount(1);
+  // Three to start from; "More questions" shows them all.
+  await expect(questions.getByRole("button", { name: /Douro|Tagus|Hotel/ }).filter({ hasText: "?" })).toHaveCount(3);
+  await questions.getByRole("button", { name: "More questions" }).click();
+  await expect(questions.getByRole("button", { name: /to Excel/ })).toBeVisible();
   await questions.getByRole("button", { name: "Charts & documents", exact: true }).click();
   await expect(questions.getByRole("button", { name: "Charts & documents", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(questions.getByRole("button", { name: /to Excel/ })).toBeVisible();
@@ -221,6 +228,34 @@ test("on the next visit the key figures and recommendations show while fresh one
   await page.reload();
   await expect(page.getByTestId("kpis")).toBeVisible({ timeout: 1500 });
   await expect(page.getByTestId("recommendations").getByRole("listitem").first()).toBeVisible({ timeout: 1500 });
+});
+
+test("with many hotels the header's list has a search box", async ({ page }) => {
+  // The sample data has three hotels: stand in for a group with twelve.
+  await page.route("**/api/overview*", async (route) => {
+    const res = await route.fetch();
+    const body = await res.json();
+    const more = Array.from({ length: 9 }, (_, i) => ({ ...body.hotels[0], hotel_code: `X${i}`, name: `Group Hotel ${i + 1}` }));
+    await route.fulfill({ response: res, json: { ...body, hotels: [...body.hotels, ...more] } });
+  });
+  await open(page);
+  const picker = page.getByRole("button", { name: /^Hotel: / });
+  await picker.click();
+  const search = page.getByRole("combobox", { name: "Search hotels" });
+  await expect(search).toBeFocused();
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(12);
+  await search.fill("group hotel 7");
+  await expect(page.getByRole("listbox").getByRole("option")).toHaveCount(1);
+  await search.press("Enter");
+  await expect(picker).toHaveAccessibleName("Hotel: Group Hotel 7");
+  await expect(picker).toBeFocused();
+  await expect(page.getByLabel("Message")).toHaveAttribute("placeholder", /Group Hotel 7/);
+  // Escape closes it without changing the hotel.
+  await picker.click();
+  await search.press("ArrowDown");
+  await search.press("Escape");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(picker).toHaveAccessibleName("Hotel: Group Hotel 7");
 });
 
 test("on phones the alerts fit on screen", async ({ page }) => {
@@ -568,7 +603,7 @@ test("on phones the key figures fit on screen without trend lines", async ({ pag
   await expect(kpis.locator("svg")).toHaveCount(6); // the trend lines are there (arrivals has none)...
   for (const line of await kpis.locator("svg").all()) await expect(line).toBeHidden(); // ...but hidden
   const questions = page.getByRole("region", { name: "What would you like to know?" });
-  await expect(questions.locator("button:visible").filter({ hasNotText: /^(All|Occupancy|Rates|Channels|Bookings|Forecast|Charts & documents)$/ })).toHaveCount(4);
+  await expect(questions.locator("button:visible").filter({ hasNotText: /^(All|Occupancy|Rates|Channels|Bookings|Forecast|Charts & documents|More questions)$/ })).toHaveCount(3);
   await expect(page.getByRole("button", { name: "New chat" })).toBeVisible(); // in the header
 });
 

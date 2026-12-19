@@ -169,3 +169,48 @@ test("administrators filter the import log", async ({ page }) => {
   for (const status of ["Failed", "Warning", "Information"]) await log.getByRole("checkbox", { name: new RegExp(status) }).uncheck();
   await expect(log.getByTestId("log-line")).toHaveCount(0);
 });
+
+test("a long import list shows what needs attention, filters, and opens on demand", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  // Seven hotels stand in for a group's list: one whose last import failed, one paused.
+  const hotel = (i: number, more: object = {}) => ({
+    id: 9000 + i, alojamiento_id: 700 + i, central_id: null, pms_id: null, code: `G${i}`, name: `Group Hotel ${i}`, city: "Porto",
+    country: "PT", timezone: "Europe/Lisbon", moneda_id: null, currency: null, sync_time: "03:00", backfill_days: 365, enabled: true,
+    fns_user: null, has_password: false, hotel_id: null, state: "scheduled", service_silent: false, current: null,
+    last: { id: i, started_at: "2026-07-01T03:00:00Z", finished_at: "2026-07-01T03:05:00Z", status: "ok", backfill: false, calls: 9, rows: 120, failed_calls: 0, errors: [] },
+    history: { loaded: 9, total: 9, from: "2025-07-01" }, next_at: "2026-07-02T03:00:00Z", ...more,
+  });
+  const failed = { id: 2, started_at: "2026-07-01T03:00:00Z", finished_at: "2026-07-01T03:01:00Z", status: "failed", backfill: false, calls: 1, rows: 0, failed_calls: 1, errors: ["FNS didn't answer"] };
+  await page.route("**/api/admin/fns/hotels", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({
+          json: {
+            hotels: [1, 2, 3, 4, 5, 6, 7].map((i) => hotel(i, i === 2 ? { last: failed } : i === 3 ? { state: "paused", enabled: false, next_at: null } : {})),
+            default_account: true, can_save_passwords: true, history_steps: 9,
+          },
+        })
+      : route.fallback(),
+  );
+  await page.goto("/admin?tab=fns");
+  await expect(page.getByRole("tab", { name: "FNS import" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("fns-summary")).toHaveText("1 of 7 hotels need attention: their last import didn't finish.");
+  // A failed last import shows in the badge, not as "Up to date".
+  await expect(page.getByTestId("fns-hotel-G2").getByTestId("fns-state")).toHaveText("Last import failed");
+  await expect(page.getByTestId("fns-hotel-G1").getByTestId("fns-state")).toHaveText("Up to date");
+  // Cards are one line each; "Details" opens one.
+  await expect(page.getByTestId("fns-hotel-G1")).not.toContainText("History:");
+  await expect(page.getByTestId("fns-hotel-G1")).not.toContainText("Currency not set");
+  await page.getByRole("button", { name: "Details G1" }).click();
+  await expect(page.getByTestId("fns-hotel-G1")).toContainText("History: 9 of 9 parts loaded");
+  await expect(page.getByTestId("fns-hotel-G1")).toContainText("Currency not set");
+  // Filters and search narrow the list.
+  await page.getByRole("button", { name: "Needs attention (1)" }).click();
+  await expect(page.getByTestId("fns-state")).toHaveCount(1);
+  await page.getByRole("button", { name: "Paused (1)" }).click();
+  await expect(page.getByTestId("fns-hotel-G3")).toBeVisible();
+  await page.getByRole("button", { name: "All (7)" }).click();
+  await page.getByLabel("Search hotels").fill("hotel 5");
+  await expect(page.getByTestId("fns-state")).toHaveCount(1);
+  await page.getByLabel("Search hotels").fill("nothing like this");
+  await expect(page.getByText("No hotels match.")).toBeVisible();
+});
