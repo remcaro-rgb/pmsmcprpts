@@ -1,13 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Account, Hotel } from "@/lib/agent";
+import { ConfirmDialog } from "./ConfirmDialog";
 import FnsLog from "./FnsLog";
 import FnsPanel from "./FnsPanel";
 import { useI18n } from "./I18n";
+import { GoliattMark } from "./Logo";
 
 const MIN_PASSWORD = 10; // as the agent requires
 const MAX_ID = 2_147_483_647;
+const TABS = ["users", "hotels", "fns", "log"] as const;
+type Tab = (typeof TABS)[number];
 
 type Form = {
   name: string;
@@ -26,13 +30,29 @@ const EMPTY: Form = {
 };
 
 const input =
-  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-accent dark:border-stone-700 dark:bg-stone-900";
+  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-accent dark:border-stone-700 dark:bg-stone-900";
 const button = "rounded-lg border border-stone-200 px-3 py-1.5 text-sm hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-900";
 const primary = "rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50";
 
 export default function AdminPanel({ me }: { me: Account }) {
   const { t } = useI18n();
-  const [tab, setTab] = useState<"users" | "hotels" | "fns" | "log">("users");
+  const [tab, setTab] = useState<Tab>("users");
+  const [deleting, setDeleting] = useState<Account | null>(null);
+
+  // The open tab is kept in the address (?tab=…), so reloading or sharing the link keeps it.
+  useEffect(() => {
+    const wanted = new URL(window.location.href).searchParams.get("tab");
+    if ((TABS as readonly string[]).includes(wanted ?? "")) setTab(wanted as Tab);
+  }, []);
+  function showTab(key: Tab, focus = false) {
+    setTab(key);
+    setNotice(null);
+    const url = new URL(window.location.href);
+    if (key === "users") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", key);
+    window.history.replaceState(null, "", url);
+    if (focus) document.getElementById(`tab-${key}`)?.focus();
+  }
   const [users, setUsers] = useState<Account[]>([]);
   const [hotels, setHotels] = useState<Hotel[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -89,29 +109,35 @@ export default function AdminPanel({ me }: { me: Account }) {
     hotels.filter((h) => ids.includes(h.id)).map((h) => h.code).join(", ") || t.noHotelsAssigned;
 
   return (
-    <div className="mx-auto w-full max-w-5xl px-4 py-6">
+    <main className="mx-auto w-full max-w-5xl px-4 py-6">
       <header className="flex flex-wrap items-center gap-3">
-        <div className="flex size-8 items-center justify-center rounded-lg bg-accent text-sm font-bold text-white">P</div>
+        <GoliattMark />
         <h1 className="text-lg font-semibold">{t.adminTitle}</h1>
         <a href="/" className="ml-auto text-sm text-accent hover:underline">{t.backToChat}</a>
       </header>
 
-      <nav role="tablist" className="mt-6 flex gap-1 overflow-x-auto border-b border-stone-200 dark:border-stone-800">
-        {(["users", "hotels", "fns", "log"] as const).map((key) => (
+      <div role="tablist" aria-label={t.adminTitle} className="mt-6 flex gap-1 overflow-x-auto border-b border-stone-200 dark:border-stone-800">
+        {TABS.map((key, i) => (
           <button
             key={key}
+            id={`tab-${key}`}
             role="tab"
             aria-selected={tab === key}
-            onClick={() => {
-              setTab(key);
-              setNotice(null);
+            aria-controls="admin-panel"
+            tabIndex={tab === key ? 0 : -1}
+            onClick={() => showTab(key)}
+            onKeyDown={(e) => {
+              const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[e.key];
+              if (to === undefined) return;
+              e.preventDefault();
+              showTab(TABS[(to + TABS.length) % TABS.length], true);
             }}
-            className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm ${tab === key ? "border-accent font-medium" : "border-transparent text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"}`}
+            className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm -outline-offset-2 ${tab === key ? "border-accent font-medium" : "border-transparent text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"}`}
           >
             {{ users: t.usersTab, hotels: t.hotelsTab, fns: t.fnsTab, log: t.logTab }[key]}
           </button>
         ))}
-      </nav>
+      </div>
 
       {error && (
         <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
@@ -124,6 +150,7 @@ export default function AdminPanel({ me }: { me: Account }) {
         </p>
       )}
 
+      <div id="admin-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
       {tab === "log" ? (
         <FnsLog api={api} />
       ) : tab === "fns" ? (
@@ -148,20 +175,34 @@ export default function AdminPanel({ me }: { me: Account }) {
             }}
             onDelete={
               editing !== "new" && editing.id !== me.id
-                ? async () => {
-                    if (!window.confirm(t.confirmDeleteUser(editing.name))) return;
-                    if (await api(`users/${editing.id}`, "DELETE")) {
-                      setEditing(null);
-                      await load();
-                    }
-                  }
+                ? () => setDeleting(editing)
                 : undefined
             }
           />
         ) : (
           <section className="mt-4">
             <button className={primary} onClick={() => { setNotice(null); setEditing("new"); }}>{t.newUser}</button>
-            <div className="mt-4 overflow-x-auto">
+            {/* Phones: one card per user (seven columns don't fit). */}
+            <ul className="mt-4 space-y-2 sm:hidden">
+              {users.map((u) => (
+                <li key={u.id} className="rounded-xl border border-stone-200 p-3 text-sm dark:border-stone-800">
+                  <div className="flex items-start gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium">{u.name}</p>
+                      <p className="truncate text-stone-600 dark:text-stone-400">{u.email}</p>
+                    </div>
+                    <button className={button} aria-label={`${t.edit} ${u.name}`} onClick={() => { setNotice(null); setEditing(u); }}>
+                      {t.edit}
+                    </button>
+                  </div>
+                  <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400">
+                    {u.is_admin ? t.roleAdmin : t.roleUser} · {u.active ? t.active : t.inactive} · {u.is_admin ? t.allHotels : codes(u.hotel_ids)}
+                    {u.uniqueid ? ` · ${u.uniqueid}` : ""}
+                  </p>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-4 overflow-x-auto max-sm:hidden">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-stone-200 text-xs text-stone-500 dark:border-stone-800">
                   <tr>
@@ -171,7 +212,7 @@ export default function AdminPanel({ me }: { me: Account }) {
                     <th className="py-2 pr-3 font-medium">{t.roleLabel}</th>
                     <th className="py-2 pr-3 font-medium">{t.colHotels}</th>
                     <th className="py-2 pr-3 font-medium">{t.statusLabel}</th>
-                    <th />
+                    <th><span className="sr-only">{t.actions}</span></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -192,8 +233,8 @@ export default function AdminPanel({ me }: { me: Account }) {
                   ))}
                 </tbody>
               </table>
-              {users.length === 0 && <p className="mt-4 text-sm text-stone-500">{t.noUsers}</p>}
             </div>
+            {users.length === 0 && <p className="mt-4 text-sm text-stone-500">{t.noUsers}</p>}
           </section>
         )
       ) : (
@@ -208,7 +249,21 @@ export default function AdminPanel({ me }: { me: Account }) {
           }}
         />
       )}
-    </div>
+      </div>
+      {deleting && (
+        <ConfirmDialog
+          text={t.confirmDeleteUser(deleting.name)}
+          confirmLabel={t.deleteUser}
+          onClose={() => setDeleting(null)}
+          onConfirm={async () => {
+            if (await api(`users/${deleting.id}`, "DELETE")) {
+              setEditing(null);
+              await load();
+            }
+          }}
+        />
+      )}
+    </main>
   );
 }
 
@@ -225,7 +280,7 @@ function UserForm({
   hotels: Hotel[];
   onCancel: () => void;
   onSubmit: (form: Form) => Promise<void>;
-  onDelete?: () => Promise<void>;
+  onDelete?: () => void;
 }) {
   const { t } = useI18n();
   const [form, setForm] = useState<Form>(
@@ -237,20 +292,75 @@ function UserForm({
       : EMPTY,
   );
   const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
+  const [dirty, setDirty] = useState(false);
+  const [leaving, setLeaving] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const self = user?.id === me.id;
-  const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({ ...f, [key]: value }));
+  const set = <K extends keyof Form>(key: K, value: Form[K]) => {
+    setForm((f) => ({ ...f, [key]: value }));
+    setDirty(true);
+    setErrors((e) => (e[key] ? { ...e, [key]: undefined } : e));
+  };
+
+  // Closing or reloading the tab with changes not saved asks first.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
+  /** What's wrong with each field, in words, shown under it. */
+  function problems(): Partial<Record<keyof Form, string>> {
+    const found: Partial<Record<keyof Form, string>> = {};
+    if (!form.name.trim()) found.name = t.fieldRequired;
+    if (!form.email.trim()) found.email = t.fieldRequired;
+    else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim())) found.email = t.emailInvalid;
+    if (!user && !form.password) found.password = t.fieldRequired;
+    else if (form.password && form.password.length < MIN_PASSWORD) found.password = t.passwordTooShort(MIN_PASSWORD);
+    return found;
+  }
+
+  const fieldError = (key: keyof Form) =>
+    errors[key] ? (
+      <span id={`${key}-error`} className="mt-1 block text-xs text-red-700 dark:text-red-400">
+        {errors[key]}
+      </span>
+    ) : null;
+  const invalidProps = (key: keyof Form, hint?: string) => ({
+    "aria-invalid": errors[key] ? true : undefined,
+    "aria-describedby": [errors[key] ? `${key}-error` : "", hint ?? ""].filter(Boolean).join(" ") || undefined,
+  });
   const text = (key: "name" | "email" | "phone" | "uniqueid", label: string, extra: object = {}) => (
     <label className="block text-sm">
       <span className="font-medium">{label}</span>
-      <input name={key} value={form[key]} onChange={(e) => set(key, e.target.value)} className={input} {...extra} />
+      <input
+        name={key}
+        value={form[key]}
+        onChange={(e) => set(key, e.target.value)}
+        className={`${input} ${errors[key] ? "border-red-600 dark:border-red-500" : ""}`}
+        {...invalidProps(key)}
+        {...extra}
+      />
+      {fieldError(key)}
     </label>
   );
 
   return (
     <form
+      ref={formRef}
+      noValidate
       className="mt-4 max-w-2xl space-y-4"
       onSubmit={async (e) => {
         e.preventDefault();
+        const found = problems();
+        setErrors(found);
+        const first = Object.keys(found)[0];
+        if (first) {
+          formRef.current?.querySelector<HTMLElement>(`[name="${first}"]`)?.focus();
+          return;
+        }
         setBusy(true);
         await onSubmit(form);
         setBusy(false);
@@ -278,9 +388,11 @@ function UserForm({
           required={!user}
           minLength={MIN_PASSWORD}
           maxLength={200}
-          className={input}
+          className={`${input} ${errors.password ? "border-red-600 dark:border-red-500" : ""}`}
+          {...invalidProps("password", "password-hint")}
         />
-        <span className="mt-1 block text-xs text-stone-500">{t.passwordHint(MIN_PASSWORD)}</span>
+        {fieldError("password")}
+        <span id="password-hint" className="mt-1 block text-xs text-stone-500">{t.passwordHint(MIN_PASSWORD)}</span>
       </label>
 
       <fieldset className="text-sm">
@@ -327,7 +439,7 @@ function UserForm({
 
       <div className="flex flex-wrap gap-2">
         <button type="submit" disabled={busy} className={primary}>{t.save}</button>
-        <button type="button" onClick={onCancel} className={button}>{t.cancel}</button>
+        <button type="button" onClick={() => (dirty ? setLeaving(true) : onCancel())} className={button}>{t.cancel}</button>
         {onDelete && (
           <button
             type="button"
@@ -338,6 +450,9 @@ function UserForm({
           </button>
         )}
       </div>
+      {leaving && (
+        <ConfirmDialog text={t.discardChanges} confirmLabel={t.discard} onClose={() => setLeaving(false)} onConfirm={onCancel} />
+      )}
     </form>
   );
 }
@@ -362,7 +477,7 @@ function HotelsTable({
               <th className="py-2 pr-3 font-medium">{t.colCity}</th>
               <th className="py-2 pr-3 font-medium">{t.alojamientoId}</th>
               <th className="py-2 pr-3 font-medium">{t.pmsId}</th>
-              <th />
+              <th><span className="sr-only">{t.actions}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -398,7 +513,7 @@ function HotelRow({
       onChange={(e) => onChange(e.target.value.trim())}
       aria-invalid={!validId(value)}
       title={validId(value) ? undefined : t.invalidId}
-      className={`w-28 rounded-lg border bg-white px-2 py-1 outline-none focus:border-accent dark:bg-stone-900 ${validId(value) ? "border-stone-300 dark:border-stone-700" : "border-red-500"}`}
+      className={`w-28 rounded-lg border bg-white px-2 py-1 focus:border-accent dark:bg-stone-900 ${validId(value) ? "border-stone-300 dark:border-stone-700" : "border-red-500"}`}
     />
   );
   return (

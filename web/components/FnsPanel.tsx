@@ -39,7 +39,7 @@ const EMPTY = (): Form => ({
 });
 
 const input =
-  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-accent dark:border-stone-700 dark:bg-stone-900";
+  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-accent dark:border-stone-700 dark:bg-stone-900";
 const button = "rounded-lg border border-stone-200 px-3 py-1.5 text-sm hover:bg-stone-100 disabled:opacity-50 dark:border-stone-700 dark:hover:bg-stone-900";
 const primary = "rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50";
 
@@ -68,6 +68,8 @@ export default function FnsPanel({ api, onNotice }: { api: Api; onNotice: (text:
   const { t } = useI18n();
   const [data, setData] = useState<FnsList | null>(null);
   const [editing, setEditing] = useState<FnsHotel | "new" | null>(null);
+  const [filter, setFilter] = useState<"all" | "attention" | "paused">("all");
+  const [query, setQuery] = useState("");
 
   const load = useCallback(async () => {
     const d = await api("fns/hotels");
@@ -102,16 +104,59 @@ export default function FnsPanel({ api, onNotice }: { api: Api; onNotice: (text:
     );
   }
 
+  const hotels = data?.hotels ?? [];
+  const needsAttention = (h: FnsHotel) => h.last?.status === "failed" || h.last?.status === "partial";
+  const troubled = hotels.filter(needsAttention).length;
+  // A long list gets filters and a search box, and its cards open on demand.
+  const many = hotels.length > 5;
+  const counts = { all: hotels.length, attention: troubled, paused: hotels.filter((h) => h.state === "paused").length };
+  const q = query.trim().toLowerCase();
+  const shown = hotels.filter(
+    (h) =>
+      (!many || filter === "all" || (filter === "attention" ? needsAttention(h) : h.state === "paused")) &&
+      (!many || !q || `${h.code} ${h.name} ${h.city ?? ""}`.toLowerCase().includes(q)),
+  );
   return (
     <section className="mt-4" data-testid="fns-panel">
       <p className="text-sm text-stone-500">{t.fnsIntro}</p>
       <button className={`${primary} mt-3`} onClick={() => setEditing("new")}>{t.fnsAdd}</button>
       {data && data.hotels.length === 0 && <p className="mt-4 text-sm text-stone-500">{t.fnsNoHotels}</p>}
+      {data && data.hotels.length > 0 && (
+        <p className={`mt-4 text-sm font-medium ${troubled ? "text-amber-800 dark:text-amber-300" : "text-stone-600 dark:text-stone-400"}`} data-testid="fns-summary">
+          {troubled ? t.fnsAttention(troubled, data.hotels.length) : t.fnsAllFine(data.hotels.length)}
+        </p>
+      )}
+      {many && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <div role="group" aria-label={t.fnsFilters} className="flex flex-wrap gap-2">
+            {(["all", "attention", "paused"] as const).map((f) => (
+              <button
+                key={f}
+                aria-pressed={filter === f}
+                onClick={() => setFilter(f)}
+                className="rounded-full border border-stone-200 px-3 py-1 text-sm hover:bg-stone-50 aria-pressed:border-stone-900 aria-pressed:bg-stone-900 aria-pressed:text-white max-sm:py-2.5 dark:border-stone-700 dark:hover:bg-stone-900 dark:aria-pressed:border-stone-100 dark:aria-pressed:bg-stone-100 dark:aria-pressed:text-stone-900"
+              >
+                {{ all: t.fnsFilterAll, attention: t.fnsFilterAttention, paused: t.fnsState.paused }[f]} ({counts[f]})
+              </button>
+            ))}
+          </div>
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t.searchHotels}
+            aria-label={t.searchHotels}
+            className="ml-auto w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm placeholder:text-stone-500 focus:border-accent sm:w-56 dark:border-stone-700 dark:bg-stone-900 dark:placeholder:text-stone-400"
+          />
+        </div>
+      )}
+      {many && shown.length === 0 && <p className="mt-4 text-sm text-stone-600 dark:text-stone-400" role="status">{t.noHotelMatch}</p>}
       <ul className="mt-4 space-y-3">
-        {data?.hotels.map((h) => (
+        {shown.map((h) => (
           <HotelCard
             key={h.id}
             hotel={h}
+            compact={many}
             api={api}
             onEdit={() => setEditing(h)}
             onChanged={async (notice) => {
@@ -127,17 +172,21 @@ export default function FnsPanel({ api, onNotice }: { api: Api; onNotice: (text:
 
 function HotelCard({
   hotel: h,
+  compact = false,
   api,
   onEdit,
   onChanged,
 }: {
   hotel: FnsHotel;
+  compact?: boolean; // one line, with the details on demand
   api: Api;
   onEdit: () => void;
   onChanged: (notice?: string) => Promise<void>;
 }) {
   const { t, locale } = useI18n();
   const [runs, setRuns] = useState<FnsRun[] | null>(null);
+  const [opened, setOpened] = useState(false);
+  const open = !compact || opened;
   const n = (v: number | undefined) => formatNumber(v ?? 0, locale);
   // In the hotel's time, as its import time is set.
   const when = (iso: string) =>
@@ -150,6 +199,9 @@ function HotelCard({
     scheduled: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
     paused: "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-300",
   }[h.state];
+  // "Up to date" only when the last import finished: a failed one says so in the badge.
+  const trouble = h.state === "scheduled" && (h.last?.status === "failed" || h.last?.status === "partial") ? h.last.status : null;
+  const warn = "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200";
 
   const showRuns = async () => {
     if (runs) return setRuns(null);
@@ -163,7 +215,9 @@ function HotelCard({
         <span className="font-semibold">{h.code}</span>
         <span>{h.name}</span>
         {h.city && <span className="text-sm text-stone-500">{h.city}</span>}
-        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge}`} data-testid="fns-state">{t.fnsState[h.state]}</span>
+        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${trouble ? warn : badge}`} data-testid="fns-state">
+          {trouble === "failed" ? t.fnsLastFailed : trouble === "partial" ? t.fnsLastPartial : t.fnsState[h.state]}
+        </span>
         <span className="ml-auto flex flex-wrap gap-2">
           <button
             className={button}
@@ -183,11 +237,18 @@ function HotelCard({
             {h.enabled ? t.fnsPause : t.fnsResume}
           </button>
           <button className={button} aria-label={`${t.edit} ${h.code}`} onClick={onEdit}>{t.edit}</button>
+          {compact && (
+            <button className={button} aria-expanded={opened} aria-label={`${t.details} ${h.code}`} onClick={() => setOpened((o) => !o)}>
+              {t.details}
+            </button>
+          )}
         </span>
       </div>
-      <p className="mt-1 text-xs text-stone-500">
-        {t.fnsAlojamientoId} {h.alojamiento_id}{h.central_id ? ` · ${t.fnsCentralId} ${h.central_id}` : ""} · {h.timezone} · {h.currency ?? "—"}
-      </p>
+      {open && (
+        <p className="mt-1 text-xs text-stone-500">
+          {t.fnsAlojamientoId} {h.alojamiento_id}{h.central_id ? ` · ${t.fnsCentralId} ${h.central_id}` : ""} · {h.timezone} · {h.currency ?? t.currencyNotSet}
+        </p>
+      )}
 
       {h.current && (
         <div className="mt-3" data-testid="fns-progress">
@@ -215,32 +276,38 @@ function HotelCard({
         </div>
       )}
 
-      <div className="mt-3 grid gap-1 text-sm sm:grid-cols-2">
-        <p>
-          {t.fnsHistory(h.history.loaded, h.history.total)}
-          {h.history.from && (
-            <span className="text-stone-500">
-              {" "}· {t.fnsHistoryFrom(new Intl.DateTimeFormat(INTL_LOCALE[locale], { dateStyle: "medium", timeZone: "UTC" }).format(new Date(h.history.from)))}
-            </span>
-          )}
-        </p>
-        {h.state !== "running" && (
-          <p className="sm:text-right">
-            {h.next_at === null ? t.fnsState.paused : h.state === "queued" || new Date(h.next_at) <= new Date() ? t.fnsNextNow : t.fnsNext(when(h.next_at))}
+      {open && (
+        <div className="mt-3 grid gap-1 text-sm sm:grid-cols-2">
+          <p>
+            {t.fnsHistory(h.history.loaded, h.history.total)}
+            {h.history.from && (
+              <span className="text-stone-500">
+                {" "}· {t.fnsHistoryFrom(new Intl.DateTimeFormat(INTL_LOCALE[locale], { dateStyle: "medium", timeZone: "UTC" }).format(new Date(h.history.from)))}
+              </span>
+            )}
           </p>
-        )}
-      </div>
+          {h.state !== "running" && (
+            <p className="sm:text-right">
+              {h.next_at === null ? t.fnsState.paused : h.state === "queued" || new Date(h.next_at) <= new Date() ? t.fnsNextNow : t.fnsNext(when(h.next_at))}
+            </p>
+          )}
+        </div>
+      )}
       {h.service_silent && (
         <p role="alert" className="mt-2 text-sm text-amber-700 dark:text-amber-400">{t.fnsServiceSilent}</p>
       )}
-      {h.last && <RunLine run={h.last} when={when} label={t.fnsLast} />}
+      {open && (
+        <>
+          {h.last && <RunLine run={h.last} when={when} label={t.fnsLast} />}
 
-      <button className="mt-2 text-sm text-accent hover:underline" onClick={showRuns}>{runs ? t.fnsHideRuns : t.fnsShowRuns}</button>
-      {runs && (
-        <ul className="mt-2 space-y-1 border-l-2 border-stone-200 pl-3 dark:border-stone-800">
-          {runs.length === 0 && <li className="text-sm text-stone-500">{t.fnsNoRuns}</li>}
-          {runs.map((r) => <li key={r.id}><RunLine run={r} when={when} /></li>)}
-        </ul>
+          <button className="mt-2 text-sm text-accent hover:underline" onClick={showRuns}>{runs ? t.fnsHideRuns : t.fnsShowRuns}</button>
+          {runs && (
+            <ul className="mt-2 space-y-1 border-l-2 border-stone-200 pl-3 dark:border-stone-800">
+              {runs.length === 0 && <li className="text-sm text-stone-500">{t.fnsNoRuns}</li>}
+              {runs.map((r) => <li key={r.id}><RunLine run={r} when={when} /></li>)}
+            </ul>
+          )}
+        </>
       )}
     </li>
   );

@@ -73,6 +73,7 @@ export type AssistantMessage = {
   usage?: Usage;
   turn?: number; // the turn's position in its saved conversation, for feedback
   feedback?: "up" | "down" | null;
+  asked?: { hotel: string | null; period: string }; // what the header was set to when it was asked
 };
 
 export type UserMessage = { role: "user"; id: string; text: string; files?: Attachment[] };

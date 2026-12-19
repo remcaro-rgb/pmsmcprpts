@@ -8,6 +8,10 @@ import { serverLocale } from "@/lib/request-prefs";
 
 export const dynamic = "force-dynamic";
 
+export async function generateMetadata() {
+  return { title: messages(await serverLocale()).adminPageTitle };
+}
+
 /** Users and hotels, for administrators. The agent checks again on every change. */
 export default async function Admin() {
   const locale = await serverLocale();

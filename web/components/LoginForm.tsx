@@ -1,53 +1,69 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const REMEMBER_KEY = "pms_login";
+// The email or ID of the attempt under way, so a refused sign-in doesn't ask for it again.
+const ATTEMPT_KEY = "pms_login_attempt";
 
 export type LoginLabels = Record<
-  "loginLabel" | "passwordLabel" | "showPassword" | "hidePassword" | "rememberMe" | "signInButton",
+  "loginLabel" | "passwordLabel" | "showPassword" | "hidePassword" | "rememberMe" | "signInButton" | "signingIn" | "forgotPassword",
   string
 >;
 
 /** The password sign-in form: show/hide password, and "remember me" keeps the email or ID on this
  * device. The password itself is never stored here; the browser's password manager offers to save
  * it (the fields carry the standard autocomplete hints). */
-export function LoginForm({ returnTo, t }: { returnTo: string; t: LoginLabels }) {
+export function LoginForm({ returnTo, failed = false, t }: { returnTo: string; failed?: boolean; t: LoginLabels }) {
   const [login, setLogin] = useState("");
   const [remember, setRemember] = useState(false);
   const [show, setShow] = useState(false);
+  const [pending, setPending] = useState(false);
+  const loginRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    let known = "";
     try {
       const saved = localStorage.getItem(REMEMBER_KEY);
-      if (saved) {
-        setLogin(saved);
-        setRemember(true);
-      }
+      if (saved) setRemember(true);
+      known = (failed && sessionStorage.getItem(ATTEMPT_KEY)) || saved || "";
+      sessionStorage.removeItem(ATTEMPT_KEY);
     } catch {}
-  }, []);
+    if (known) setLogin(known);
+    // With a keyboard at hand, start in the first empty field (a phone's keyboard would cover the
+    // form before it's read).
+    if (window.matchMedia("(pointer: fine)").matches) (known ? passwordRef : loginRef).current?.focus();
+    // Back from the browser's history: the form is usable again.
+    const back = () => setPending(false);
+    window.addEventListener("pageshow", back);
+    return () => window.removeEventListener("pageshow", back);
+  }, [failed]);
 
   function onSubmit() {
     try {
       if (remember) localStorage.setItem(REMEMBER_KEY, login.trim());
       else localStorage.removeItem(REMEMBER_KEY);
+      sessionStorage.setItem(ATTEMPT_KEY, login.trim());
     } catch {}
+    setPending(true);
   }
 
   const field =
-    "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 outline-none focus:border-accent dark:border-stone-700 dark:bg-stone-900";
+    "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 focus:border-accent dark:border-stone-700 dark:bg-stone-900";
   return (
     <form action="/auth/password" method="post" onSubmit={onSubmit} className="mt-5 space-y-4">
       <input type="hidden" name="returnTo" value={returnTo} />
       <label className="block text-sm">
         <span className="font-medium">{t.loginLabel}</span>
-        <input name="login" required autoComplete="username" autoFocus value={login}
+        <input ref={loginRef} name="login" required autoComplete="username" autoCapitalize="none" autoCorrect="off"
+          spellCheck={false} value={login}
           onChange={(e) => setLogin(e.target.value)} className={field} />
       </label>
       <div className="text-sm">
         <label htmlFor="password" className="font-medium">{t.passwordLabel}</label>
         <div className="relative">
-          <input id="password" name="password" type={show ? "text" : "password"} required
+          <input ref={passwordRef} id="password" name="password" type={show ? "text" : "password"} required
             autoComplete="current-password" className={`${field} pr-10`} />
           <button
             type="button"
@@ -71,7 +87,10 @@ export function LoginForm({ returnTo, t }: { returnTo: string; t: LoginLabels })
           className="size-4 accent-accent" />
         {t.rememberMe}
       </label>
-      <button className="w-full rounded-lg bg-accent px-4 py-2 font-medium text-white hover:opacity-90">{t.signInButton}</button>
+      <button disabled={pending} className="w-full rounded-lg bg-accent px-4 py-2 font-medium text-white hover:opacity-90 disabled:opacity-70">
+        {pending ? t.signingIn : t.signInButton}
+      </button>
+      <p className="text-center text-sm text-stone-600 dark:text-stone-400">{t.forgotPassword}</p>
     </form>
   );
 }

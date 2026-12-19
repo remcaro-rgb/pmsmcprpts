@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Recommendation } from "@/lib/home";
+import { clock, type Recommendation } from "@/lib/home";
 import type { Locale } from "@/lib/i18n";
 import { Icon } from "./Icons";
 import { useI18n } from "./I18n";
@@ -58,10 +58,6 @@ const IMPACT = {
   info: "bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300",
 };
 
-function hhmm(iso: string): string {
-  return iso.slice(11, 16);
-}
-
 /** "Recomendaciones del día": choosing one asks the agent for its analysis; each takes a thumbs up
  * or down and can be marked done. */
 export default function Recommendations({
@@ -79,6 +75,7 @@ export default function Recommendations({
   const key = `${locale}:${hotel ?? ""}`;
   const [state, setState] = useState<{ key: string; day: Day | null; failed: boolean }>({ key, day: null, failed: false });
   const [attempt, setAttempt] = useState(0);
+  const [rating, setRating] = useState<string | null>(null); // the one whose thumbs are out
   // Reopened from the background (the home-screen app stays open for days): ask again, as the day's
   // may be new.
   useResume(() => {
@@ -133,7 +130,7 @@ export default function Recommendations({
     save(i, { done: !rec.done }, `${rec.ref}:done`, rec.done ? null : "done");
   }
 
-  const small = "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs";
+  const small = "inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-xs max-sm:min-h-11 max-sm:px-3 max-sm:text-sm";
   const plain = `${small} border-stone-200 text-stone-600 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800`;
   const on = `${small} border-blue-200 bg-blue-50 text-blue-700 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-300`;
 
@@ -144,8 +141,15 @@ export default function Recommendations({
         <h2 id="recommendations-title" className="text-lg font-semibold tracking-tight">
           {t.recommendationsTitle}
         </h2>
+        <span
+          className="rounded-md border border-stone-300 px-1.5 py-0.5 text-xs font-semibold text-stone-600 dark:border-stone-700 dark:text-stone-300"
+          title={t.aiLabelHint}
+        >
+          {t.aiLabel}
+          <span className="sr-only">: {t.aiLabelHint}</span>
+        </span>
         {current.day && (
-          <span className="ml-auto hidden text-xs text-stone-500 sm:inline">{t.updatedAt(hhmm(current.day.generated_at))}</span>
+          <span className="ml-auto hidden text-xs text-stone-500 sm:inline">{t.updatedAt(clock(current.day.generated_at, locale))}</span>
         )}
       </div>
       {current.failed ? (
@@ -179,27 +183,41 @@ export default function Recommendations({
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
-                    <span className={`text-[15px] font-semibold ${done ? "line-through" : ""}`}>{r.title}</span>
-                    {r.impact && <span className={`rounded-full px-2 py-px text-xs font-semibold ${IMPACT[r.kind] ?? IMPACT.info}`}>{r.impact}</span>}
+                    <span className={`text-base font-semibold ${done ? "line-through" : ""}`}>{r.title}</span>
+                    {r.impact && <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${IMPACT[r.kind] ?? IMPACT.info}`}>{r.impact}</span>}
                     {r.hotel && <span className="text-xs text-stone-500">{r.hotel}</span>}
                   </div>
-                  <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">{r.detail}</p>
+                  <p className="mt-1 max-w-prose text-sm text-stone-600 dark:text-stone-400">{r.detail}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <button onClick={() => onAsk(r.question || r.title)} className={`${on} font-semibold`}>
-                      <Icon name="chevron" className="size-3.5" />
+                      <Icon name="send" className="size-3.5" />
                       {t.recommendationAsk}
                     </button>
-                    <button onClick={() => toggleDone(i)} aria-pressed={done} className={done ? on : plain} title={t.markDone}>
+                    <button onClick={() => toggleDone(i)} aria-pressed={done} className={done ? on : plain}>
                       <Icon name="check" className="size-3.5" />
-                      {t.markedDone}
+                      {done ? t.markedDone : t.markDone}
                     </button>
                     <span className="flex-1" />
-                    <button onClick={() => vote(i, "up")} aria-pressed={r.feedback === "up"} aria-label={t.useful} title={t.useful} className={r.feedback === "up" ? on : plain}>
-                      <Icon name="up" className="size-3.5" />
+                    {/* The thumbs wait behind "…" until asked for (or used): fewer buttons to read past. */}
+                    <button
+                      onClick={() => setRating(rating === r.ref ? null : r.ref)}
+                      aria-expanded={rating === r.ref || !!r.feedback}
+                      aria-label={t.rateThis}
+                      title={t.rateThis}
+                      className={`${plain} ${r.feedback ? "hidden" : ""}`}
+                    >
+                      <Icon name="more" className="size-3.5" />
                     </button>
-                    <button onClick={() => vote(i, "down")} aria-pressed={r.feedback === "down"} aria-label={t.notUseful} title={t.notUseful} className={r.feedback === "down" ? on : plain}>
-                      <Icon name="down" className="size-3.5" />
-                    </button>
+                    {(rating === r.ref || r.feedback) && (
+                      <>
+                        <button onClick={() => vote(i, "up")} aria-pressed={r.feedback === "up"} aria-label={t.useful} title={t.useful} className={r.feedback === "up" ? on : plain}>
+                          <Icon name="up" className="size-3.5" />
+                        </button>
+                        <button onClick={() => vote(i, "down")} aria-pressed={r.feedback === "down"} aria-label={t.notUseful} title={t.notUseful} className={r.feedback === "down" ? on : plain}>
+                          <Icon name="down" className="size-3.5" />
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </li>

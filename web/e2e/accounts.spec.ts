@@ -21,23 +21,34 @@ async function askForKpis(page: Page) {
   await box.fill("How did each hotel do last quarter?");
   await box.press("Enter");
   const answer = page.getByTestId("assistant-message").last();
-  await expect(answer).toContainText("tokens in");
+  await expect(answer.getByTestId("answer-actions")).toBeVisible();
   return answer;
 }
 
 test("administrators manage users, and users see only their hotels", async ({ page }) => {
   await signIn(page, ACCOUNTS_ADMIN.email, "not-the-password");
   await expect(page.getByRole("alert").filter({ hasText: "Wrong email or password." })).toBeVisible();
+  // The email typed is still there: only the password is asked again.
+  await expect(page.getByLabel("Email or ID")).toHaveValue(ACCOUNTS_ADMIN.email);
 
   // The administrator sees every hotel.
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   const all = await askForKpis(page);
+  await expect(all).toContainText("tokens in"); // for administrators only
   for (const code of ["LIS", "BCN", "OPO"]) await expect(all.getByRole("cell", { name: code, exact: true })).toBeVisible();
 
   // ...and creates a user for Lisbon only.
   await page.getByRole("button", { name: "Account menu" }).click();
   await page.getByRole("link", { name: "Admin" }).click();
   await expect(page.getByRole("heading", { name: "Administration" })).toBeVisible();
+  // The arrow keys move between the tabs, and the open one is kept in the address.
+  await page.getByRole("tab", { name: "Users" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Hotels" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Hotels" })).toBeFocused();
+  await expect(page).toHaveURL(/tab=hotels/);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("tab", { name: "Users" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "New user" }).click();
   await page.getByLabel("Name").fill(user.name);
   await page.getByLabel("Email").fill(user.email);
@@ -63,6 +74,7 @@ test("administrators manage users, and users see only their hotels", async ({ pa
   // The user sees Lisbon only, and has no administration.
   await signIn(page, user.email, user.password);
   const mine = await askForKpis(page);
+  await expect(mine).not.toContainText("tokens in");
   await expect(mine.getByRole("cell", { name: "LIS", exact: true })).toBeVisible();
   for (const code of ["BCN", "OPO"]) await expect(mine.getByRole("cell", { name: code, exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Account menu" }).click();
@@ -76,8 +88,8 @@ test("administrators manage users, and users see only their hotels", async ({ pa
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   await page.goto("/admin");
   await page.getByRole("button", { name: `Edit ${user.name}` }).click();
-  page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Delete user" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete user" }).click();
   await expect(page.getByRole("row", { name: new RegExp(user.email) })).toHaveCount(0);
 });
 
@@ -90,7 +102,7 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
   await page.getByRole("tab", { name: "FNS import" }).click();
   await page.getByRole("button", { name: "Add hotel" }).click();
 
-  await page.getByLabel("Alojamiento ID").fill(String(500_000_000 + stamp));
+  await page.getByLabel("Property ID (FNS)").fill(String(500_000_000 + stamp));
   // The central ID is optional: left empty here.
   await expect(page.getByLabel("Central ID (optional)")).not.toHaveAttribute("required", "");
   // 0 in an optional ID means none.
@@ -119,7 +131,7 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
 
   // A code another hotel has is refused with the reason.
   await page.getByRole("button", { name: "Add hotel" }).click();
-  await page.getByLabel("Alojamiento ID").fill(String(600_000_000 + stamp));
+  await page.getByLabel("Property ID (FNS)").fill(String(600_000_000 + stamp));
   await page.getByLabel("Central ID").fill("4284");
   await page.getByLabel("Name").fill("Clash");
   await page.getByLabel("Code", { exact: true }).fill("LIS");
@@ -156,4 +168,49 @@ test("administrators filter the import log", async ({ page }) => {
   await log.getByLabel("Search").fill("");
   for (const status of ["Failed", "Warning", "Information"]) await log.getByRole("checkbox", { name: new RegExp(status) }).uncheck();
   await expect(log.getByTestId("log-line")).toHaveCount(0);
+});
+
+test("a long import list shows what needs attention, filters, and opens on demand", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  // Seven hotels stand in for a group's list: one whose last import failed, one paused.
+  const hotel = (i: number, more: object = {}) => ({
+    id: 9000 + i, alojamiento_id: 700 + i, central_id: null, pms_id: null, code: `G${i}`, name: `Group Hotel ${i}`, city: "Porto",
+    country: "PT", timezone: "Europe/Lisbon", moneda_id: null, currency: null, sync_time: "03:00", backfill_days: 365, enabled: true,
+    fns_user: null, has_password: false, hotel_id: null, state: "scheduled", service_silent: false, current: null,
+    last: { id: i, started_at: "2026-07-01T03:00:00Z", finished_at: "2026-07-01T03:05:00Z", status: "ok", backfill: false, calls: 9, rows: 120, failed_calls: 0, errors: [] },
+    history: { loaded: 9, total: 9, from: "2025-07-01" }, next_at: "2026-07-02T03:00:00Z", ...more,
+  });
+  const failed = { id: 2, started_at: "2026-07-01T03:00:00Z", finished_at: "2026-07-01T03:01:00Z", status: "failed", backfill: false, calls: 1, rows: 0, failed_calls: 1, errors: ["FNS didn't answer"] };
+  await page.route("**/api/admin/fns/hotels", (route) =>
+    route.request().method() === "GET"
+      ? route.fulfill({
+          json: {
+            hotels: [1, 2, 3, 4, 5, 6, 7].map((i) => hotel(i, i === 2 ? { last: failed } : i === 3 ? { state: "paused", enabled: false, next_at: null } : {})),
+            default_account: true, can_save_passwords: true, history_steps: 9,
+          },
+        })
+      : route.fallback(),
+  );
+  await page.goto("/admin?tab=fns");
+  await expect(page.getByRole("tab", { name: "FNS import" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("fns-summary")).toHaveText("1 of 7 hotels need attention: their last import didn't finish.");
+  // A failed last import shows in the badge, not as "Up to date".
+  await expect(page.getByTestId("fns-hotel-G2").getByTestId("fns-state")).toHaveText("Last import failed");
+  await expect(page.getByTestId("fns-hotel-G1").getByTestId("fns-state")).toHaveText("Up to date");
+  // Cards are one line each; "Details" opens one.
+  await expect(page.getByTestId("fns-hotel-G1")).not.toContainText("History:");
+  await expect(page.getByTestId("fns-hotel-G1")).not.toContainText("Currency not set");
+  await page.getByRole("button", { name: "Details G1" }).click();
+  await expect(page.getByTestId("fns-hotel-G1")).toContainText("History: 9 of 9 parts loaded");
+  await expect(page.getByTestId("fns-hotel-G1")).toContainText("Currency not set");
+  // Filters and search narrow the list.
+  await page.getByRole("button", { name: "Needs attention (1)" }).click();
+  await expect(page.getByTestId("fns-state")).toHaveCount(1);
+  await page.getByRole("button", { name: "Paused (1)" }).click();
+  await expect(page.getByTestId("fns-hotel-G3")).toBeVisible();
+  await page.getByRole("button", { name: "All (7)" }).click();
+  await page.getByLabel("Search hotels").fill("hotel 5");
+  await expect(page.getByTestId("fns-state")).toHaveCount(1);
+  await page.getByLabel("Search hotels").fill("nothing like this");
+  await expect(page.getByText("No hotels match.")).toBeVisible();
 });

@@ -91,6 +91,18 @@ export function longDate(day: string, locale: Locale): string {
   );
 }
 
+/** "24 Oct 2026" for a business date. */
+export function mediumDate(day: string, locale: Locale): string {
+  const [y, m, d] = day.split("-").map(Number);
+  return new Intl.DateTimeFormat(INTL_LOCALE[locale], { dateStyle: "medium" }).format(new Date(y, m - 1, d));
+}
+
+/** "14:05" (or "2:05 PM") in the reader's own time, for when something was written. */
+export function clock(iso: string, locale: Locale): string {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? iso.slice(11, 16) : new Intl.DateTimeFormat(INTL_LOCALE[locale], { timeStyle: "short" }).format(at);
+}
+
 /** "24 oct, 03:00" for an import time. */
 export function stamp(iso: string, locale: Locale): string {
   return new Intl.DateTimeFormat(INTL_LOCALE[locale], {

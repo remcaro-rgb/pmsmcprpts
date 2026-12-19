@@ -62,9 +62,10 @@ export default function AlertsBell({ hotel, onAsk }: { hotel: HotelOverview | nu
       <button
         onClick={toggle}
         aria-expanded={open}
+        aria-controls="alerts-list"
         aria-label={unseen ? `${t.alertsTitle} (${unseen})` : t.alertsTitle}
         title={t.alertsTitle}
-        className="relative flex size-9 items-center justify-center rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-900"
+        className="relative flex size-11 items-center sm:size-9 justify-center rounded-xl border border-stone-200 text-stone-600 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-900"
       >
         <Icon name="bell" />
         {unseen > 0 && (
@@ -74,7 +75,7 @@ export default function AlertsBell({ hotel, onAsk }: { hotel: HotelOverview | nu
         )}
       </button>
       {open && (
-        <div className="fixed inset-x-3 top-[calc(4rem+env(safe-area-inset-top))] z-40 max-h-[70vh] overflow-y-auto rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 dark:border-stone-700 dark:bg-stone-900" data-testid="alerts">
+        <div id="alerts-list" className="fixed inset-x-3 top-[calc(4rem+env(safe-area-inset-top))] z-40 max-h-[70vh] overflow-y-auto rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg sm:absolute sm:inset-x-auto sm:right-0 sm:top-11 sm:w-80 dark:border-stone-700 dark:bg-stone-900" data-testid="alerts">
           <p className="px-3 pb-1 pt-1.5 text-xs font-bold uppercase tracking-wider text-stone-500">{t.alertsTitle} · {hotel.name}</p>
           {alerts.length === 0 ? (
             <p className="px-3 py-2 text-sm text-stone-600 dark:text-stone-400">{t.noAlerts}</p>

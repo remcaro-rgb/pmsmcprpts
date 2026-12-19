@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { answerText, chartOf, fileOf, splitSuggestions, type AssistantMessage, type ToolPart, type Usage } from "@/lib/chat";
@@ -15,6 +15,17 @@ import ToolCard from "./ToolCard";
 // Charts and files arrive through tool results; images written into the answer text are invented
 // paths (or outside URLs), so they are dropped.
 const NO_IMAGES = ["img"];
+
+/** A table in an answer: wide ones scroll sideways in a box the keyboard can reach and scroll. */
+function ScrollTable({ node: _node, ...props }: ComponentProps<"table"> & { node?: unknown }) {
+  const { t } = useI18n();
+  return (
+    <div className="table-scroll" role="region" aria-label={t.tableLabel} tabIndex={0}>
+      <table {...props} />
+    </div>
+  );
+}
+const MARKDOWN_PARTS = { table: ScrollTable };
 
 function formatUsage(u: Usage, t: Messages): string {
   const cached = u.cache_read_input_tokens ?? 0;
@@ -69,16 +80,18 @@ function Actions({
   onAsk,
   onFeedback,
   onSave,
+  onAgain,
 }: {
   message: AssistantMessage;
   onAsk: (q: string) => void;
   onFeedback?: (value: "up" | "down" | null) => void;
   onSave?: () => void;
+  onAgain?: () => void;
 }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const button =
-    "inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1 text-[13px] text-stone-600 hover:bg-stone-50 aria-pressed:border-blue-200 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800 dark:aria-pressed:border-blue-900 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300";
+    "inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1 text-sm text-stone-600 max-sm:min-h-11 max-sm:px-3 hover:bg-stone-50 aria-pressed:border-blue-200 aria-pressed:bg-blue-50 aria-pressed:text-blue-700 dark:border-stone-700 dark:text-stone-300 dark:hover:bg-stone-800 dark:aria-pressed:border-blue-900 dark:aria-pressed:bg-blue-950 dark:aria-pressed:text-blue-300";
   async function copy() {
     try {
       await navigator.clipboard.writeText(answerText(message));
@@ -93,11 +106,11 @@ function Actions({
         <Icon name={copied ? "check" : "copy"} className="size-3.5" />
         {copied ? t.copied : t.copy}
       </button>
-      <button onClick={() => onAsk(t.askExcel)} className={button}>
+      <button onClick={() => onAsk(t.askExcel)} title={t.makeFileHint} className={button}>
         <Icon name="sheet" className="size-3.5" />
         {t.toExcel}
       </button>
-      <button onClick={() => onAsk(t.askPdf)} className={button}>
+      <button onClick={() => onAsk(t.askPdf)} title={t.makeFileHint} className={button}>
         <Icon name="doc" className="size-3.5" />
         {t.toPdf}
       </button>
@@ -105,6 +118,12 @@ function Actions({
         <button onClick={onSave} className={button}>
           <Icon name="save" className="size-3.5" />
           {t.saveReport}
+        </button>
+      )}
+      {onAgain && (
+        <button onClick={onAgain} className={button}>
+          <Icon name="refresh" className="size-3.5" />
+          {t.askAgain}
         </button>
       )}
       {onFeedback && (
@@ -128,12 +147,18 @@ function AssistantMessageView({
   onAsk = () => {},
   onFeedback,
   onSave,
+  onAgain,
+  askedFor,
+  showUsage = true,
 }: {
   message: AssistantMessage;
   isLast?: boolean;
   onAsk?: (q: string) => void;
   onFeedback?: (value: "up" | "down" | null) => void;
   onSave?: () => void; // saves the question behind this answer as a report
+  onAgain?: () => void; // asks the question behind this answer once more
+  askedFor?: string; // the hotel and period it was asked for
+  showUsage?: boolean; // the token count is for administrators
 }) {
   const { t } = useI18n();
   const streaming = message.status === "streaming";
@@ -156,7 +181,7 @@ function AssistantMessageView({
     if (split.suggestions.length) suggestions = split.suggestions;
     return split.text ? (
       <div key={i} className="markdown">
-        <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={NO_IMAGES}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={NO_IMAGES} components={MARKDOWN_PARTS}>
           {split.text}
         </ReactMarkdown>
       </div>
@@ -167,33 +192,55 @@ function AssistantMessageView({
     <div className="space-y-3" data-testid="assistant-message">
       {content}
       {streaming && (!last || last.kind !== "text") && <Progress tools={tools} />}
-      {message.status === "stopped" && <p className="text-sm text-stone-500">{t.stopped}</p>}
+      {message.status === "stopped" && (
+        <p className="flex flex-wrap items-center gap-3 text-sm text-stone-600 dark:text-stone-400">
+          {t.stopped}
+          {onAgain && (
+            <button onClick={onAgain} className="rounded-lg border border-stone-200 px-2.5 py-1 font-medium dark:border-stone-700">
+              {t.retry}
+            </button>
+          )}
+        </p>
+      )}
       {(message.status === "error" || message.status === "refused") && (
         <div
           role="alert"
-          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
         >
-          {message.error ?? t.somethingWrong} {t.notAdded}
+          <span className="min-w-0 flex-1 basis-60">
+            {message.error ?? t.somethingWrong} {t.notAdded}
+          </span>
+          {onAgain && (
+            <button onClick={onAgain} className="rounded-lg border border-red-300 bg-white px-2.5 py-1 font-medium text-red-800 hover:bg-red-100 dark:border-red-800 dark:bg-transparent dark:text-red-200 dark:hover:bg-red-950">
+              {t.retry}
+            </button>
+          )}
         </div>
       )}
-      {!streaming && (hasSteps || message.usage) && (
+      {!streaming && (hasSteps || (showUsage && message.usage)) && (
         <details className="group text-sm" data-testid="how">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[13px] text-stone-500 select-none hover:text-stone-700 dark:hover:text-stone-300">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 text-sm text-stone-500 select-none hover:text-stone-700 dark:hover:text-stone-300">
             <Chevron /> {t.howWorked(tools.length)}
           </summary>
           <div className="mt-2 space-y-2 border-l-2 border-stone-200 pl-3 dark:border-stone-800">
             {message.parts.map((part, i) =>
               part.kind === "thinking" ? (
-                <p key={i} className="whitespace-pre-wrap text-[13px] text-stone-500">{part.text}</p>
+                <p key={i} className="whitespace-pre-wrap text-sm text-stone-500">{part.text}</p>
               ) : part.kind === "tool" ? (
                 <ToolCard key={part.id} part={part} />
               ) : null,
             )}
-            {message.usage && <p className="text-xs text-stone-400">{formatUsage(message.usage, t)}</p>}
+            {showUsage && message.usage && <p className="text-xs text-stone-600 dark:text-stone-400">{formatUsage(message.usage, t)}</p>}
           </div>
         </details>
       )}
-      {message.status === "done" && <Actions message={message} onAsk={onAsk} onFeedback={onFeedback} onSave={onSave} />}
+      {message.status === "done" && askedFor && (
+        <p className="flex items-center gap-1.5 text-xs text-stone-600 dark:text-stone-400" data-testid="asked-for">
+          <Icon name="building" className="size-3.5" />
+          {askedFor}
+        </p>
+      )}
+      {message.status === "done" && <Actions message={message} onAsk={onAsk} onFeedback={onFeedback} onSave={onSave} onAgain={onAgain} />}
       {message.status === "done" && isLast && suggestions.length > 0 && (
         <div>
           <p className="mb-1.5 text-xs font-semibold text-stone-500">{t.keepExploring}</p>
@@ -202,7 +249,7 @@ function AssistantMessageView({
               <button
                 key={s}
                 onClick={() => onAsk(s)}
-                className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-left text-sm font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-200 dark:hover:bg-blue-900"
+                className="rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-left text-sm max-sm:py-2.5 font-medium text-blue-800 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950 dark:text-blue-200 dark:hover:bg-blue-900"
               >
                 {s}
               </button>

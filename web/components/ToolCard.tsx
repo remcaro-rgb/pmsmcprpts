@@ -31,7 +31,7 @@ function Input({ part }: { part: ToolPart }) {
   if (!input) return null;
   if (typeof input.query === "string") {
     return (
-      <pre className="overflow-x-auto rounded-md bg-stone-900 p-3 font-mono text-[12.5px] leading-5 text-stone-100">
+      <pre className="overflow-x-auto rounded-md bg-stone-900 p-3 font-mono text-xs leading-5 text-stone-100">
         {input.query.trim()}
       </pre>
     );
@@ -42,7 +42,7 @@ function Input({ part }: { part: ToolPart }) {
   const nested = entries.filter((e) => !simple.includes(e));
   return (
     <>
-      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-[13px]">
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-sm">
         {simple.map(([k, v]) => (
           <div key={k} className="contents">
             <dt className="text-stone-500">{k}</dt>
@@ -52,8 +52,8 @@ function Input({ part }: { part: ToolPart }) {
       </dl>
       {nested.map(([k, v]) => (
         <div key={k}>
-          <p className="mb-1 text-[13px] text-stone-500">{k}</p>
-          <pre className="max-h-60 overflow-auto rounded-md bg-stone-100 p-3 font-mono text-[12px] dark:bg-stone-900">
+          <p className="mb-1 text-sm text-stone-500">{k}</p>
+          <pre className="max-h-60 overflow-auto rounded-md bg-stone-100 p-3 font-mono text-xs dark:bg-stone-900">
             {JSON.stringify(v, null, 2)}
           </pre>
         </div>
@@ -68,7 +68,7 @@ function Result({ part }: { part: ToolPart }) {
   if (part.status === "running" || result === undefined) return null;
   if (part.status === "error") {
     return (
-      <pre className="whitespace-pre-wrap rounded-md bg-red-50 p-3 font-mono text-[12.5px] text-red-800 dark:bg-red-950/40 dark:text-red-300">
+      <pre className="whitespace-pre-wrap rounded-md bg-red-50 p-3 font-mono text-xs text-red-800 dark:bg-red-950/40 dark:text-red-300">
         {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
       </pre>
     );
@@ -78,13 +78,13 @@ function Result({ part }: { part: ToolPart }) {
   const r = result as { relations?: unknown[]; business_date?: string };
   if (Array.isArray(r?.relations)) {
     return (
-      <p className="text-[13px] text-stone-600 dark:text-stone-400">
+      <p className="text-sm text-stone-600 dark:text-stone-400">
         {t.schemaSummary(r.relations.length, String(r.business_date))}
       </p>
     );
   }
   return (
-    <pre className="max-h-60 overflow-auto rounded-md bg-stone-100 p-3 font-mono text-[12px] dark:bg-stone-900">
+    <pre className="max-h-60 overflow-auto rounded-md bg-stone-100 p-3 font-mono text-xs dark:bg-stone-900">
       {JSON.stringify(result, null, 2)}
     </pre>
   );
@@ -95,7 +95,7 @@ export default function ToolCard({ part }: { part: ToolPart }) {
   const extra = summary(part, t, locale);
   return (
     <details className="group rounded-lg border border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900/60">
-      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-[13px] text-stone-700 select-none dark:text-stone-300">
+      <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-sm text-stone-700 select-none dark:text-stone-300">
         <Status status={part.status} />
         <span className="font-medium">{t.tools[part.name] ?? part.name}</span>
         {extra && <span className="text-stone-500">· {extra}</span>}

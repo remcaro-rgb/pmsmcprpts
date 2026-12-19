@@ -21,7 +21,7 @@ export default function DataTable({ table }: { table: TableResult }) {
   return (
     <div>
       <div className="max-h-80 overflow-auto rounded-md border border-stone-200 dark:border-stone-800">
-        <table className="w-full border-collapse text-[13px]">
+        <table className="w-full border-collapse text-sm">
           <thead className="sticky top-0 bg-stone-100 dark:bg-stone-900">
             <tr>
               {table.columns.map((c, i) => (

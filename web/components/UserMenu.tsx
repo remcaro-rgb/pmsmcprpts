@@ -91,8 +91,9 @@ export default function UserMenu({
       <button
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
+        aria-controls="account-menu"
         aria-label={t.accountMenu}
-        className="flex items-center gap-2 rounded-full border border-stone-200 p-0.5 pr-0.5 hover:bg-stone-100 sm:pr-3 dark:border-stone-700 dark:hover:bg-stone-900"
+        className="flex items-center gap-2 rounded-full border border-stone-200 p-0.5 pr-0.5 max-sm:p-1.5 hover:bg-stone-100 sm:pr-3 dark:border-stone-700 dark:hover:bg-stone-900"
       >
         <span className="flex size-8 items-center justify-center rounded-full bg-indigo-100 text-xs font-bold text-indigo-800 dark:bg-indigo-950 dark:text-indigo-200">
           {label ? initials(label) : <Icon name="user" />}
@@ -100,11 +101,11 @@ export default function UserMenu({
         {label && <span className="hidden max-w-40 truncate text-sm font-medium sm:inline">{name ?? user}</span>}
       </button>
       {open && (
-        <div className="absolute right-0 top-11 z-40 w-64 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg dark:border-stone-700 dark:bg-stone-900">
+        <div id="account-menu" className="absolute right-0 top-11 z-40 w-64 max-sm:top-13 rounded-xl border border-stone-200 bg-white p-1.5 shadow-lg dark:border-stone-700 dark:bg-stone-900">
           {user && <p className="truncate px-3 pb-2 pt-1 text-xs text-stone-500" title={user}>{user}</p>}
           <button onClick={toggleTheme} className={item}>
             {theme === "dark" ? t.lightMode : t.darkMode}
-            <span aria-hidden="true">{theme === "dark" ? "☀️" : "🌙"}</span>
+            <Icon name={theme === "dark" ? "sun" : "moon"} className="size-4 text-stone-500" />
           </button>
           <label className={item}>
             {t.language}
