@@ -233,7 +233,8 @@ def test_the_import_log_keeps_each_call_with_its_request_and_answer(owner):
     assert revenue["command"].startswith("curl -sS -X POST 'https://ms.fnsmanager.com/v1/ventas/revenue.php' "
                                          "-u \"$FNS_USER:$FNS_PASSWORD\"")
     assert PASSWORD not in revenue["command"] and '"alojamiento_id":987655' in revenue["command"]
-    assert revenue["output"].startswith("HTTP 200 in") and "num_hab_tot" in revenue["output"]
+    assert revenue["output"].startswith("HTTP 200 in") and "body omitted" in revenue["output"]
+    assert "num_hab_tot" not in revenue["output"]
     # The list FNS refuses and the days without an exchange rate are warnings, not failures.
     warnings = [line["message"] for line in lines if line["level"] == "warning"]
     assert any(m.startswith("master usuariosGastro: ") and "HTTP 422" in m for m in warnings)
