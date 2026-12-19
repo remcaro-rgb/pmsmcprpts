@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { answerText, chartOf, fileOf, splitSuggestions, type AssistantMessage, type ToolPart, type Usage } from "@/lib/chat";
@@ -122,7 +122,7 @@ function Actions({
   );
 }
 
-export default function AssistantMessageView({
+function AssistantMessageView({
   message,
   isLast = false,
   onAsk = () => {},
@@ -213,3 +213,5 @@ export default function AssistantMessageView({
     </div>
   );
 }
+
+export default memo(AssistantMessageView);

@@ -4,8 +4,10 @@ importing (fns_sync/__main__.py daemon): it picks up a new hotel within seconds,
 then imports it every day at its time; this module only reads and writes the database, and checks
 a hotel's FNS account before it is saved."""
 
+import asyncio
 import base64
 import hashlib
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -14,6 +16,7 @@ import httpx2
 import psycopg
 from cryptography.fernet import Fernet, InvalidToken
 from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 from .users import UserError
 
@@ -61,6 +64,7 @@ UNIQUE = {"fns_hotels_alojamiento_id_key": "alojamiento_id", "fns_hotels_code_ke
 LOG_LEVELS = ("error", "warning", "info")
 # A hotel waiting this long while nothing imports: the fns-sync service is probably not running.
 SERVICE_SILENT = timedelta(minutes=3)
+MIN_SECRET_KEY_LEN = 32
 
 
 def _fernet(key: str) -> Fernet:
@@ -72,6 +76,8 @@ def encrypt(value: str, key: str) -> str:
     if not key:
         raise UserError("Set FNS_SECRET_KEY in the server's .env to save an FNS password per hotel, or leave the "
                         "account empty to use the one in .env.")
+    if len(key) < MIN_SECRET_KEY_LEN:
+        raise UserError(f"FNS_SECRET_KEY must be at least {MIN_SECRET_KEY_LEN} characters (openssl rand -hex 32).")
     return "fernet:" + _fernet(key).encrypt(value.encode()).decode()
 
 
@@ -80,6 +86,10 @@ def decrypt(stored: str, key: str) -> str | None:
         return _fernet(key).decrypt(stored.removeprefix("fernet:").encode()).decode()
     except InvalidToken:
         return None
+
+
+def _escape_like(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def zone(name: str) -> ZoneInfo:
@@ -101,13 +111,37 @@ def _summary(run: dict | None) -> dict | None:
 
 class FnsHotels:
     def __init__(self, dsn: str, secret_key: str = "", user: str = "", password: str = "",
-                 base_url: str = FNS_URL, transport: httpx2.AsyncBaseTransport | None = None):
+                 base_url: str = FNS_URL, transport: httpx2.AsyncBaseTransport | None = None,
+                 min_size: int = 1, max_size: int = 5):
         self.dsn, self.secret_key = dsn, secret_key
         self.user, self.password = user, password
         self.base_url, self.transport = base_url.rstrip("/"), transport
+        self._pool = AsyncConnectionPool(dsn, min_size=min_size, max_size=max_size, open=False,
+                                         kwargs={"row_factory": dict_row, "autocommit": True}) if dsn else None
+        self._opened = False
+        self._open_lock: asyncio.Lock | None = None
 
-    async def _connect(self) -> psycopg.AsyncConnection:
-        return await psycopg.AsyncConnection.connect(self.dsn, row_factory=dict_row, autocommit=True)
+    async def _ensure_pool(self) -> AsyncConnectionPool:
+        assert self._pool is not None
+        if not self._opened:
+            if self._open_lock is None:
+                self._open_lock = asyncio.Lock()
+            async with self._open_lock:
+                if not self._opened:
+                    await self._pool.open()
+                    self._opened = True
+        return self._pool
+
+    async def close(self) -> None:
+        if self._pool and self._opened:
+            await self._pool.close()
+            self._opened = False
+
+    @asynccontextmanager
+    async def _connect(self):
+        pool = await self._ensure_pool()
+        async with pool.connection() as conn:
+            yield conn
 
     async def _ready(self, conn) -> None:
         if not (await (await conn.execute("SELECT to_regclass('pms.fns_hotels') AS t")).fetchone())["t"]:
@@ -116,36 +150,60 @@ class FnsHotels:
 
     # --- reading -------------------------------------------------------------------------------------
 
+    async def _attach_statuses(self, conn, rows: list[dict], now: datetime) -> None:
+        """Populate state, progress, last run and next_at for all rows in 3 bulk queries (not 3N+1)."""
+        hotel_ids = sorted({r["hotel_id"] for r in rows if r["hotel_id"] is not None})
+        runs_by_hotel: dict[int, list[dict]] = {}
+        steps_by_hotel: dict[int, list[dict]] = {}
+        last_ok_by_hotel: dict[int, datetime | None] = {}
+        if hotel_ids:
+            run_rows = await (await conn.execute(
+                "SELECT id, hotel_id, started_at, finished_at, status, backfill, progress, calls "
+                "FROM ("
+                "  SELECT id, hotel_id, started_at, finished_at, status, backfill, progress, calls, "
+                "         row_number() OVER (PARTITION BY hotel_id ORDER BY id DESC) AS rn "
+                "  FROM pms.fns_sync_runs WHERE hotel_id = ANY(%s)"
+                ") ranked WHERE rn <= 2 ORDER BY hotel_id, id DESC",
+                (hotel_ids,))).fetchall()
+            for rr in run_rows:
+                runs_by_hotel.setdefault(rr["hotel_id"], []).append(rr)
+            step_rows = await (await conn.execute(
+                "SELECT hotel_id, step, history_from FROM pms.fns_sync_steps WHERE hotel_id = ANY(%s)",
+                (hotel_ids,))).fetchall()
+            for sr in step_rows:
+                steps_by_hotel.setdefault(sr["hotel_id"], []).append(sr)
+            ok_rows = await (await conn.execute(
+                "SELECT hotel_id, max(started_at) AS t FROM pms.fns_sync_runs "
+                "WHERE hotel_id = ANY(%s) AND status IN ('ok', 'partial') GROUP BY hotel_id",
+                (hotel_ids,))).fetchall()
+            for okr in ok_rows:
+                last_ok_by_hotel[okr["hotel_id"]] = okr["t"]
+        running_any = False
+        for row in rows:
+            hid = row["hotel_id"]
+            self._apply_status(row, runs_by_hotel.get(hid, []), steps_by_hotel.get(hid, []),
+                               last_ok_by_hotel.get(hid), now)
+            running_any = running_any or row["state"] == "running"
+        for row in rows:
+            waiting_since = row.pop("_waiting_since")
+            row["service_silent"] = (row["state"] == "queued" and not running_any and waiting_since is not None
+                                     and now - waiting_since > SERVICE_SILENT)
+
     async def listing(self, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now().astimezone()
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             await self._ready(conn)
             rows = await (await conn.execute(
                 f"SELECT {COLUMNS}, f.fns_password IS NOT NULL AS has_password, h.currency AS hotel_currency, "
                 "h.total_rooms FROM pms.fns_hotels f LEFT JOIN pms.hotels h ON h.id = f.hotel_id ORDER BY f.id")).fetchall()
-            running_any = False
-            for row in rows:
-                await self._status(conn, row, now)
-                running_any = running_any or row["state"] == "running"
-            for row in rows:
-                waiting_since = row.pop("_waiting_since")
-                row["service_silent"] = (row["state"] == "queued" and not running_any and waiting_since is not None
-                                         and now - waiting_since > SERVICE_SILENT)
+            await self._attach_statuses(conn, rows, now)
         return {"hotels": rows, "default_account": bool(self.user and self.password),
                 "can_save_passwords": bool(self.secret_key), "history_steps": len(HISTORY_STEPS)}
 
-    async def _status(self, conn, row: dict, now: datetime) -> None:
+    @staticmethod
+    def _apply_status(row: dict, runs: list[dict], steps: list[dict], last_ok: datetime | None, now: datetime) -> None:
         """Adds the hotel's state (running, queued, paused, scheduled), its live progress, its last
         finished import and when the next one starts."""
-        hotel_id = row["hotel_id"]
-        runs = await (await conn.execute(
-            "SELECT id, started_at, finished_at, status, backfill, progress, calls FROM pms.fns_sync_runs "
-            "WHERE hotel_id = %s ORDER BY id DESC LIMIT 2", (hotel_id,))).fetchall() if hotel_id else []
-        steps = await (await conn.execute("SELECT step, history_from FROM pms.fns_sync_steps WHERE hotel_id = %s",
-                                          (hotel_id,))).fetchall() if hotel_id else []
-        last_ok = (await (await conn.execute(
-            "SELECT max(started_at) AS t FROM pms.fns_sync_runs WHERE hotel_id = %s AND status IN ('ok', 'partial')",
-            (hotel_id,))).fetchone())["t"] if hotel_id else None
         active = runs[0] if runs and runs[0]["status"] == "running" else None
         finished = next((r for r in runs if r["status"] != "running"), None)
         loaded = {s["step"] for s in steps}
@@ -155,9 +213,13 @@ class FnsHotels:
         if active:
             row["current"] = {"id": active["id"], "started_at": active["started_at"], "backfill": active["backfill"],
                               "progress": active["progress"] or {}}
-        row["last"] = _summary(dict(finished)) if finished else None
-        if row["last"]:
-            row["last"].pop("progress", None)
+        if finished:
+            summary = _summary({k: v for k, v in finished.items() if k != "hotel_id"})
+            if summary:
+                summary.pop("progress", None)
+            row["last"] = summary
+        else:
+            row["last"] = None
         tz = zone(row["timezone"])
         local = now.astimezone(tz)
         slot = datetime.combine(local.date(), row["sync_time"], tzinfo=tz)
@@ -184,7 +246,7 @@ class FnsHotels:
         row["sync_time"] = row["sync_time"].strftime("%H:%M")
 
     async def runs(self, fns_hotel_id: int, limit: int = 20) -> list[dict[str, Any]]:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             await self._ready(conn)
             rows = await (await conn.execute(
                 "SELECT r.id, r.started_at, r.finished_at, r.status, r.backfill, r.calls FROM pms.fns_sync_runs r "
@@ -208,11 +270,12 @@ class FnsHotels:
             where.append("l.hotel_id = %s")
             params.append(hotel_id)
         if search:
-            where.append("(l.message ILIKE %s OR l.command ILIKE %s)")
-            params += [f"%{search}%"] * 2
+            escaped = f"%{_escape_like(search)}%"
+            where.append("(l.message ILIKE %s ESCAPE '\\' OR l.command ILIKE %s ESCAPE '\\')")
+            params += [escaped, escaped]
         base = " AND ".join(where)
         chosen = [lv for lv in (levels or []) if lv in LOG_LEVELS] or list(LOG_LEVELS)
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             await self._ready(conn)
             counts = {r["level"]: r["n"] for r in await (await conn.execute(
                 f"SELECT l.level, count(*) AS n FROM pms.fns_sync_log l WHERE {base} GROUP BY 1", params)).fetchall()}
@@ -228,7 +291,7 @@ class FnsHotels:
 
     async def log_entry(self, entry_id: int) -> dict[str, Any]:
         """One line with its request (curl) and the API's answer."""
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             await self._ready(conn)
             row = await (await conn.execute(
                 "SELECT l.id, l.at, l.level, l.message, l.hotel_id, h.code, l.run_id, l.command, l.output "
@@ -274,7 +337,7 @@ class FnsHotels:
         values = self._values(data)
         if values.get("fns_user") and not values.get("fns_password"):
             raise UserError("Enter the FNS password of this account.")
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             await self._ready(conn)
             await self._code_free(conn, values["code"], values["alojamiento_id"], None)
             async with self._errors():
@@ -286,16 +349,14 @@ class FnsHotels:
 
     async def update(self, fns_hotel_id: int, data: dict[str, Any]) -> dict[str, Any]:
         values = self._values(data)
-        if values.get("fns_user"):
-            async with await self._connect() as conn:
-                await self._ready(conn)
+        async with self._connect() as conn:
+            await self._ready(conn)
+            if values.get("fns_user"):
                 old = await (await conn.execute("SELECT fns_user, fns_password FROM pms.fns_hotels WHERE id = %s",
                                                 (fns_hotel_id,))).fetchone()
-            if not values.get("fns_password") and (old is None or old["fns_user"] != values["fns_user"]
-                                                   or not old["fns_password"]):
-                raise UserError("Enter the FNS password of this account.")
-        async with await self._connect() as conn:
-            await self._ready(conn)
+                if not values.get("fns_password") and (old is None or old["fns_user"] != values["fns_user"]
+                                                       or not old["fns_password"]):
+                    raise UserError("Enter the FNS password of this account.")
             if values.get("code"):
                 await self._code_free(conn, values["code"], values.get("alojamiento_id"), fns_hotel_id)
             if values:
@@ -308,7 +369,7 @@ class FnsHotels:
         return await self.get(fns_hotel_id)
 
     async def request_run(self, fns_hotel_id: int) -> dict[str, Any]:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             await self._ready(conn)
             done = await conn.execute("UPDATE pms.fns_hotels SET run_requested_at = now() WHERE id = %s",
                                       (fns_hotel_id,))
@@ -316,11 +377,23 @@ class FnsHotels:
                 raise UserError("Hotel not found.", 404)
         return await self.get(fns_hotel_id)
 
-    async def get(self, fns_hotel_id: int) -> dict[str, Any]:
-        hotel = next((h for h in (await self.listing())["hotels"] if h["id"] == fns_hotel_id), None)
-        if hotel is None:
-            raise UserError("Hotel not found.", 404)
-        return hotel
+    async def get(self, fns_hotel_id: int, now: datetime | None = None) -> dict[str, Any]:
+        now = now or datetime.now().astimezone()
+        async with self._connect() as conn:
+            await self._ready(conn)
+            row = await (await conn.execute(
+                f"SELECT {COLUMNS}, f.fns_password IS NOT NULL AS has_password, h.currency AS hotel_currency, "
+                "h.total_rooms FROM pms.fns_hotels f LEFT JOIN pms.hotels h ON h.id = f.hotel_id WHERE f.id = %s",
+                (fns_hotel_id,))).fetchone()
+            if row is None:
+                raise UserError("Hotel not found.", 404)
+            await self._attach_statuses(conn, [row], now)
+            if row["state"] == "queued" and row["service_silent"]:
+                any_running = await (await conn.execute(
+                    "SELECT EXISTS (SELECT 1 FROM pms.fns_sync_runs WHERE status = 'running') AS running")).fetchone()
+                if any_running and any_running["running"]:
+                    row["service_silent"] = False
+            return row
 
     def _errors(self):
         return _Errors()
@@ -390,7 +463,7 @@ class FnsHotels:
                 "message": say["all_ok"] if all_ok else say["some_failed"]}
 
     async def _saved_password(self, fns_hotel_id: int, user: str) -> str:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             row = await (await conn.execute("SELECT fns_user, fns_password FROM pms.fns_hotels WHERE id = %s",
                                             (fns_hotel_id,))).fetchone()
         if not row or row["fns_user"] != user or not row["fns_password"] or not self.secret_key:

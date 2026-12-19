@@ -1,3 +1,9 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
 services:
   db:
     image: postgres:16
@@ -8,10 +14,19 @@ services:
       PMS_READONLY_PASSWORD: ${PMS_READONLY_PASSWORD:-pms_readonly}
       # Login the agent uses to manage user accounts (db/init/05_users.sh).
       PMS_APP_PASSWORD: ${PMS_APP_PASSWORD:-pms_app}
+      # Non-superuser login the fns-sync daemon uses to write FNS tables (db/init/08_sync_role.sh).
+      PMS_SYNC_PASSWORD: ${PMS_SYNC_PASSWORD:-pms_sync}
     # Local connections only (psql, the seeder on the host); the other services use the Docker network.
     ports:
       - "127.0.0.1:${PMS_DB_PORT:-5432}:5432"
+    networks:
+      - backend
     restart: unless-stopped  # back up after a reboot or crash
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 4g
+    pids_limit: 256
+    logging: *default-logging
     volumes:
       - ./db/init:/docker-entrypoint-initdb.d:ro
       - pgdata:/var/lib/postgresql/data
@@ -26,6 +41,11 @@ services:
     build: ./db
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-pms}:${POSTGRES_PASSWORD:-pms}@db:5432/${POSTGRES_DB:-pms}
+    networks:
+      - backend
+    security_opt:
+      - no-new-privileges:true
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -61,7 +81,16 @@ services:
       - mcpdata:/data
     ports:
       - "127.0.0.1:${PMS_MCP_PORT:-7070}:7070"
+    networks:
+      - backend
     restart: unless-stopped  # back up after a reboot or crash
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 128
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -73,6 +102,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       PMS_MCP_URL: http://mcp:7070/mcp
       PMS_MCP_TOKEN: ${PMS_MCP_SERVICE_TOKEN:-}
+      AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-}
       PMS_CLAUDE_MODEL: ${PMS_CLAUDE_MODEL:-claude-sonnet-5-5}
       PMS_CLAUDE_EFFORT: ${PMS_CLAUDE_EFFORT:-medium}
       PMS_SERVER_FALLBACKS: ${PMS_SERVER_FALLBACKS:-true}
@@ -105,7 +135,16 @@ services:
       - agentdata:/data
     ports:
       - "127.0.0.1:${PMS_AGENT_PORT:-7001}:7001"
+    networks:
+      - backend
     restart: unless-stopped  # back up after a reboot or crash
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 128
+    logging: *default-logging
     depends_on:
       - mcp
 
@@ -114,6 +153,7 @@ services:
     build: ./web
     environment:
       AGENT_URL: http://agent:7001
+      AGENT_SERVICE_TOKEN: ${AGENT_SERVICE_TOKEN:-}
       CHAT_RATE_LIMIT: ${CHAT_RATE_LIMIT:-20/600}
       # Website sign-in (off unless WEB_AUTH=password or oidc); see .env.example.
       WEB_AUTH: ${WEB_AUTH:-}
@@ -132,7 +172,17 @@ services:
       TRUST_PROXY: ${WEB_TRUST_PROXY:-false}
     ports:
       - "127.0.0.1:${PMS_WEB_PORT:-5050}:5050"
+    networks:
+      - frontend
+      - backend
     restart: unless-stopped  # back up after a reboot or crash
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 128
+    logging: *default-logging
     depends_on:
       - agent
 
@@ -143,7 +193,7 @@ services:
     build: ./fns_sync
     profiles: ["fns"]
     environment:
-      FNS_DATABASE_URL: postgresql://${POSTGRES_USER:-pms}:${POSTGRES_PASSWORD:-pms}@db:5432/${POSTGRES_DB:-pms}
+      FNS_DATABASE_URL: postgresql://pms_sync:${PMS_SYNC_PASSWORD:-pms_sync}@db:5432/${POSTGRES_DB:-pms}
       FNS_USER: ${FNS_USER:-}
       FNS_PASSWORD: ${FNS_PASSWORD:-}
       FNS_CENTRAL_ID: ${FNS_CENTRAL_ID:-}
@@ -165,6 +215,15 @@ services:
       FNS_BASE_URL: ${FNS_BASE_URL:-https://ms.fnsmanager.com}
     volumes:
       - ./db/init/06_fns.sql:/app/schema.sql:ro
+    networks:
+      - backend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    pids_limit: 64
+    logging: *default-logging
     depends_on:
       db:
         condition: service_healthy
@@ -179,6 +238,17 @@ services:
     ports:
       - "80:80"
       - "443:443"
+    networks:
+      - backend
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 64
+    logging: *default-logging
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -189,11 +259,20 @@ services:
   # Named tunnel on your own domain (token from the Cloudflare Zero Trust dashboard):
   #   docker compose --profile tunnel up -d
   tunnel:
-    image: cloudflare/cloudflared:2026.9.3
+    image: cloudflare/cloudflared:2026.12.2
     profiles: ["tunnel"]
     command: tunnel --no-autoupdate run
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    networks:
+      - frontend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 64
+    logging: *default-logging
     depends_on:
       - web
     restart: unless-stopped
@@ -201,12 +280,25 @@ services:
   # Quick tunnel: no account or domain; a random https://….trycloudflare.com address each start.
   # Set WEB_PASSWORD (or WEB_AUTH) first. See scripts/share_cloudflare.sh.
   quicktunnel:
-    image: cloudflare/cloudflared:2026.9.3
+    image: cloudflare/cloudflared:2026.12.2
     profiles: ["quicktunnel"]
     command: tunnel --no-autoupdate --url http://web:5050
+    networks:
+      - frontend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 64
+    logging: *default-logging
     depends_on:
       - web
     restart: unless-stopped
+
+networks:
+  frontend:
+  backend:
 
 volumes:
   pgdata:

@@ -119,6 +119,7 @@ class Config:
             refresh_days=_int(env, "FNS_REFRESH_DAYS", 7),
             forward_days=_int(env, "FNS_FORWARD_DAYS", 365),
             backfill_days=_int(env, "FNS_BACKFILL_DAYS", 365),
+            pause=_seconds(env, "FNS_PAUSE", 1.0),
             retry_minutes=_int(env, "FNS_RETRY_MINUTES", 60),
             log_days=_int(env, "FNS_LOG_DAYS", 90),
             secret_key=env.get("FNS_SECRET_KEY") or "",

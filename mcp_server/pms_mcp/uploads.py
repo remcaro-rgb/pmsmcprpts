@@ -18,7 +18,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .datasets import Dataset
-from .documents import DocError, get_dataset
+from .documents import DocError, get_dataset, neutralize_formula
 from .formats import to_date
 
 FILE_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -219,8 +219,9 @@ def _excel_value(value: Any, type_: str) -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return (to_date(value) or value) if type_ == "date" else value
-    return str(value)
+        parsed = to_date(value) if type_ == "date" else None
+        return parsed if parsed is not None else neutralize_formula(value)
+    return neutralize_formula(str(value))
 
 
 def _block(ds: Dataset, write: CellWrite) -> list[list[Any]]:
@@ -236,7 +237,7 @@ def _block(ds: Dataset, write: CellWrite) -> list[list[Any]]:
         raise DocError(f"Dataset {ds.id} has {len(ds.rows)} rows; nothing to write from row {write.first_row}.")
     block = [[_excel_value(r[i], t) for i, t in zip(idx, types)] for r in rows]
     if write.header:
-        block.insert(0, list(columns))
+        block.insert(0, [neutralize_formula(c) for c in columns])
     return [list(col) for col in zip(*block)] if write.transpose else block
 
 
@@ -268,7 +269,7 @@ def fill_workbook(store, upload: Upload, writes: list[CellWrite]) -> tuple[bytes
         col0, row0 = column_index_from_string(m.group(1).upper()), int(m.group(2))
         if (w.text is None) == (w.dataset_id is None):
             raise DocError(f"Write at {w.cell}: give either text or dataset_id.")
-        block = [[w.text]] if w.text is not None else _block(get_dataset(store, w.dataset_id), w)
+        block = [[neutralize_formula(w.text)]] if w.text is not None else _block(get_dataset(store, w.dataset_id), w)
         total += sum(len(r) for r in block)
         if total > MAX_WRITE_CELLS:
             raise DocError(f"Too many cells to write (over {MAX_WRITE_CELLS:,}); aggregate the data more.")

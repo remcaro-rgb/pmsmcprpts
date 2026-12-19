@@ -5,11 +5,14 @@ SET search_path TO pms;
 
 -- Indexes supporting the views and common report queries.
 CREATE INDEX ON reservations (hotel_id, arrival);
+CREATE INDEX IF NOT EXISTS idx_reservations_hotel_departure ON reservations (hotel_id, departure);
 CREATE INDEX ON reservations (guest_id);
 CREATE INDEX ON reservation_nights (stay_date);
 CREATE INDEX ON folios (reservation_id);
 CREATE INDEX ON folio_charges (folio_id);
 CREATE INDEX ON folio_charges (posted_at);
+CREATE INDEX IF NOT EXISTS idx_payments_folio_id ON payments (folio_id);
+CREATE INDEX IF NOT EXISTS idx_rooms_hotel_in_service ON rooms (hotel_id) WHERE status = 'in_service';
 CREATE INDEX ON housekeeping_tasks (hotel_id, task_date);
 CREATE INDEX ON reviews (reservation_id);
 

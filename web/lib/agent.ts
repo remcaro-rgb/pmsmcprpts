@@ -2,15 +2,50 @@ import { USER_HEADER } from "./auth";
 import { messages, requestLocale } from "./i18n";
 
 export const AGENT_URL = process.env.AGENT_URL ?? "http://localhost:7001";
+export const AGENT_TOKEN_HEADER = "x-agent-token";
+const DEFAULT_MAX_BODY = 16_000;
+const RELAY_TIMEOUT_MS = 60_000;
+const ACCOUNT_TIMEOUT_MS = 10_000;
+
+/** Internal headers sent from Next.js to the agent service (identity + shared service token). */
+export function agentHeaders(user?: string | null, extra: Record<string, string> = {}): Record<string, string> {
+  const token = (process.env.AGENT_SERVICE_TOKEN ?? "").trim();
+  return {
+    ...extra,
+    ...(user ? { [USER_HEADER]: user } : {}),
+    ...(token ? { [AGENT_TOKEN_HEADER]: token } : {}),
+  };
+}
 
 /** JSON request to the agent on behalf of the signed-in user (set by proxy.ts), relayed as-is. */
-export async function relay(req: Request, path: string, method = "GET", body?: string): Promise<Response> {
+export async function relay(
+  req: Request,
+  path: string,
+  method = "GET",
+  body?: string,
+  opts: { maxBody?: number; timeoutMs?: number } = {},
+): Promise<Response> {
+  const maxBody = opts.maxBody ?? DEFAULT_MAX_BODY;
+  const timeoutMs = opts.timeoutMs ?? RELAY_TIMEOUT_MS;
+  if (body !== undefined) {
+    if (body.length > maxBody) {
+      return Response.json({ detail: "Request too large." }, { status: 413 });
+    }
+    const ct = req.headers.get("content-type")?.trim().toLowerCase() ?? "";
+    if (ct && !ct.startsWith("application/json")) {
+      return Response.json({ detail: "Content-Type must be application/json." }, { status: 415 });
+    }
+  }
   const user = req.headers.get(USER_HEADER);
-  const headers: Record<string, string> = user ? { [USER_HEADER]: user } : {};
-  if (body !== undefined) headers["content-type"] = "application/json";
+  const headers = agentHeaders(user, body !== undefined ? { "content-type": "application/json" } : {});
   let upstream: Response;
   try {
-    upstream = await fetch(`${AGENT_URL}${path}`, { method, headers, body });
+    upstream = await fetch(`${AGENT_URL}${path}`, {
+      method,
+      headers,
+      body,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
   } catch {
     return Response.json({ detail: messages(requestLocale(req)).serviceUnreachable }, { status: 502 });
   }
@@ -24,7 +59,11 @@ export async function relay(req: Request, path: string, method = "GET", body?: s
 export async function currentAccount(user: string | null): Promise<Account | null> {
   if (!user) return null;
   try {
-    const r = await fetch(`${AGENT_URL}/api/me`, { headers: { [USER_HEADER]: user }, cache: "no-store" });
+    const r = await fetch(`${AGENT_URL}/api/me`, {
+      headers: agentHeaders(user),
+      cache: "no-store",
+      signal: AbortSignal.timeout(ACCOUNT_TIMEOUT_MS),
+    });
     return r.ok ? ((await r.json()).user ?? null) : null;
   } catch {
     return null;

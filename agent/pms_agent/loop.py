@@ -45,10 +45,11 @@ def _error_message(e: BaseException) -> str:
     while isinstance(e, BaseExceptionGroup) and len(e.exceptions) == 1:
         e = e.exceptions[0]
     if isinstance(e, anthropic.APIError):
-        return f"Claude API error: {e.message}"
+        status = getattr(e, "status_code", None)
+        return f"Claude API error (HTTP {status})." if status else "Claude API error. Please try again."
     if isinstance(e, TypeError) and "authentication" in str(e):
         return "No Anthropic credentials configured: set ANTHROPIC_API_KEY for the agent service."
-    return f"{type(e).__name__}: {e}"
+    return "An internal error occurred while processing the request."
 
 
 def echo_content(content: list[Any]) -> list[dict[str, Any]]:

@@ -467,9 +467,13 @@ BEGIN
 END $$;
 
 CREATE INDEX IF NOT EXISTS fns_reservations_arrival ON fns_reservations (hotel_id, arrival);
+CREATE INDEX IF NOT EXISTS idx_fns_reservations_hotel_departure ON fns_reservations (hotel_id, departure);
 CREATE INDEX IF NOT EXISTS fns_reservations_booked ON fns_reservations (hotel_id, booked_at);
 CREATE INDEX IF NOT EXISTS fns_sales_reservations_arrival ON fns_sales_reservations (hotel_id, arrival);
 CREATE INDEX IF NOT EXISTS fns_accounting_entries_at ON fns_accounting_entries (hotel_id, entry_at);
+CREATE INDEX IF NOT EXISTS idx_fns_sync_runs_hotel_id ON fns_sync_runs (hotel_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_fns_sync_runs_hotel_ok_started ON fns_sync_runs (hotel_id, started_at DESC)
+    WHERE status IN ('ok', 'partial');
 
 -- Everything else the web services answer with (added after the first version; ADD COLUMN IF NOT
 -- EXISTS brings older databases up to date). Identity document numbers and personal addresses
@@ -618,15 +622,33 @@ CREATE TABLE IF NOT EXISTS fns_pos_tickets (
 );
 COMMENT ON TABLE fns_pos_tickets IS 'FNS Gastro (restaurant, bar) sales per ticket: day, outlet, ticket number, user who rang it up and amount net of tax by cost centre and sub cost centre (tips are their own cost centre). The products of each ticket: fns_pos_sales (ticket_id). For one ticket with its total, tax, tip, invoice, payment method and customer: v_fns_gastro_tickets.';
 
+CREATE INDEX IF NOT EXISTS idx_fns_pos_tickets_hotel_ticket
+    ON fns_pos_tickets (hotel_id, ticket_id);
+CREATE INDEX IF NOT EXISTS idx_fns_pos_sales_hotel_ticket
+    ON fns_pos_sales (hotel_id, ticket_id)
+    WHERE ticket_id <> '';
+CREATE INDEX IF NOT EXISTS idx_fns_accounting_gastro_ticket
+    ON fns_accounting_entries (hotel_id, book, origin, (substr(operational_ref, 2)))
+    WHERE origin = 'gastro' AND operational_ref LIKE 'G%';
+
 -- One row per Gastro ticket: the ticket report plus its accounting (production: amounts by line,
--- tax and tip; invoices; payments).
+-- tax and tip; invoices; payments). Direct base-table ids + NOT MATERIALIZED CTEs allow
+-- PostgreSQL to push hotel_id / ticket_id filters into the indexes above.
 DROP VIEW IF EXISTS v_fns_gastro_tickets;  -- its columns change between versions
 CREATE VIEW v_fns_gastro_tickets WITH (security_invoker = true) AS
-WITH t AS (
+WITH ids AS (
+    SELECT hotel_id, ticket_id FROM fns_pos_tickets
+    UNION
+    SELECT hotel_id, ticket_id FROM fns_pos_sales WHERE ticket_id <> ''
+    UNION
+    SELECT hotel_id, substr(operational_ref, 2) AS ticket_id
+    FROM fns_accounting_entries
+    WHERE book IN ('production', 'invoices', 'payments') AND origin = 'gastro' AND operational_ref LIKE 'G%'
+), t AS NOT MATERIALIZED (
     SELECT hotel_id, ticket_id, min(sale_date) AS sale_date, min(pos_id) AS pos_id,
            string_agg(DISTINCT user_id, ', ') AS user_ids, sum(amount) AS net_amount
     FROM fns_pos_tickets GROUP BY hotel_id, ticket_id
-), prod AS (
+), prod AS NOT MATERIALIZED (
     SELECT e.hotel_id, substr(e.operational_ref, 2) AS ticket_id, min(e.entry_at)::date AS sale_date,
            min(e.pos_id) AS pos_id, max(e.tax_id) AS tax_id,
            -sum(l.amount) FILTER (WHERE l.side = 'debit') AS total,
@@ -638,13 +660,13 @@ WITH t AS (
     JOIN fns_accounting_lines l USING (hotel_id, book, entry_id)
     WHERE e.book = 'production' AND e.origin = 'gastro' AND e.operational_ref LIKE 'G%'
     GROUP BY e.hotel_id, substr(e.operational_ref, 2)
-), inv AS (
+), inv AS NOT MATERIALIZED (
     SELECT hotel_id, substr(operational_ref, 2) AS ticket_id,
            string_agg(DISTINCT coalesce(invoice_code, document), ', ') AS invoices, max(tax_id) AS tax_id
     FROM fns_accounting_entries
     WHERE book = 'invoices' AND origin = 'gastro' AND operational_ref LIKE 'G%'
     GROUP BY hotel_id, substr(operational_ref, 2)
-), pay AS (
+), pay AS NOT MATERIALIZED (
     SELECT e.hotel_id, substr(e.operational_ref, 2) AS ticket_id,
            string_agg(DISTINCT e.payment_method, ', ') AS payment_methods,
            string_agg(DISTINCT e.invoice_code, ', ') AS payment_invoices,
@@ -653,16 +675,12 @@ WITH t AS (
     JOIN fns_accounting_lines l USING (hotel_id, book, entry_id)
     WHERE e.book = 'payments' AND e.origin = 'gastro' AND e.operational_ref LIKE 'G%'
     GROUP BY e.hotel_id, substr(e.operational_ref, 2)
-), items AS (
+), items AS NOT MATERIALIZED (
     SELECT hotel_id, ticket_id, min(sale_date) AS sale_date, min(pos_id) AS pos_id,
            string_agg(trim(to_char(quantity, 'FM999999990.##')) || ' x ' || trim(name) || ': ' || round(value)::text, '; '
                       ORDER BY name) AS products,
            sum(value) AS products_value
     FROM fns_pos_sales WHERE ticket_id <> '' GROUP BY hotel_id, ticket_id
-), ids AS (
-    SELECT hotel_id, ticket_id FROM t UNION SELECT hotel_id, ticket_id FROM prod
-    UNION SELECT hotel_id, ticket_id FROM items
-    UNION SELECT hotel_id, ticket_id FROM inv UNION SELECT hotel_id, ticket_id FROM pay
 )
 SELECT ids.hotel_id, ids.ticket_id,
        coalesce(t.sale_date, items.sale_date, prod.sale_date) AS sale_date,
@@ -704,12 +722,41 @@ BEGIN
     END LOOP;
 END $$;
 
--- The model's role reads the data but not the sync log; exchange rates are shared reference data.
+-- The model's role reads reporting data without direct guest contact PII columns or sync logs.
 GRANT SELECT ON fns_master_items, fns_exchange_rates, fns_revenue_daily, fns_production_cc,
-    fns_production, fns_sales_reservations, fns_sales_reservation_days, v_fns_reservation_revenue,
-    fns_pos_sales, fns_accounting_entries, fns_accounting_lines, fns_third_parties,
-    fns_reservations, fns_reservation_rooms, fns_reservation_guests, fns_room_blocks, fns_availability,
+    fns_production, fns_sales_reservation_days, v_fns_reservation_revenue,
+    fns_pos_sales, fns_accounting_entries, fns_accounting_lines,
+    fns_reservation_rooms, fns_room_blocks, fns_availability,
     fns_rates, fns_pos_tickets, v_fns_gastro_tickets TO pms_readonly;
+REVOKE SELECT ON fns_sales_reservations FROM pms_readonly;
+GRANT SELECT (
+    hotel_id, reservation_id, guest_name, holder_name, company, agency, agent, rate_name,
+    nights, booked_at, arrival, departure, room_type, occupancy, segment, subsegment,
+    channel, guest_age, guest_gender, nationality, origin, reason, fetched_at,
+    room_type_id, holder_id
+) ON fns_sales_reservations TO pms_readonly;
+REVOKE SELECT ON fns_reservations FROM pms_readonly;
+GRANT SELECT (
+    hotel_id, localizador, status, channel_id, channel, channel_reservation_id, booking_code,
+    booking_type, arrival, departure, nights, guests, arrival_time, payment_model,
+    total_price, paid_online, pay_on_arrival, amount_pending, commission, moneda_id,
+    booked_at, cancelled_at, modified_at, checked_in_at, checked_out_at, paid_at,
+    client_name, client_surname, client_country, holder_name, holder_surname, holder_country,
+    special_conditions, fetched_at, company_id, company, company_code, company_tax_id,
+    company_type, company_email, company_city, group_booking, walk_in, requested_by,
+    created_by, no_show_count, amount_rooms, holder_id, holder_full_name,
+    holder_nationality_id, holder_sex, holder_city, holder_province, trip_reason_id
+) ON fns_reservations TO pms_readonly;
+REVOKE SELECT ON fns_reservation_guests FROM pms_readonly;
+GRANT SELECT (
+    hotel_id, localizador, detail_id, guest_id, client_id, name, surname, second_surname,
+    sex, age, nationality_id, country, city, province
+) ON fns_reservation_guests TO pms_readonly;
+REVOKE SELECT ON fns_third_parties FROM pms_readonly;
+GRANT SELECT (
+    hotel_id, tax_id, name, full_name, document_type, city, country_iso, province,
+    country, country_id
+) ON fns_third_parties TO pms_readonly;
 REVOKE ALL ON fns_sync_runs FROM pms_readonly;
 
 -- v_daily_kpis (02_views.sql) plus the FNS hotels' days from fns_revenue_daily, so get_kpis and

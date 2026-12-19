@@ -24,8 +24,9 @@ db = pytest.mark.skipif(not (ADMIN_URL and DSN), reason="PMS_TEST_ADMIN_URL / PM
 BOGOTA = ZoneInfo("America/Bogota")
 TODAY = date(2026, 10, 20)
 ALOJ = 987_655
+TEST_SECRET = "test-secret-key-at-least-32-chars!"
 BASE = Config(user=USER, password=PASSWORD, central_id=0, alojamiento_id=0, timezone="America/Bogota",
-              refresh_days=3, forward_days=40, backfill_days=35, pause=0, secret_key="test-key")
+              refresh_days=3, forward_days=40, backfill_days=35, pause=0, secret_key=TEST_SECRET)
 ROW = {"id": 1, "alojamiento_id": ALOJ, "central_id": 4274, "pms_id": None, "code": "NEW", "name": "New Hotel",
        "city": "Cartagena", "country": "Colombia", "timezone": "America/Bogota", "moneda_id": None, "currency": None,
        "sync_time": time(3, 0), "backfill_days": 35, "fns_user": None, "fns_password": None, "enabled": True,
@@ -100,13 +101,13 @@ def test_a_pms_id_of_0_is_sent():
 
 def test_each_hotel_uses_its_account_or_the_one_in_env():
     assert (BASE.for_hotel(ROW).user, BASE.for_hotel(ROW).password) == (USER, PASSWORD)
-    own = {**ROW, "fns_user": "other", "fns_password": encrypt("other-secret", "test-key")}
+    own = {**ROW, "fns_user": "other", "fns_password": encrypt("other-secret", TEST_SECRET)}
     cfg = BASE.for_hotel(own)
     assert (cfg.user, cfg.password, cfg.hotel_code, cfg.alojamiento_id, cfg.central_id) == \
         ("other", "other-secret", "NEW", ALOJ, 4274)
-    assert "other-secret" not in repr(cfg) and decrypt(own["fns_password"], "test-key") == "other-secret"
+    assert "other-secret" not in repr(cfg) and decrypt(own["fns_password"], TEST_SECRET) == "other-secret"
     with pytest.raises(ValueError, match="FNS_SECRET_KEY"):
-        Config(**{**BASE.__dict__, "secret_key": "another-key"}).for_hotel(own)
+        Config(**{**BASE.__dict__, "secret_key": "another-secret-key-at-least-32-ch"}).for_hotel(own)
     with pytest.raises(ValueError, match="enter the FNS password"):
         BASE.for_hotel({**own, "fns_password": None})
     with pytest.raises(ValueError, match="no FNS account"):
@@ -232,7 +233,8 @@ def test_the_import_log_keeps_each_call_with_its_request_and_answer(owner):
     assert revenue["command"].startswith("curl -sS -X POST 'https://ms.fnsmanager.com/v1/ventas/revenue.php' "
                                          "-u \"$FNS_USER:$FNS_PASSWORD\"")
     assert PASSWORD not in revenue["command"] and '"alojamiento_id":987655' in revenue["command"]
-    assert revenue["output"].startswith("HTTP 200 in") and "num_hab_tot" in revenue["output"]
+    assert revenue["output"].startswith("HTTP 200 in") and "body omitted" in revenue["output"]
+    assert "num_hab_tot" not in revenue["output"]
     # The list FNS refuses and the days without an exchange rate are warnings, not failures.
     warnings = [line["message"] for line in lines if line["level"] == "warning"]
     assert any(m.startswith("master usuariosGastro: ") and "HTTP 422" in m for m in warnings)

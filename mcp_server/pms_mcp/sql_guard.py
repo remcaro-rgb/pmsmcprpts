@@ -22,9 +22,16 @@ FORBIDDEN_FUNCTIONS = {
     "lo_import", "lo_export", "lo_get", "lo_open",
     "dblink", "dblink_exec", "dblink_connect",
     "set_config", "pg_reload_conf", "pg_terminate_backend", "pg_cancel_backend",
-    "pg_advisory_lock", "pg_advisory_xact_lock", "pg_try_advisory_lock",
+    "pg_advisory_lock", "pg_advisory_lock_shared",
+    "pg_advisory_xact_lock", "pg_advisory_xact_lock_shared",
+    "pg_try_advisory_lock", "pg_try_advisory_lock_shared",
+    "pg_try_advisory_xact_lock", "pg_try_advisory_xact_lock_shared",
+    "pg_export_snapshot", "pg_logical_emit_message",
     "query_to_xml", "query_to_xml_and_xmlschema", "query_to_xmlschema",
     "cursor_to_xml", "cursor_to_xmlschema",
+    "table_to_xml", "table_to_xmlschema", "table_to_xml_and_xmlschema",
+    "schema_to_xml", "schema_to_xmlschema", "schema_to_xml_and_xmlschema",
+    "database_to_xml", "database_to_xmlschema", "database_to_xml_and_xmlschema",
 }
 
 

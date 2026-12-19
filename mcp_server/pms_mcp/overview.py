@@ -15,8 +15,12 @@ WITH k AS (
     FROM k GROUP BY hotel_id
 ), cc AS (
     -- Hotels imported from FNSrooms have no total in v_daily_kpis: their gross revenue is the sum
-    -- of every cost centre's production that day.
-    SELECT hotel_id, prod_date, sum(amount) AS total FROM pms.fns_production_cc GROUP BY 1, 2
+    -- of every cost centre's production that day, bounded to the overview window.
+    SELECT c.hotel_id, c.prod_date, sum(c.amount) AS total
+    FROM pms.fns_production_cc c
+    JOIN t ON t.hotel_id = c.hotel_id
+    WHERE c.prod_date BETWEEN t.today - 740 AND t.today + 29
+    GROUP BY 1, 2
 )
 SELECT k.hotel_code, t.today, k.stay_date, k.rooms_available, k.rooms_sold, k.room_revenue,
        greatest(cc.total, k.total_revenue, k.room_revenue) AS total_revenue  -- never below the rooms

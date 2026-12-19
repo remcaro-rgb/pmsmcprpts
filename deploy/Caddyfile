@@ -1,5 +1,12 @@
 # Public HTTPS entry point for the MCP server (Claude custom connectors).
 # Caddy obtains and renews the TLS certificate for PMS_DOMAIN automatically.
 {$PMS_DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
 	reverse_proxy mcp:7070
 }

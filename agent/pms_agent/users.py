@@ -2,25 +2,28 @@
 administrators in the website. Which hotels' data a user can see is enforced by the database on
 every query the model runs (row-level security); this module only stores the accounts."""
 
+import asyncio
 import base64
 import hashlib
 import hmac
 import secrets
+from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 
 MIN_PASSWORD = 10
-# scrypt cost: ~50 ms and 16 MiB per check.
-SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**14, 8, 1
+# scrypt cost for newly hashed passwords (~100 ms and 32 MiB per check; existing hashes keep their stored cost).
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2**15, 8, 1
 
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    key = hashlib.scrypt(password.encode(), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=32)
+    key = hashlib.scrypt(password.encode(), salt=salt, n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=32, maxmem=64 * 1024 * 1024)
     b64 = lambda b: base64.b64encode(b).decode()  # noqa: E731
     return f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${b64(salt)}${b64(key)}"
 
@@ -34,7 +37,8 @@ def check_password(password: str, stored: str | None) -> bool:
         n, r, p = int(n), int(r), int(p)
     except ValueError:
         salt_b, key_b, n, r, p = b"\0" * 16, b"", SCRYPT_N, SCRYPT_R, SCRYPT_P
-    actual = hashlib.scrypt(password.encode(), salt=salt_b, n=n, r=r, p=p, dklen=32)
+    maxmem = max(64 * 1024 * 1024, 256 * n * r)
+    actual = hashlib.scrypt(password.encode(), salt=salt_b, n=n, r=r, p=p, dklen=32, maxmem=maxmem)
     return bool(key_b) and hmac.compare_digest(actual, key_b)
 
 
@@ -86,11 +90,33 @@ def _clean(value: Any) -> Any:
 
 
 class UserDirectory:
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, min_size: int = 1, max_size: int = 10):
         self.dsn = dsn
+        self._pool = AsyncConnectionPool(dsn, min_size=min_size, max_size=max_size, open=False,
+                                         kwargs={"row_factory": dict_row})
+        self._opened = False
+        self._open_lock: asyncio.Lock | None = None
 
-    async def _connect(self) -> psycopg.AsyncConnection:
-        return await psycopg.AsyncConnection.connect(self.dsn, row_factory=dict_row)
+    async def _ensure_pool(self) -> AsyncConnectionPool:
+        if not self._opened:
+            if self._open_lock is None:
+                self._open_lock = asyncio.Lock()
+            async with self._open_lock:
+                if not self._opened:
+                    await self._pool.open()
+                    self._opened = True
+        return self._pool
+
+    async def close(self) -> None:
+        if self._opened:
+            await self._pool.close()
+            self._opened = False
+
+    @asynccontextmanager
+    async def _connect(self):
+        pool = await self._ensure_pool()
+        async with pool.connection() as conn:
+            yield conn
 
     @staticmethod
     def _user(row: dict) -> User:
@@ -101,25 +127,36 @@ class UserDirectory:
         return self._user(row) if row else None
 
     async def get_by_email(self, email: str) -> User | None:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             return await self._one(conn, "u.email = %s", (email.strip().lower(),))
 
     async def get(self, user_id: int) -> User | None:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             return await self._one(conn, "u.id = %s", (user_id,))
+
+    async def resolve_login_id(self, login: str) -> int | None:
+        """The account id matching an email or unique ID (for unified brute-force lockout)."""
+        login = login.strip()
+        async with self._connect() as conn:
+            row = await (await conn.execute(
+                "SELECT id FROM app.users WHERE email = lower(%s) OR uniqueid = %s", (login, login))).fetchone()
+            return int(row["id"]) if row else None
 
     async def verify(self, login: str, password: str) -> User | None:
         """The active user with this email or unique ID and password, else None."""
         login = login.strip()
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             row = await (await conn.execute(
                 "SELECT id, password_hash FROM app.users WHERE active AND (email = lower(%s) OR uniqueid = %s)",
                 (login, login))).fetchone()
-            ok = check_password(password, row["password_hash"] if row else None)
-            return await self._one(conn, "u.id = %s", (row["id"],)) if row and ok else None
+        ok = await asyncio.to_thread(check_password, password, row["password_hash"] if row else None)
+        if not (row and ok):
+            return None
+        async with self._connect() as conn:
+            return await self._one(conn, "u.id = %s", (row["id"],))
 
     async def list_users(self) -> list[User]:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             rows = await (await conn.execute(f"{USER_SQL} GROUP BY u.id ORDER BY lower(u.name), u.id")).fetchall()
             return [self._user(r) for r in rows]
 
@@ -131,8 +168,8 @@ class UserDirectory:
             raise UserError("Set a password.")
         values = {k: data.get(k) for k in USER_FIELDS if data.get(k) is not None}
         values["email"] = (values.get("email") or "").lower()
-        values["password_hash"] = hash_password(password)
-        async with await self._connect() as conn:
+        values["password_hash"] = await asyncio.to_thread(hash_password, password)
+        async with self._connect() as conn:
             async with self._errors(), conn.transaction():
                 cols = ", ".join(values)
                 row = await (await conn.execute(
@@ -157,8 +194,8 @@ class UserDirectory:
             if flag in values and values[flag] is None:
                 values.pop(flag)
         if password:
-            values["password_hash"] = hash_password(password)
-        async with await self._connect() as conn:
+            values["password_hash"] = await asyncio.to_thread(hash_password, password)
+        async with self._connect() as conn:
             async with self._errors(), conn.transaction():
                 current = await self._one(conn, "u.id = %s", (user_id,))
                 if current is None:
@@ -178,7 +215,7 @@ class UserDirectory:
             return await self._one(conn, "u.id = %s", (user_id,))
 
     async def delete(self, user_id: int, acting_admin: str) -> None:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             async with conn.transaction():
                 current = await self._one(conn, "u.id = %s", (user_id,))
                 if current is None:
@@ -190,13 +227,13 @@ class UserDirectory:
                 await conn.execute("DELETE FROM app.users WHERE id = %s", (user_id,))
 
     async def list_hotels(self) -> list[dict[str, Any]]:
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             return await (await conn.execute(
                 "SELECT id, code, name, city, country, alojamiento_id, pms_id FROM pms.hotels ORDER BY id")).fetchall()
 
     async def update_hotel(self, hotel_id: int, values: dict[str, int]) -> dict[str, Any]:
         values = {k: v for k, v in values.items() if k in ("alojamiento_id", "pms_id") and v is not None}
-        async with await self._connect() as conn:
+        async with self._connect() as conn:
             async with self._errors(), conn.transaction():
                 if values:
                     sets = ", ".join(f"{k} = %s" for k in values)
@@ -211,13 +248,14 @@ class UserDirectory:
     async def upsert_admin(self, email: str, name: str, password: str) -> User:
         """For the command line: create the administrator, or reset an existing account to one."""
         email = email.strip().lower()
-        async with await self._connect() as conn:
+        pw_hash = await asyncio.to_thread(hash_password, password)
+        async with self._connect() as conn:
             async with self._errors(), conn.transaction():
                 await conn.execute(
                     "INSERT INTO app.users (name, email, password_hash, is_admin, active) VALUES (%s, %s, %s, true, true) "
                     "ON CONFLICT (email) DO UPDATE SET name = excluded.name, password_hash = excluded.password_hash, "
                     "is_admin = true, active = true, updated_at = now()",
-                    (name.strip(), email, hash_password(password)))
+                    (name.strip(), email, pw_hash))
             return await self._one(conn, "u.email = %s", (email,))
 
     @staticmethod
@@ -227,8 +265,10 @@ class UserDirectory:
         if len(known) != len(ids):
             raise UserError("Unknown hotel.")
         await conn.execute("DELETE FROM app.user_hotels WHERE user_id = %s", (user_id,))
-        for hotel_id in ids:
-            await conn.execute("INSERT INTO app.user_hotels (user_id, hotel_id) VALUES (%s, %s)", (user_id, hotel_id))
+        if ids:
+            await conn.execute(
+                "INSERT INTO app.user_hotels (user_id, hotel_id) SELECT %s, unnest(%s::integer[])",
+                (user_id, ids))
 
     @staticmethod
     async def _keep_an_admin(conn, user_id: int) -> None:

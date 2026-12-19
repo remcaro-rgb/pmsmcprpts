@@ -122,12 +122,17 @@ def render(report: dict[str, Any], answer: str, files: list[tuple[str, str, byte
 class Reports:
     """Runs saved reports and emails them; `run_due` sends today's scheduled ones."""
 
-    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, zone, sender=None):
+    CONCURRENCY = 3
+    TIMEOUT = 180.0
+
+    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, zone,
+                 sender=None, is_active=None):
         self.settings = settings
         self.store = store
         self.agent = agent
         self.zone = zone
         self.sender = sender  # replaces send_email (tests)
+        self.is_active = is_active  # async email -> bool, skips deactivated accounts
 
     @property
     def available(self) -> bool:
@@ -144,12 +149,22 @@ class Reports:
     async def run_due(self) -> int:
         now = datetime.now(self.zone)
         today = now.date().isoformat()
-        sent = 0
-        for owner, report in self.store.due_reports(today, now.weekday(), now.day):
-            try:
-                await self.send(owner, report)
-                self.store.update_report(owner, report["id"], last_run=today)
-                sent += 1
-            except Exception:
-                log.exception("report %s for %s failed", report["id"], owner)
-        return sent
+        sem = asyncio.Semaphore(self.CONCURRENCY)
+
+        async def _one(owner: str, report: dict[str, Any]) -> int:
+            if self.is_active and not await self.is_active(owner):
+                log.info("skipping scheduled report %s for inactive user %s", report["id"], owner)
+                return 0
+            async with sem:
+                try:
+                    await asyncio.wait_for(self.send(owner, report), timeout=self.TIMEOUT)
+                    self.store.update_report(owner, report["id"], last_run=today)
+                    return 1
+                except Exception:
+                    log.exception("report %s for %s failed", report["id"], owner)
+                    return 0
+
+        results = await asyncio.gather(
+            *(_one(owner, report) for owner, report in self.store.due_reports(today, now.weekday(), now.day))
+        )
+        return sum(results)

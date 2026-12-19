@@ -1,5 +1,6 @@
 """Read-only query execution against the PMS database."""
 
+import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -7,6 +8,7 @@ from typing import Any
 
 import psycopg
 from psycopg import sql as pgsql
+from psycopg_pool import AsyncConnectionPool
 
 
 class QueryError(Exception):
@@ -35,9 +37,27 @@ def to_json_value(v: Any) -> Any:
 
 
 class Database:
-    def __init__(self, dsn: str, statement_timeout_ms: int = 15000):
+    def __init__(self, dsn: str, statement_timeout_ms: int = 15000, min_size: int = 1, max_size: int = 10):
         self.dsn = dsn
         self.statement_timeout_ms = statement_timeout_ms
+        self._pool = AsyncConnectionPool(dsn, min_size=min_size, max_size=max_size, open=False)
+        self._opened = False
+        self._open_lock: asyncio.Lock | None = None
+
+    async def _ensure_pool(self) -> AsyncConnectionPool:
+        if not self._opened:
+            if self._open_lock is None:
+                self._open_lock = asyncio.Lock()
+            async with self._open_lock:
+                if not self._opened:
+                    await self._pool.open()
+                    self._opened = True
+        return self._pool
+
+    async def close(self) -> None:
+        if self._opened:
+            await self._pool.close()
+            self._opened = False
 
     async def query(self, query: str | pgsql.Composable, params: dict | None = None,
                     max_rows: int = 50_000, hotels: str = "", user: str = "") -> QueryResult:
@@ -47,7 +67,8 @@ class Database:
         `user` is a user-directory email, whose assigned hotels (all for an administrator) apply;
         otherwise `hotels` ("*", "LIS,OPO", or "" for none, the default) does."""
         try:
-            async with await psycopg.AsyncConnection.connect(self.dsn) as conn:
+            pool = await self._ensure_pool()
+            async with pool.connection() as conn:
                 async with conn.transaction():
                     await conn.execute("SET TRANSACTION READ ONLY")
                     await conn.execute("SET LOCAL search_path = pms")

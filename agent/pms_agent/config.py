@@ -11,7 +11,9 @@ def _env_list(name: str, default: str) -> list[str]:
 class Settings:
     mcp_url: str = field(default_factory=lambda: os.environ.get("PMS_MCP_URL", "http://localhost:7070/mcp"))
     # Service token for an MCP server that requires sign-in (its PMS_MCP_SERVICE_TOKEN).
-    mcp_token: str | None = field(default_factory=lambda: os.environ.get("PMS_MCP_TOKEN") or None)
+    mcp_token: str | None = field(default_factory=lambda: os.environ.get("PMS_MCP_TOKEN") or None, repr=False)
+    # Shared service token required from the website (X-Agent-Token header) on all routes except /api/health.
+    service_token: str | None = field(default_factory=lambda: os.environ.get("AGENT_SERVICE_TOKEN") or None, repr=False)
     model: str = field(default_factory=lambda: os.environ.get("PMS_CLAUDE_MODEL", "claude-sonnet-5-5"))
     effort: str = field(default_factory=lambda: os.environ.get("PMS_CLAUDE_EFFORT", "medium"))
     max_tokens: int = field(default_factory=lambda: int(os.environ.get("PMS_CLAUDE_MAX_TOKENS", "64000")))

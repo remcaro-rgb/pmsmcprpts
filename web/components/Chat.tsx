@@ -328,13 +328,44 @@ export default function Chat({
         update((m) => ({ ...m, status: "error", error: httpErrorMessage(res.status, body, t) }));
         return;
       }
-      for await (const ev of readSse(res.body)) {
-        if (ev.event === "conversation") {
-          const id = (ev.data as { id: string }).id;
-          setConversationId(id);
-          showInAddressBar(id);
+      let pendingDelta: { event: "text" | "thinking"; text: string } | null = null;
+      let flushTimer: ReturnType<typeof setTimeout> | null = null;
+      const flushDelta = () => {
+        if (flushTimer !== null) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
         }
-        else update((m) => applyEvent(m, ev));
+        if (!pendingDelta) return;
+        const batch = pendingDelta;
+        pendingDelta = null;
+        update((m) => applyEvent(m, { event: batch.event, data: { text: batch.text } }));
+      };
+      try {
+        for await (const ev of readSse(res.body)) {
+          if (ev.event === "text" || ev.event === "thinking") {
+            const chunk = String((ev.data as { text?: string }).text ?? "");
+            if (pendingDelta && pendingDelta.event === ev.event) {
+              pendingDelta.text += chunk;
+            } else {
+              flushDelta();
+              pendingDelta = { event: ev.event, text: chunk };
+            }
+            if (flushTimer === null) {
+              flushTimer = setTimeout(flushDelta, 50);
+            }
+          } else {
+            flushDelta();
+            if (ev.event === "conversation") {
+              const id = (ev.data as { id: string }).id;
+              setConversationId(id);
+              showInAddressBar(id);
+            } else {
+              update((m) => applyEvent(m, ev));
+            }
+          }
+        }
+      } finally {
+        flushDelta();
       }
       update((m) =>
         m.status === "streaming"

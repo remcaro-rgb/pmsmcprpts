@@ -30,8 +30,9 @@ DEFAULT_RULES = (
 
 class RateLimitMiddleware:
     def __init__(self, app, rules=DEFAULT_RULES, trust_proxy: bool = False, service_token: str | None = None,
-                 clock=time.monotonic):
+                 clock=time.monotonic, trusted_hops: int = 1):
         self.app, self.rules, self.trust_proxy = app, rules, trust_proxy
+        self.trusted_hops = max(1, trusted_hops)
         self.exempt = f"Bearer {service_token}".encode() if service_token else None
         self.clock = clock
         self.hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
@@ -39,9 +40,16 @@ class RateLimitMiddleware:
 
     def _client(self, scope) -> str:
         headers = dict(scope.get("headers") or [])
-        if self.trust_proxy and b"x-forwarded-for" in headers:
-            # The proxy appends the address it saw; the left-most entry is the original client.
-            return headers[b"x-forwarded-for"].decode().split(",")[0].strip()
+        if self.trust_proxy:
+            cf_ip = headers.get(b"cf-connecting-ip", b"").decode("utf-8", errors="ignore").strip()
+            if cf_ip:
+                return cf_ip
+            if b"x-forwarded-for" in headers:
+                # Reverse proxies append the peer IP on the right; taking the right-most untrusted
+                # hop prevents clients from spoofing left-most entries to bypass rate limits.
+                parts = [p.strip() for p in headers[b"x-forwarded-for"].decode("utf-8", errors="ignore").split(",") if p.strip()]
+                if parts:
+                    return parts[max(0, len(parts) - self.trusted_hops)]
         client = scope.get("client")
         return client[0] if client else "unknown"
 

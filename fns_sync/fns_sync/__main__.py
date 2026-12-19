@@ -194,11 +194,17 @@ def last_slot(cfg: Config, now: datetime) -> datetime:
     return at if at <= now else at - timedelta(days=1)
 
 
+MAX_FAILURE_BACKOFF = timedelta(hours=6)
+
+
 def due(cfg: Config, row: dict, times: dict, pending: bool, now: datetime) -> str | None:
     """Why the hotel's import should run now, or None. times: store.run_times."""
     if times["status"] == "running":
         return None
     retry = timedelta(minutes=cfg.retry_minutes)
+    consec = int(times.get("consecutive_failures") or 0)
+    if times["status"] == "failed" and consec >= 2:
+        retry = min(retry * (2 ** min(consec - 1, 4)), MAX_FAILURE_BACKOFF)
     waited = times["finished"] is None or times["finished"] + retry <= now
     if row.get("run_requested_at") and (times["started"] is None or row["run_requested_at"] > times["started"]):
         return "requested in the Admin page"
@@ -238,13 +244,18 @@ def import_hotel(base: Config, conn: psycopg.Connection, row: dict, make_sync=Sy
 def due_hotels(base: Config, conn: psycopg.Connection, now: datetime) -> list[tuple[dict, str]]:
     """The hotels to import now and why: the ones asked for in the Admin page first, then in the
     order they were added."""
+    hotels = store.fns_hotels(conn)
+    if not hotels:
+        return []
+    steps_by_hotel = store.all_loaded_steps(conn)
+    times_by_hotel = store.all_run_times(conn)
+    empty_times = {"started": None, "finished": None, "status": None, "last_ok": None, "consecutive_failures": 0}
     found = []
-    for row in store.fns_hotels(conn):
+    for row in hotels:
         cfg = base.for_hotel(row, account=False)
         hotel_id = row["hotel_id"]
-        pending = bool(set(HISTORY_STEPS) - (store.loaded_steps(conn, hotel_id) if hotel_id else set()))
-        reason = due(cfg, row, store.run_times(conn, hotel_id) if hotel_id else
-                     {"started": None, "finished": None, "status": None, "last_ok": None}, pending, now)
+        pending = bool(set(HISTORY_STEPS) - (steps_by_hotel.get(hotel_id, set()) if hotel_id else set()))
+        reason = due(cfg, row, times_by_hotel.get(hotel_id, empty_times) if hotel_id else empty_times, pending, now)
         if reason:
             found.append((row, reason))
     found.sort(key=lambda f: f[1] != "requested in the Admin page")

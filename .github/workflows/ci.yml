@@ -64,6 +64,8 @@ jobs:
           psql -d pms -v ON_ERROR_STOP=1 -q -f db/init/04_hotel_access.sql
           POSTGRES_USER=pms POSTGRES_DB=pms PMS_APP_PASSWORD=pms_app bash db/init/05_users.sh
           psql -d pms -v ON_ERROR_STOP=1 -q -f db/init/06_fns.sql
+          psql -d pms -v ON_ERROR_STOP=1 -q -f db/init/07_security_and_perf.sql
+          POSTGRES_USER=pms POSTGRES_DB=pms PMS_SYNC_PASSWORD=pms_sync bash db/init/08_sync_role.sh
           python db/seed.py
 
       - name: Python tests

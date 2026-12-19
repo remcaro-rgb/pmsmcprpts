@@ -7,6 +7,7 @@ import hashlib
 from cryptography.fernet import Fernet, InvalidToken
 
 PREFIX = "fernet:"
+MIN_KEY_LEN = 32
 
 
 def _fernet(key: str) -> Fernet:
@@ -16,6 +17,8 @@ def _fernet(key: str) -> Fernet:
 
 
 def encrypt(value: str, key: str) -> str:
+    if len(key or "") < MIN_KEY_LEN:
+        raise ValueError(f"FNS_SECRET_KEY must be at least {MIN_KEY_LEN} characters.")
     return PREFIX + _fernet(key).encrypt(value.encode()).decode()
 
 

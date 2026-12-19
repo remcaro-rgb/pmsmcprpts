@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fileUrl, type ChartPayload, type FileInfo, type LegacyChart } from "@/lib/chat";
 import { useI18n } from "./I18n";
 import { Icon } from "./Icons";
@@ -12,6 +12,10 @@ function subscribeTheme(onChange: () => void) {
   return () => observer.disconnect();
 }
 const isDark = () => document.documentElement.classList.contains("dark");
+
+function svgDataUri(svg: string): string {
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
 
 /** Draws the Vega-Lite spec with vega-embed, loaded on first use. Expressions run in Vega's
  * interpreter (no generated code) and nothing is loaded from the network: the data is in the spec. */
@@ -91,7 +95,7 @@ function DataTable({ table }: { table: ChartPayload["table"] }) {
   );
 }
 
-export default function ChartView({ chart, file }: { chart: ChartPayload | LegacyChart; file: FileInfo | null }) {
+function ChartView({ chart, file }: { chart: ChartPayload | LegacyChart; file: FileInfo | null }) {
   const { t } = useI18n();
   const [showData, setShowData] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -122,9 +126,9 @@ export default function ChartView({ chart, file }: { chart: ChartPayload | Legac
         <VegaChart chart={vega} onError={onError} />
       ) : "svg_light" in chart ? (
         <>
-          {/* Charts saved before the Vega-Lite charts: server-rendered SVGs (labels XML-escaped). */}
-          <div className="dark:hidden [&_svg]:h-auto [&_svg]:w-full" dangerouslySetInnerHTML={{ __html: chart.svg_light }} />
-          <div className="hidden dark:block [&_svg]:h-auto [&_svg]:w-full" dangerouslySetInnerHTML={{ __html: chart.svg_dark }} />
+          {/* Legacy server-rendered SVGs loaded via <img> so embedded scripts cannot execute. */}
+          <img src={svgDataUri(chart.svg_light)} alt={file?.filename ?? "Chart"} className="h-auto w-full dark:hidden" />
+          <img src={svgDataUri(chart.svg_dark)} alt={file?.filename ?? "Chart"} className="hidden h-auto w-full dark:block" />
         </>
       ) : (
         <p className="px-4 py-6 text-sm text-stone-500">{t.chartFailed}</p>
@@ -208,3 +212,5 @@ export default function ChartView({ chart, file }: { chart: ChartPayload | Legac
     </figure>
   );
 }
+
+export default memo(ChartView);

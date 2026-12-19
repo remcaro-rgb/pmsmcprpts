@@ -38,9 +38,12 @@ export async function GET(req: NextRequest): Promise<Response> {
       idTokenExpected: true,
     });
     const claims: Record<string, unknown> = tokens.claims() ?? {};
-    email = String(claims.email ?? claims.preferred_username ?? "").toLowerCase();
+    const rawEmail = claims.email ?? (auth.allowPreferredUsername ? claims.preferred_username : "");
+    email = String(rawEmail ?? "").trim().toLowerCase();
     if (!email.includes("@")) throw new Error("the provider did not share an email address");
-    if (claims.email_verified === false) throw new Error(`${email} is not verified`);
+    if (!auth.allowUnverifiedEmail && claims.email_verified !== true) {
+      throw new Error(`${email} is not verified`);
+    }
   } catch (e) {
     const reason = e instanceof Error ? e.message : String(e);
     return messagePage(t.signInFailedTitle, t.signInFailedBody(reason), 400, true, locale);
