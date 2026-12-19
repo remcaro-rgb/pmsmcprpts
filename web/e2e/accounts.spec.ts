@@ -21,23 +21,34 @@ async function askForKpis(page: Page) {
   await box.fill("How did each hotel do last quarter?");
   await box.press("Enter");
   const answer = page.getByTestId("assistant-message").last();
-  await expect(answer).toContainText("tokens in");
+  await expect(answer.getByTestId("answer-actions")).toBeVisible();
   return answer;
 }
 
 test("administrators manage users, and users see only their hotels", async ({ page }) => {
   await signIn(page, ACCOUNTS_ADMIN.email, "not-the-password");
   await expect(page.getByRole("alert").filter({ hasText: "Wrong email or password." })).toBeVisible();
+  // The email typed is still there: only the password is asked again.
+  await expect(page.getByLabel("Email or ID")).toHaveValue(ACCOUNTS_ADMIN.email);
 
   // The administrator sees every hotel.
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   const all = await askForKpis(page);
+  await expect(all).toContainText("tokens in"); // for administrators only
   for (const code of ["LIS", "BCN", "OPO"]) await expect(all.getByRole("cell", { name: code, exact: true })).toBeVisible();
 
   // ...and creates a user for Lisbon only.
   await page.getByRole("button", { name: "Account menu" }).click();
   await page.getByRole("link", { name: "Admin" }).click();
   await expect(page.getByRole("heading", { name: "Administration" })).toBeVisible();
+  // The arrow keys move between the tabs, and the open one is kept in the address.
+  await page.getByRole("tab", { name: "Users" }).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("tab", { name: "Hotels" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Hotels" })).toBeFocused();
+  await expect(page).toHaveURL(/tab=hotels/);
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("tab", { name: "Users" })).toHaveAttribute("aria-selected", "true");
   await page.getByRole("button", { name: "New user" }).click();
   await page.getByLabel("Name").fill(user.name);
   await page.getByLabel("Email").fill(user.email);
@@ -63,6 +74,7 @@ test("administrators manage users, and users see only their hotels", async ({ pa
   // The user sees Lisbon only, and has no administration.
   await signIn(page, user.email, user.password);
   const mine = await askForKpis(page);
+  await expect(mine).not.toContainText("tokens in");
   await expect(mine.getByRole("cell", { name: "LIS", exact: true })).toBeVisible();
   for (const code of ["BCN", "OPO"]) await expect(mine.getByRole("cell", { name: code, exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Account menu" }).click();
@@ -76,8 +88,8 @@ test("administrators manage users, and users see only their hotels", async ({ pa
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   await page.goto("/admin");
   await page.getByRole("button", { name: `Edit ${user.name}` }).click();
-  page.once("dialog", (d) => d.accept());
   await page.getByRole("button", { name: "Delete user" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete user" }).click();
   await expect(page.getByRole("row", { name: new RegExp(user.email) })).toHaveCount(0);
 });
 
@@ -90,7 +102,7 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
   await page.getByRole("tab", { name: "FNS import" }).click();
   await page.getByRole("button", { name: "Add hotel" }).click();
 
-  await page.getByLabel("Alojamiento ID").fill(String(500_000_000 + stamp));
+  await page.getByLabel("Property ID (FNS)").fill(String(500_000_000 + stamp));
   // The central ID is optional: left empty here.
   await expect(page.getByLabel("Central ID (optional)")).not.toHaveAttribute("required", "");
   // 0 in an optional ID means none.
@@ -119,7 +131,7 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
 
   // A code another hotel has is refused with the reason.
   await page.getByRole("button", { name: "Add hotel" }).click();
-  await page.getByLabel("Alojamiento ID").fill(String(600_000_000 + stamp));
+  await page.getByLabel("Property ID (FNS)").fill(String(600_000_000 + stamp));
   await page.getByLabel("Central ID").fill("4284");
   await page.getByLabel("Name").fill("Clash");
   await page.getByLabel("Code", { exact: true }).fill("LIS");

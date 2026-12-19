@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import type { Recommendation } from "@/lib/home";
+import { clock, type Recommendation } from "@/lib/home";
 import type { Locale } from "@/lib/i18n";
 import { Icon } from "./Icons";
 import { useI18n } from "./I18n";
@@ -57,10 +57,6 @@ const IMPACT = {
   risk: "bg-amber-50 text-amber-700 dark:bg-amber-950 dark:text-amber-400",
   info: "bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300",
 };
-
-function hhmm(iso: string): string {
-  return iso.slice(11, 16);
-}
 
 /** "Recomendaciones del día": choosing one asks the agent for its analysis; each takes a thumbs up
  * or down and can be marked done. */
@@ -144,8 +140,15 @@ export default function Recommendations({
         <h2 id="recommendations-title" className="text-lg font-semibold tracking-tight">
           {t.recommendationsTitle}
         </h2>
+        <span
+          className="rounded-md border border-stone-300 px-1.5 py-0.5 text-[11px] font-semibold text-stone-600 dark:border-stone-700 dark:text-stone-300"
+          title={t.aiLabelHint}
+        >
+          {t.aiLabel}
+          <span className="sr-only">: {t.aiLabelHint}</span>
+        </span>
         {current.day && (
-          <span className="ml-auto hidden text-xs text-stone-500 sm:inline">{t.updatedAt(hhmm(current.day.generated_at))}</span>
+          <span className="ml-auto hidden text-xs text-stone-500 sm:inline">{t.updatedAt(clock(current.day.generated_at, locale))}</span>
         )}
       </div>
       {current.failed ? (
@@ -180,18 +183,18 @@ export default function Recommendations({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                     <span className={`text-[15px] font-semibold ${done ? "line-through" : ""}`}>{r.title}</span>
-                    {r.impact && <span className={`rounded-full px-2 py-px text-xs font-semibold ${IMPACT[r.kind] ?? IMPACT.info}`}>{r.impact}</span>}
+                    {r.impact && <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${IMPACT[r.kind] ?? IMPACT.info}`}>{r.impact}</span>}
                     {r.hotel && <span className="text-xs text-stone-500">{r.hotel}</span>}
                   </div>
                   <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">{r.detail}</p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5">
                     <button onClick={() => onAsk(r.question || r.title)} className={`${on} font-semibold`}>
-                      <Icon name="chevron" className="size-3.5" />
+                      <Icon name="send" className="size-3.5" />
                       {t.recommendationAsk}
                     </button>
-                    <button onClick={() => toggleDone(i)} aria-pressed={done} className={done ? on : plain} title={t.markDone}>
+                    <button onClick={() => toggleDone(i)} aria-pressed={done} className={done ? on : plain}>
                       <Icon name="check" className="size-3.5" />
-                      {t.markedDone}
+                      {done ? t.markedDone : t.markDone}
                     </button>
                     <span className="flex-1" />
                     <button onClick={() => vote(i, "up")} aria-pressed={r.feedback === "up"} aria-label={t.useful} title={t.useful} className={r.feedback === "up" ? on : plain}>

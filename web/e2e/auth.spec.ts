@@ -18,7 +18,9 @@ test("signs in through the provider, chats, and signs out", async ({ page }) => 
   const box = page.getByLabel("Message");
   await box.fill("How is occupancy?");
   await box.press("Enter");
-  await expect(page.getByTestId("assistant-message")).toContainText("tokens in");
+  await expect(page.getByTestId("answer-actions")).toBeVisible();
+  // Token counts are for administrators.
+  await expect(page.getByTestId("assistant-message")).not.toContainText("tokens in");
 
   await page.getByRole("button", { name: "Account menu" }).click();
   await page.getByRole("button", { name: "Sign out" }).click();
@@ -80,7 +82,9 @@ test("each person sees only their own conversations", async ({ page }) => {
   const box = page.getByLabel("Message");
   await box.fill("Ann's private question about occupancy");
   await box.press("Enter");
-  await expect(page.getByTestId("assistant-message")).toContainText("tokens in");
+  await expect(page.getByTestId("answer-actions")).toBeVisible();
+  // Token counts are for administrators.
+  await expect(page.getByTestId("assistant-message")).not.toContainText("tokens in");
   const sidebar = page.getByRole("complementary", { name: "Conversations" });
   await expect(sidebar.getByRole("button", { name: /^Ann's private question/ })).toBeVisible();
   const annUrl = page.url();

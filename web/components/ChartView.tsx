@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fileUrl, type ChartPayload, type FileInfo, type LegacyChart } from "@/lib/chat";
+import Modal from "./Modal";
 import { useI18n } from "./I18n";
 import { Icon } from "./Icons";
 
@@ -110,13 +111,6 @@ function ChartView({ chart, file }: { chart: ChartPayload | LegacyChart; file: F
   }, [original, kind]);
   const types = original?.type && original.variants ? [original.type, ...Object.keys(original.variants)] : [];
 
-  useEffect(() => {
-    if (!full) return;
-    const close = (e: KeyboardEvent) => e.key === "Escape" && setFull(false);
-    document.addEventListener("keydown", close);
-    return () => document.removeEventListener("keydown", close);
-  }, [full]);
-
   return (
     <figure
       className="overflow-hidden rounded-xl border border-black/10 bg-[#fcfcfb] dark:border-white/10 dark:bg-[#1a1a19]"
@@ -184,17 +178,12 @@ function ChartView({ chart, file }: { chart: ChartPayload | LegacyChart; file: F
         )}
       </figcaption>
       {full && vega && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={vega.title}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-8"
-          onClick={(e) => e.target === e.currentTarget && setFull(false)}
-        >
-          <div className="max-h-full w-full max-w-6xl overflow-auto rounded-2xl bg-[#fcfcfb] p-4 shadow-2xl dark:bg-[#1a1a19]">
+        <Modal label={vega.title} onClose={() => setFull(false)} className="items-center justify-center sm:p-8">
+          <div className="max-h-full w-full max-w-6xl overflow-auto overscroll-contain rounded-2xl bg-[#fcfcfb] p-4 shadow-2xl dark:bg-[#1a1a19]">
             <div className="mb-2 flex justify-end">
               <button
                 type="button"
+                autoFocus
                 onClick={() => setFull(false)}
                 aria-label={t.close}
                 className="flex size-8 items-center justify-center rounded-lg text-stone-500 hover:bg-stone-100 dark:hover:bg-stone-800"
@@ -205,7 +194,7 @@ function ChartView({ chart, file }: { chart: ChartPayload | LegacyChart; file: F
             <VegaChart chart={vega} onError={onError} />
             <DataTable table={vega.table} />
           </div>
-        </div>
+        </Modal>
       )}
 
       {vega && showData && <DataTable table={vega.table} />}

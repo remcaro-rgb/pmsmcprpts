@@ -39,7 +39,7 @@ const EMPTY = (): Form => ({
 });
 
 const input =
-  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm outline-none focus:border-accent dark:border-stone-700 dark:bg-stone-900";
+  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-accent dark:border-stone-700 dark:bg-stone-900";
 const button = "rounded-lg border border-stone-200 px-3 py-1.5 text-sm hover:bg-stone-100 disabled:opacity-50 dark:border-stone-700 dark:hover:bg-stone-900";
 const primary = "rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50";
 
@@ -102,11 +102,17 @@ export default function FnsPanel({ api, onNotice }: { api: Api; onNotice: (text:
     );
   }
 
+  const troubled = data?.hotels.filter((h) => h.last?.status === "failed" || h.last?.status === "partial").length ?? 0;
   return (
     <section className="mt-4" data-testid="fns-panel">
       <p className="text-sm text-stone-500">{t.fnsIntro}</p>
       <button className={`${primary} mt-3`} onClick={() => setEditing("new")}>{t.fnsAdd}</button>
       {data && data.hotels.length === 0 && <p className="mt-4 text-sm text-stone-500">{t.fnsNoHotels}</p>}
+      {data && data.hotels.length > 0 && (
+        <p className={`mt-4 text-sm font-medium ${troubled ? "text-amber-800 dark:text-amber-300" : "text-stone-600 dark:text-stone-400"}`} data-testid="fns-summary">
+          {troubled ? t.fnsAttention(troubled, data.hotels.length) : t.fnsAllFine(data.hotels.length)}
+        </p>
+      )}
       <ul className="mt-4 space-y-3">
         {data?.hotels.map((h) => (
           <HotelCard
@@ -150,6 +156,9 @@ function HotelCard({
     scheduled: "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200",
     paused: "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-300",
   }[h.state];
+  // "Up to date" only when the last import finished: a failed one says so in the badge.
+  const trouble = h.state === "scheduled" && (h.last?.status === "failed" || h.last?.status === "partial") ? h.last.status : null;
+  const warn = "bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-200";
 
   const showRuns = async () => {
     if (runs) return setRuns(null);
@@ -163,7 +172,9 @@ function HotelCard({
         <span className="font-semibold">{h.code}</span>
         <span>{h.name}</span>
         {h.city && <span className="text-sm text-stone-500">{h.city}</span>}
-        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${badge}`} data-testid="fns-state">{t.fnsState[h.state]}</span>
+        <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${trouble ? warn : badge}`} data-testid="fns-state">
+          {trouble === "failed" ? t.fnsLastFailed : trouble === "partial" ? t.fnsLastPartial : t.fnsState[h.state]}
+        </span>
         <span className="ml-auto flex flex-wrap gap-2">
           <button
             className={button}
@@ -186,7 +197,7 @@ function HotelCard({
         </span>
       </div>
       <p className="mt-1 text-xs text-stone-500">
-        {t.fnsAlojamientoId} {h.alojamiento_id}{h.central_id ? ` · ${t.fnsCentralId} ${h.central_id}` : ""} · {h.timezone} · {h.currency ?? "—"}
+        {t.fnsAlojamientoId} {h.alojamiento_id}{h.central_id ? ` · ${t.fnsCentralId} ${h.central_id}` : ""} · {h.timezone} · {h.currency ?? t.currencyNotSet}
       </p>
 
       {h.current && (

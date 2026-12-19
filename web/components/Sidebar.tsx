@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { groupConversations, shortDate, type ConversationSummary } from "@/lib/chat";
 import type { Report } from "@/lib/reports";
 import { Icon } from "./Icons";
@@ -35,15 +35,57 @@ function Sidebar(props: Props) {
   const q = query.trim().toLowerCase();
   const matching = conversations?.filter((c) => !q || c.title.toLowerCase().includes(q)) ?? null;
   const groups = matching ? groupConversations(matching) : [];
+  const asideRef = useRef<HTMLElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  // As a drawer (phones): focus moves in and stays in, Escape closes it, and focus goes back to
+  // the button that opened it.
+  useEffect(() => {
+    if (!open || window.matchMedia("(min-width: 768px)").matches) return;
+    const before = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    const keys = (e: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return; // a question on top of the drawer has the keyboard
+      if (e.key === "Escape") return onCloseRef.current();
+      if (e.key !== "Tab") return;
+      const stops = [...(asideRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled), input, a[href]") ?? [])].filter(
+        (el) => el.offsetParent !== null,
+      );
+      const first = stops[0];
+      const last = stops[stops.length - 1];
+      if (!first || !last) return;
+      const at = document.activeElement;
+      if (e.shiftKey ? at === first : at === last) {
+        e.preventDefault();
+        (e.shiftKey ? last : first).focus();
+      } else if (!asideRef.current?.contains(at)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", keys);
+    return () => {
+      document.removeEventListener("keydown", keys);
+      if (before?.isConnected) before.focus();
+    };
+  }, [open]);
+
+  // A drawer is a dialog, and <aside> can't take that role.
+  const Panel = open ? "div" : "aside";
   const action =
     "flex size-7 items-center justify-center rounded-md text-stone-500 hover:bg-stone-300 hover:text-stone-900 disabled:opacity-30 dark:hover:bg-stone-700 dark:hover:text-stone-100";
 
   return (
     <>
       {open && <div className="fixed inset-0 z-20 bg-black/30 md:hidden" onClick={onClose} aria-hidden="true" />}
-      <aside
+      <Panel
+        ref={asideRef as React.Ref<HTMLDivElement>}
         aria-label={t.conversations}
-        className={`${open ? "fixed inset-y-0 left-0 z-30 flex w-72 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] shadow-xl md:p-3" : "hidden"} flex-col gap-3 border-r border-stone-200 bg-stone-100 p-3 md:static md:flex md:w-64 md:shadow-none dark:border-stone-800 dark:bg-stone-900`}
+        role={open ? "dialog" : undefined}
+        aria-modal={open ? true : undefined}
+        className={`${open ? "overscroll-contain fixed inset-y-0 left-0 z-30 flex w-72 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] shadow-xl md:p-3" : "hidden"} flex-col gap-3 border-r border-stone-200 bg-stone-100 p-3 md:static md:flex md:w-64 md:shadow-none dark:border-stone-800 dark:bg-stone-900`}
       >
         <div className="flex items-center gap-2">
           <button
@@ -54,20 +96,20 @@ function Sidebar(props: Props) {
             <Icon name="plus" />
             {t.newChat}
           </button>
-          <button onClick={onClose} aria-label={t.close} className="rounded-lg p-2 text-stone-500 hover:bg-stone-200 md:hidden dark:hover:bg-stone-800">
+          <button ref={closeRef} onClick={onClose} aria-label={t.close} className="rounded-lg p-2 text-stone-500 hover:bg-stone-200 md:hidden dark:hover:bg-stone-800">
             <Icon name="close" />
           </button>
         </div>
         {!!conversations?.length && (
-          <label className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-sm focus-within:border-accent dark:border-stone-700 dark:bg-stone-950">
-            <Icon name="search" className="size-4 text-stone-400" />
+          <label className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-sm focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/40 dark:border-stone-700 dark:bg-stone-950">
+            <Icon name="search" className="size-4 text-stone-500" />
             <input
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={t.searchConversations}
               aria-label={t.searchConversations}
-              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-stone-400"
+              className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-stone-500 dark:placeholder:text-stone-400"
             />
           </label>
         )}
@@ -92,7 +134,7 @@ function Sidebar(props: Props) {
           ) : (
             groups.map((g) => (
               <div key={g.key} className="mb-3">
-                <h3 className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-stone-500">{t.groups[g.key]}</h3>
+                <h3 className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">{t.groups[g.key]}</h3>
                 <ul className="space-y-0.5">
                   {g.items.map((c) => (
                     <li key={c.id} className="group relative">
@@ -104,7 +146,7 @@ function Sidebar(props: Props) {
                       >
                         {c.pinned && <Icon name="pin" className="size-3.5 self-center text-stone-400" />}
                         <span className="min-w-0 flex-1 truncate">{c.title}</span>
-                        <span className="hidden shrink-0 text-xs text-stone-500 md:inline md:group-focus-within:hidden md:group-hover:hidden">{shortDate(c.updated, undefined, locale)}</span>
+                        <span className="hidden shrink-0 text-xs text-stone-600 md:inline dark:text-stone-400 md:group-focus-within:hidden md:group-hover:hidden">{shortDate(c.updated, undefined, locale)}</span>
                       </button>
                       <div className="absolute right-1 top-1/2 flex -translate-y-1/2 gap-0.5 md:opacity-0 md:group-focus-within:opacity-100 md:group-hover:opacity-100">
                         <button onClick={() => onPin(c)} disabled={disabled} aria-label={`${c.pinned ? t.unpin : t.pin} “${c.title}”`} title={c.pinned ? t.unpin : t.pin} className={action}>
@@ -126,7 +168,7 @@ function Sidebar(props: Props) {
         </nav>
         {reports.length > 0 && (
           <section aria-labelledby="reports-title" className="-mx-1 max-h-[40%] overflow-y-auto border-t border-stone-200 px-1 pt-2 dark:border-stone-800" data-testid="reports">
-            <h3 id="reports-title" className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-stone-500">{t.reportsTitle}</h3>
+            <h3 id="reports-title" className="px-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-stone-600 dark:text-stone-400">{t.reportsTitle}</h3>
             <ul className="space-y-0.5">
               {reports.map((r) => (
                 <li key={r.id} className="group relative">
@@ -139,7 +181,7 @@ function Sidebar(props: Props) {
                     <Icon name={r.schedule === "none" ? "save" : "clock"} className="size-3.5 text-stone-400" />
                     <span className="min-w-0 flex-1 truncate">{r.title}</span>
                     {r.schedule !== "none" && (
-                      <span className="hidden shrink-0 text-xs text-stone-500 md:inline md:group-focus-within:hidden md:group-hover:hidden">
+                      <span className="hidden shrink-0 text-xs text-stone-600 md:inline dark:text-stone-400 md:group-focus-within:hidden md:group-hover:hidden">
                         {t.scheduleShort[r.schedule]}
                       </span>
                     )}
@@ -162,7 +204,7 @@ function Sidebar(props: Props) {
             </ul>
           </section>
         )}
-      </aside>
+      </Panel>
     </>
   );
 }

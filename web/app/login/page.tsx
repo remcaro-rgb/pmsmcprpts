@@ -28,6 +28,7 @@ export default async function Login({ searchParams }: { searchParams: Promise<Re
       )}
       <LoginForm
         returnTo={returnTo}
+        failed={!!error}
         t={{
           loginLabel: t.loginLabel,
           passwordLabel: t.passwordLabel,
@@ -35,6 +36,8 @@ export default async function Login({ searchParams }: { searchParams: Promise<Re
           hidePassword: t.hidePassword,
           rememberMe: t.rememberMe,
           signInButton: t.signInButton,
+          signingIn: t.signingIn,
+          forgotPassword: t.forgotPassword,
         }}
       />
     </main>

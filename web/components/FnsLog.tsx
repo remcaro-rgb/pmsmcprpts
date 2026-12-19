@@ -9,7 +9,7 @@ import { useI18n } from "./I18n";
 type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
 
 const input =
-  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-accent dark:border-stone-700 dark:bg-stone-900";
+  "mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm focus:border-accent dark:border-stone-700 dark:bg-stone-900";
 const button = "rounded-lg border border-stone-200 px-3 py-1.5 text-sm hover:bg-stone-100 disabled:opacity-50 dark:border-stone-700 dark:hover:bg-stone-900";
 const BADGE: Record<FnsLogLevel, string> = {
   error: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200",
@@ -102,7 +102,7 @@ export default function FnsLog({ api }: { api: Api }) {
         </label>
         <label className="block text-sm">
           <span className="font-medium">{t.logSearch}</span>
-          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t.logSearchHint} maxLength={200} className={input} />
+          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder={t.logSearchHint} maxLength={200} className={`${input} placeholder:text-stone-500 dark:placeholder:text-stone-400`} />
         </label>
       </div>
       <fieldset className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
@@ -134,7 +134,7 @@ export default function FnsLog({ api }: { api: Api }) {
               className="flex w-full flex-wrap items-baseline gap-x-3 gap-y-1 px-3 py-2 text-left text-sm hover:bg-stone-50 dark:hover:bg-stone-900"
             >
               <span className="shrink-0 tabular-nums text-xs text-stone-500">{when(e.at)}</span>
-              <span className="w-14 shrink-0 text-xs font-semibold">{e.code ?? t.logService}</span>
+              <span className="min-w-14 max-w-32 shrink-0 truncate text-xs font-semibold" title={e.code ?? t.logService}>{e.code ?? t.logService}</span>
               <span className={`w-24 shrink-0 rounded-full px-2 py-0.5 text-center text-xs font-medium ${BADGE[e.level]}`}>{t.logLevels[e.level]}</span>
               <span className="min-w-0 flex-1 basis-64 break-words">{e.message}</span>
             </button>

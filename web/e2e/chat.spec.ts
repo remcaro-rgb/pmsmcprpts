@@ -27,6 +27,13 @@ test("answers a starter question with the query, results and a streamed answer",
   await expect(answer.locator(".markdown table tbody tr")).toHaveCount(3);
   await expect(answer).toContainText("tokens in");
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+  // The table sits in a box the keyboard can reach (to scroll a wide one), the answer says which
+  // hotel and period it was asked for, and screen readers hear that it's ready.
+  await expect(answer.getByRole("region", { name: "Table" })).toHaveAttribute("tabindex", "0");
+  await expect(answer.getByTestId("asked-for")).toHaveText("Tagus Riverside Hotel · This month");
+  await expect(page.getByTestId("announcement")).toHaveText("Answer ready");
+  await expect(page.getByTestId("ai-disclosure")).toContainText("AI-generated");
+  await expect(page.getByRole("main")).toHaveCount(1);
 });
 
 test("follow-up questions continue the conversation and show SQL", async ({ page }) => {
@@ -88,9 +95,19 @@ test("an answer saves as a report that runs again from the sidebar", async ({ pa
   await page.getByTestId("answer-actions").getByRole("button", { name: "Save as report" }).click();
   const dialog = page.getByRole("dialog", { name: "Save as report" });
   await expect(dialog).toContainText("How is occupancy for the saved test?");
-  // Without SMTP it can't be emailed: only "open it myself".
-  await expect(dialog.getByRole("radio", { name: /Every day/ })).toBeDisabled();
-  await expect(dialog).toContainText("To get it by email");
+  // Without SMTP it can't be emailed: the choices aren't offered, and it says why.
+  await expect(dialog.getByRole("radio")).toHaveCount(0);
+  await expect(dialog).toContainText("Email delivery isn't set up yet");
+  // The keyboard stays inside the window; Escape closes it and goes back to the button.
+  await expect(dialog.getByLabel("Name")).toBeFocused();
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    expect(await dialog.evaluate((d) => d.contains(document.activeElement))).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByTestId("answer-actions").getByRole("button", { name: "Save as report" })).toBeFocused();
+  await page.getByTestId("answer-actions").getByRole("button", { name: "Save as report" }).click();
   await dialog.getByLabel("Name").fill("Saved test");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toHaveCount(0);
@@ -109,8 +126,13 @@ test("an answer saves as a report that runs again from the sidebar", async ({ pa
   await page.getByRole("dialog").getByLabel("Name").fill("Saved test, renamed");
   await page.getByRole("dialog").getByRole("button", { name: "Save" }).click();
   await expect(reports.getByRole("button", { name: "Run “Saved test, renamed”" })).toBeVisible();
-  page.once("dialog", (d) => d.accept());
   await reports.getByRole("button", { name: "Delete “Saved test, renamed”" }).click();
+  // Cancel keeps it; Delete removes it.
+  const confirm = page.getByRole("dialog", { name: "Delete the report “Saved test, renamed”?" });
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await expect(reports.getByRole("button", { name: "Run “Saved test, renamed”" })).toBeVisible();
+  await reports.getByRole("button", { name: "Delete “Saved test, renamed”" }).click();
+  await confirm.getByRole("button", { name: "Delete" }).click();
   await expect(page.getByTestId("reports")).toHaveCount(0);
 });
 
@@ -131,23 +153,24 @@ test("the home screen shows the key figures, recommendations and questions", asy
 
   // Recommendations: marked done and voted on, and still so after a reload.
   const section = page.getByTestId("recommendations");
-  await expect(section.getByRole("heading", { name: "Today's recommendations:" })).toBeVisible();
+  await expect(section.getByRole("heading", { name: "Today's recommendations", exact: true })).toBeVisible();
   const first = section.getByRole("listitem").first();
   await expect(first).toContainText("Cut OTA cancellations");
   await expect(first).toContainText("€18,400 at risk");
   await expect(section.getByRole("listitem")).toHaveCount(3);
   const saved = () => page.waitForResponse((r) => r.url().endsWith("/api/feedback") && r.status() === 204);
-  await Promise.all([saved(), first.getByRole("button", { name: "Done" }).click()]);
+  await Promise.all([saved(), first.getByRole("button", { name: "Mark done" }).click()]);
   await Promise.all([saved(), first.getByRole("button", { name: "Useful", exact: true }).click()]);
   await expect(first.getByRole("button", { name: "Useful", exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.reload();
-  await expect(page.getByTestId("recommendations").getByRole("listitem").first().getByRole("button", { name: "Done" }))
+  await expect(page.getByTestId("recommendations").getByRole("listitem").first().getByRole("button", { name: "Done", exact: true }))
     .toHaveAttribute("aria-pressed", "true");
 
   // Questions grouped by topic.
   const questions = page.getByRole("region", { name: "What would you like to know?" });
   await expect(questions.getByRole("button", { name: /occupancy, ADR and RevPAR/ })).toHaveCount(1);
-  await page.getByRole("tab", { name: "Charts & documents" }).click();
+  await questions.getByRole("button", { name: "Charts & documents", exact: true }).click();
+  await expect(questions.getByRole("button", { name: "Charts & documents", exact: true })).toHaveAttribute("aria-pressed", "true");
   await expect(questions.getByRole("button", { name: /to Excel/ })).toBeVisible();
   await expect(questions.getByRole("button", { name: /occupancy, ADR and RevPAR/ })).toHaveCount(0);
 
@@ -360,6 +383,11 @@ test("shows refusals as a failed message", async ({ page }) => {
   const alert = page.getByTestId("assistant-message").getByRole("alert");
   await expect(alert).toContainText("declined");
   await expect(alert).toContainText("not added to the conversation");
+  // "Try again" asks the same question in its place, not below it.
+  await alert.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByTestId("assistant-message")).toHaveCount(1);
+  await expect(page.getByText("Please refuse this", { exact: true })).toHaveCount(1);
+  await expect(page.getByTestId("assistant-message").getByRole("alert")).toContainText("declined");
 });
 
 test("charts render inline with tooltips, a data table and a PNG download", async ({ page }) => {
@@ -512,8 +540,10 @@ test("saves conversations to reopen, reload and delete from the sidebar", async 
   // Pin and rename it; search finds it by its new name.
   await sidebar.getByRole("button", { name: /^Pin “How is occupancy for the sidebar test\?”/ }).click();
   await expect(sidebar.getByRole("heading", { name: "Pinned" })).toBeVisible();
-  page.once("dialog", (d) => d.accept("Sidebar test, renamed"));
   await sidebar.getByRole("button", { name: /^Rename “How is occupancy for the sidebar test\?”/ }).click();
+  const rename = page.getByRole("dialog", { name: "New name" });
+  await rename.getByLabel("New name").fill("Sidebar test, renamed");
+  await rename.getByRole("button", { name: "Save" }).click();
   const renamed = sidebar.getByRole("button", { name: /^Sidebar test, renamed/ });
   await expect(renamed).toBeVisible();
   await sidebar.getByLabel("Search conversations").fill("renamed");
@@ -522,8 +552,8 @@ test("saves conversations to reopen, reload and delete from the sidebar", async 
   await expect(sidebar).toContainText("No conversations match.");
   await sidebar.getByLabel("Search conversations").fill("");
 
-  page.once("dialog", (d) => d.accept());
   await sidebar.getByRole("button", { name: /Delete “Sidebar test, renamed”/ }).click();
+  await page.getByRole("dialog", { name: "Delete “Sidebar test, renamed”?" }).getByRole("button", { name: "Delete" }).click();
   await expect(renamed).toHaveCount(0);
   await expect(page.getByText("What would you like to know?")).toBeVisible();
 });
@@ -548,9 +578,24 @@ test("on phones the conversation list opens as a drawer", async ({ page }) => {
   const sidebar = page.getByRole("complementary", { name: "Conversations" });
   await expect(sidebar).toBeHidden();
   await page.getByRole("button", { name: "Show conversations" }).click();
-  await expect(sidebar).toBeVisible();
-  await sidebar.getByRole("button", { name: "Close" }).click();
+  // Open, it's a modal drawer: focus moves in, and Escape closes it and gives focus back.
+  const drawer = page.getByRole("dialog", { name: "Conversations" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "Close" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(drawer).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Show conversations" })).toBeFocused();
+  await page.getByRole("button", { name: "Show conversations" }).click();
+  await drawer.getByRole("button", { name: "Close" }).click();
   await expect(sidebar).toBeHidden();
+  // On phones the period is picked in the header, in a conversation too, and nothing spills
+  // past the screen's edge.
+  await expect(page.getByLabel("Period", { exact: true })).toBeVisible();
+  await page.getByLabel("Message").fill("How is occupancy on a phone?");
+  await page.getByLabel("Message").press("Enter");
+  await expect(page.getByTestId("answer-actions")).toBeVisible();
+  await expect(page.getByLabel("Period", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test.describe("in Latin American Spanish", () => {
@@ -560,7 +605,7 @@ test.describe("in Latin American Spanish", () => {
     await open(page);
     await expect(page.locator("html")).toHaveAttribute("lang", "es-419");
     await expect(page.getByRole("heading", { name: "¿Qué te gustaría saber?" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Recomendaciones del día:" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Recomendaciones del día", exact: true })).toBeVisible();
     await expect(page.getByTestId("recommendations")).toContainText("Reducir las cancelaciones de OTA");
 
     await page.getByRole("button", { name: /¿Qué canales le traen/ }).click();
