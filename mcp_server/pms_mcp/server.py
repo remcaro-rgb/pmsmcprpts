@@ -34,14 +34,18 @@ from .uploads import CellWrite, UploadStore, fill_workbook, read_upload
 
 INSTRUCTIONS = """\
 Read-only access to a hotel property-management-system (PMS) database (PostgreSQL, schema `pms`).
-- Call describe_schema first to see tables, views, column meanings, hotels and the business date.
+- Call describe_schema first to see tables, views, column meanings, hotels and each hotel's
+  `today`.
 - Use get_kpis for occupancy, ADR, RevPAR and revenue over time; use run_sql for anything else,
   preferring the v_* reporting views over re-deriving metrics from base tables.
-- Money is in each hotel's currency (hotels.currency), net of tax. Stay dates before the business
-  date are actuals; later dates are on-the-books (future) bookings.
+- Money is in each hotel's currency (hotels.currency), net of tax. Stay dates before a hotel's
+  `today` are actuals; later dates are on-the-books (future) bookings.
+- Each hotel's `today` in describe_schema is the date to read "today", "this month", "yesterday"
+  and other relative periods against: the business date for the sample hotels, the calendar date
+  in the hotel's time zone for imported ones. The two can be months apart.
 - Hotels with `fns_data_as_of` set (e.g. Fragata) are imported daily from the FNSrooms PMS into the
-  fns_* tables; the sample tables (reservations, guests, folios...) have no rows for them. For them,
-  "today" is the calendar date in the hotel's time zone, and their KPIs are in get_kpis too.
+  fns_* tables; the sample tables (reservations, guests, folios...) have no rows for them. Their
+  KPIs are in get_kpis too.
 - For ratios over a period (occupancy, ADR, RevPAR) sum numerators and denominators;
   never average daily ratios.
 - Results are stored under a dataset_id; page through them with get_dataset.
@@ -164,7 +168,7 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
         return ref
 
     async def load_schema(with_hotels: bool = True) -> dict[str, Any]:
-        """Business date, data range, the caller's hotels, and the tables and views."""
+        """Business date, data range, the caller's hotels (each with its `today`), and the tables and views."""
         scope = my_scope()
         try:
             if not schema_cache or time.monotonic() - schema_read_at[0] > SCHEMA_TTL_SECONDS:
@@ -176,8 +180,11 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
                          if schema_cache["fns"] else "NULL::timestamptz")
             rows = await db.query(
                 "SELECT code, name, city, country, star_rating, total_rooms, currency, timezone, alojamiento_id, "
-                f"pms_id, {fns_as_of} AS fns_data_as_of FROM pms.hotels h ORDER BY id",
-                hotels=scope.hotels, user=scope.user)
+                f"pms_id, {fns_as_of} AS fns_data_as_of, "
+                # Imported hotels live on the real calendar; the sample hotels on the seeded business date.
+                f"CASE WHEN {fns_as_of} IS NOT NULL THEN (now() AT TIME ZONE h.timezone)::date "
+                "ELSE %(business_date)s::date END AS today FROM pms.hotels h ORDER BY id",
+                {"business_date": schema_cache["business_date"]}, hotels=scope.hotels, user=scope.user)
         except QueryError as e:
             raise ToolError(str(e)) from e
         visible = [dict(zip([c["name"] for c in rows.columns], r)) for r in rows.rows]
@@ -217,8 +224,10 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
 
     @mcp.tool(annotations=READ_ONLY)
     async def describe_schema(table: str | None = None) -> CallToolResult:
-        """Describe the PMS database: business date, data range, hotels, and every table and
-        reporting view (schema `pms`) with column types and meanings.
+        """Describe the PMS database: the hotels, data range, and every table and reporting view
+        (schema `pms`) with column types and meanings. Each hotel has its own `today`: read relative
+        periods ("this month", "yesterday") against it. `business_date` is the sample hotels' today
+        only; hotels with `fns_data_as_of` set use the calendar date in their time zone.
 
         Args:
             table: Optional table or view name to describe only that relation.
@@ -264,8 +273,8 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
     ) -> CallToolResult:
         """Hotel KPIs per period from v_daily_kpis, aggregated correctly: rooms available and
         sold, occupancy (0-1), ADR, RevPAR, and room, F&B, spa, other and total revenue (each
-        hotel's currency, net of tax). Periods on or after the business date contain on-the-books
-        business (`fully_actual` is false). Hotels imported from FNSrooms have room revenue only
+        hotel's currency, net of tax). Periods on or after a hotel's `today` (returned per hotel) contain
+        on-the-books business (`fully_actual` is false). Hotels imported from FNSrooms have room revenue only
         (F&B, spa, other and total are null: use fns_production_cc). Don't combine hotels with
         different currencies (by_hotel=false).
 
@@ -309,7 +318,8 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
         params = {"granularity": granularity, "start": start, "end": end, "hotels": hotels}
         source = f"get_kpis({json.dumps({k: str(v) for k, v in params.items()})}, by_hotel={by_hotel})"
         ds = await run(query, params, source)
-        return _result(ds, preview_rows, business_date=schema["business_date"])
+        today = {h["code"]: h["today"] for h in schema["hotels"] if not hotels or h["code"] in hotels}
+        return _result(ds, preview_rows, today=today)
 
     @mcp.tool(annotations=READ_ONLY)
     async def get_dataset(dataset_id: str, offset: int = 0, limit: int = 100) -> CallToolResult:
@@ -475,7 +485,8 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
 
     @mcp.tool(annotations=CREATES_FILE)
     async def make_spreadsheet(title: str, sheets: list[SheetSpec], filename: str | None = None,
-                               currency: str = "EUR", language: Literal["en", "es"] = "en") -> CallToolResult:
+                               currency: str = "EUR", language: Literal["en", "es"] = "en",
+                               as_of: date | None = None) -> CallToolResult:
         """Create an Excel workbook with one sheet per dataset: formatted header, number formats
         (percent, money, integers, dates) inferred from column names, frozen header row, filters,
         plus an About sheet listing each sheet's source query. All rows of each dataset are
@@ -490,12 +501,15 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
                 code for other currencies (COP 1,234,000).
             language: Language of the text the tool adds (dates, column headers, source line):
                 "en", or "es" for Latin American Spanish. Write titles and text in the same language.
+            as_of: The `today` (from describe_schema's hotels) of the hotel the data is about, shown
+                as the "data as of" date. Omit for the sample hotels (the business date is used).
         """
         schema = await load_schema(with_hotels=False)
         owner = current_user()
         scoped = my_store()
         try:
-            data = await asyncio.to_thread(build_xlsx, scoped, title, sheets, schema["business_date"], language, currency)
+            data = await asyncio.to_thread(build_xlsx, scoped, title, sheets, as_of or schema["business_date"],
+                                           language, currency)
         except DocError as e:
             raise doc_error(e) from e
         info = await asyncio.to_thread(artifacts.save, data, filename or title, "xlsx", owner)
@@ -504,7 +518,7 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
     @mcp.tool(annotations=CREATES_FILE)
     async def make_presentation(title: str, slides: list[Slide], subtitle: str | None = None,
                                 filename: str | None = None, currency: str = "EUR",
-                                language: Literal["en", "es"] = "en") -> CallToolResult:
+                                language: Literal["en", "es"] = "en", as_of: date | None = None) -> CallToolResult:
         """Create a 16:9 PowerPoint deck: a title slide, then one slide per entry. Slide kinds:
         kpis (1-4 headline tiles, values read from datasets), chart (a chart_id from make_chart,
         optionally with 2-4 takeaway bullets beside it), table (up to 14 rows from a dataset),
@@ -521,13 +535,15 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
                 code for other currencies (COP 1,234,000).
             language: Language of the text the tool adds (dates, column headers, source line):
                 "en", or "es" for Latin American Spanish. Write titles and text in the same language.
+            as_of: The `today` (from describe_schema's hotels) of the hotel the data is about, shown
+                as the "data as of" date. Omit for the sample hotels (the business date is used).
         """
         schema = await load_schema(with_hotels=False)
         owner = current_user()
         scoped, user_charts = my_store(), my_charts()
         try:
             data = await asyncio.to_thread(build_pptx, scoped, user_charts, title, subtitle, slides,
-                                           schema["business_date"], language, currency)
+                                           as_of or schema["business_date"], language, currency)
         except DocError as e:
             raise doc_error(e) from e
         info = await asyncio.to_thread(artifacts.save, data, filename or title, "pptx", owner)
@@ -536,7 +552,7 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
     @mcp.tool(annotations=CREATES_FILE)
     async def make_report(title: str, sections: list[Section], format: Literal["pdf", "docx"] = "pdf",
                           subtitle: str | None = None, filename: str | None = None, currency: str = "EUR",
-                          language: Literal["en", "es"] = "en") -> CallToolResult:
+                          language: Literal["en", "es"] = "en", as_of: date | None = None) -> CallToolResult:
         """Create a written report as PDF or Word (.docx). Each section can have a heading,
         narrative text (paragraphs; lines starting with '- ' become bullets), KPI tiles, a chart
         (chart_id from make_chart) and a table from a dataset, in that order.
@@ -552,6 +568,8 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
                 code for other currencies (COP 1,234,000).
             language: Language of the text the tool adds (dates, column headers, source line):
                 "en", or "es" for Latin American Spanish. Write titles and text in the same language.
+            as_of: The `today` (from describe_schema's hotels) of the hotel the data is about, shown
+                as the "data as of" date. Omit for the sample hotels (the business date is used).
         """
         if not sections:
             raise ToolError("Provide at least one section.")
@@ -561,7 +579,7 @@ def build_server(dsn: str, statement_timeout_ms: int = 15000, artifacts_dir: str
         build = build_pdf if format == "pdf" else build_docx
         try:
             data = await asyncio.to_thread(build, scoped, user_charts, title, subtitle, sections,
-                                           schema["business_date"], language, currency)
+                                           as_of or schema["business_date"], language, currency)
         except DocError as e:
             raise doc_error(e) from e
         info = await asyncio.to_thread(artifacts.save, data, filename or title, format, owner)

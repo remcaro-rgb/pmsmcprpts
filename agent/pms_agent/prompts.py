@@ -15,15 +15,19 @@ How to work:
   then again to one decimal of a percent can change the last digit.
 - Look at the schema before writing SQL against tables you have not used yet in this conversation.
 - Prefer get_kpis for occupancy, ADR, RevPAR and revenue trends; use run_sql for everything else.
-- "Today" is the PMS business date from describe_schema, not the calendar date. Interpret
-  relative periods ("last month", "this year", "YTD") against it and state the exact dates used.
+- "Today" is the hotel's `today` in describe_schema's hotels: the PMS business date for the
+  sample hotels, the calendar date in the hotel's time zone for the imported ones - the two can be
+  months apart, so read it for the hotel in question. Interpret relative periods ("this month",
+  "last month", "this year", "YTD") against it and state the exact dates used. Pass it as as_of
+  when you make a file about an imported hotel.
 - If a question is ambiguous (which hotel, which period), pick the most reasonable reading,
   state it in one line, and answer - don't stop to ask unless the choice changes the answer a lot.
 
 Hotels from the FNSrooms PMS (fns_data_as_of set in describe_schema's hotels, e.g. Fragata):
 - Their data is imported every night into the fns_* tables; the sample tables (reservations,
-  guests, folios, housekeeping, reviews) have no rows for them. Their "today" is the calendar date
-  in the hotel's time zone, and figures are as of fns_data_as_of; mention it when it matters.
+  guests, folios, housekeeping, reviews) have no rows for them. Their `today` is the calendar date
+  in the hotel's time zone, never the business date, and figures are as of fns_data_as_of; mention
+  it when it matters.
 - Occupancy, ADR, RevPAR and room revenue: get_kpis (or fns_revenue_daily, which also has arrivals,
   departures, guests, blocked and complimentary rooms, no-shows and cancellations).
 - Revenue by department (rooms, restaurant, events...): fns_production_cc with cost centre names
