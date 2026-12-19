@@ -5,13 +5,17 @@ Needs a seeded database (see db/seed.py), ideally as the read-only role:
 """
 
 import os
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
+import psycopg
 import pytest
 from mcp.client import Client
 
 from pms_mcp.server import build_server
 
 DSN = os.environ.get("PMS_TEST_DATABASE_URL")
+OWNER_DSN = os.environ.get("DATABASE_URL")  # can write: only for the test that adds an imported hotel
 pytestmark = [pytest.mark.anyio, pytest.mark.skipif(not DSN, reason="PMS_TEST_DATABASE_URL not set")]
 
 
@@ -71,12 +75,36 @@ async def test_overview(client):
     assert "Unknown hotel" in await call_error(client, "get_overview", hotel="XXX")
 
 
+@pytest.mark.skipif(not OWNER_DSN, reason="DATABASE_URL not set")
+async def test_imported_hotel_today_is_the_calendar_date(client):
+    """A hotel imported from FNSrooms is on the real calendar, not the sample business date."""
+    with psycopg.connect(OWNER_DSN, autocommit=True) as c:
+        hotel_id = c.execute(
+            "INSERT INTO pms.hotels (code, name, city, country, star_rating, total_rooms, currency, timezone, "
+            "opened_on, alojamiento_id, pms_id) VALUES ('ZZT', 'Imported', 'Auckland', 'NZ', 3, 10, 'NZD', "
+            "'Pacific/Auckland', current_date, 987654, 987654) RETURNING id").fetchone()[0]
+        try:
+            c.execute("INSERT INTO pms.fns_revenue_daily (hotel_id, stay_date, rooms_total, rooms_sold, room_revenue) "
+                      "VALUES (%s, current_date - 1, 10, 5, 500)", (hotel_id,))
+            schema = await call(client, "describe_schema")
+            today = {h["code"]: h["today"] for h in schema["hotels"]}
+            local = datetime.now(ZoneInfo("Pacific/Auckland")).date().isoformat()
+            assert today["ZZT"] == local != schema["business_date"]
+            assert today["LIS"] == schema["business_date"]
+            kpis = await call(client, "get_kpis", start=local, end=local, hotels=["ZZT", "LIS"])
+            assert kpis["today"] == {"ZZT": local, "LIS": schema["business_date"]}
+        finally:
+            c.execute("DELETE FROM pms.hotels WHERE id = %s", (hotel_id,))
+
+
 async def test_describe_schema(client):
     schema = await call(client, "describe_schema")
     names = {r["name"] for r in schema["relations"]}
     assert {"reservations", "v_daily_kpis", "v_pickup", "v_channel_mix", "v_guest_stays"} <= names
     assert {h["code"] for h in schema["hotels"]} == {"LIS", "BCN", "OPO"}
     assert schema["business_date"]
+    # The sample hotels live on the business date.
+    assert {h["today"] for h in schema["hotels"]} == {schema["business_date"]}
 
     one = await call(client, "describe_schema", table="pms.v_daily_kpis")
     assert [r["name"] for r in one["relations"]] == ["v_daily_kpis"]
