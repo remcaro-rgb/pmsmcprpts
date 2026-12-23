@@ -1,7 +1,7 @@
 import * as Device from "expo-device";
 import * as WebBrowser from "expo-web-browser";
 import { useRef, useState, type ComponentProps, type ReactNode, type Ref } from "react";
-import { StyleSheet, Switch, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
+import { Keyboard, StyleSheet, Switch, TextInput, View, type TextInputInstance, type TextInputProps } from "react-native";
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MIN_PASSWORD } from "@web/form";
@@ -31,6 +31,7 @@ export default function SignIn() {
     setBusy(false);
   }
   const send: Send = async (call) => {
+    Keyboard.dismiss(); // it covers the other ways in, under the button
     setBusy(true);
     setError(null);
     try {
