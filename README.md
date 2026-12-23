@@ -806,6 +806,29 @@ the password changes, and when the account is deactivated or deleted. The agent 
 tokens, next to the conversations (`agent/pms_agent/devices.py`). A server with `WEB_PASSWORD` can't be
 used from the app, because both need the `Authorization` header.
 
+### iOS and Android app
+
+`mobile/` is the app for phones: the same sign-in, key figures, recommendations, chat, files, saved
+reports and scheduled tasks as the website, in English and Spanish. Administration stays on the website.
+It's one React Native project ([Expo](https://docs.expo.dev)) for both systems, and it imports
+`web/lib` directly (`@web/…`), so the chat's logic, texts and number formats are the same code: changing
+them there changes both.
+
+To try it on a Mac, install Xcode (iPhone simulator) or Android Studio (emulator), then:
+
+```bash
+cd mobile
+npm ci
+GOLIATT_SERVER_URL=http://localhost:3000 npx expo run:ios       # your own website, with WEB_AUTH=password
+npx expo run:android                                            # without the variable: the demo server
+adb reverse tcp:3000 tcp:3000                                   # lets the emulator reach this machine's localhost
+```
+
+`mobile/e2e/servers.sh` starts every server with test data on port 3102, for trying the app without a
+Claude API key. An answer goes on when the phone sleeps or loses its connection, and the app picks it up
+again on coming back. The phone keeps the renewal token in its secure storage (Keychain or Keystore) and
+the last key figures seen; signing out erases both. App Store and Google Play aren't set up yet.
+
 ### AI model
 
 **Admin → AI model** sets what the assistant answers with, for everyone: the Anthropic API key, the
@@ -888,6 +911,17 @@ conversation, Stop, reloading during an answer, refusals, interactive charts (to
 axis, data table, PNG download) and downloading a generated .xlsx, .pptx and .pdf. The stand-in
 understands "trend", "chart", "excel", "deck", "report", "slow", "every day" and "every Sunday" in a question. If Playwright's own Chromium isn't installed, set
 `PW_CHROMIUM_PATH` to a Chromium binary.
+
+App:
+
+```bash
+cd mobile
+npm run typecheck && npm test
+```
+
+`.github/workflows/mobile.yml` also builds the app on every pull request that touches it, and walks
+through it on an iPhone simulator and an Android emulator with [Maestro](https://maestro.dev)
+(`mobile/e2e/flows/app.yaml`). The run's artifacts have a picture of each screen and the built app.
 
 ### Live check against the Claude API
 

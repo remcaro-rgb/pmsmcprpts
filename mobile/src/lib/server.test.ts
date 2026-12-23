@@ -28,7 +28,7 @@ const stored = () => SecureStore.getItemAsync("goliatt.sign-in");
 beforeEach(() => {
   sent = [];
   issued = 0;
-  global.fetch = jest.fn(async (url: string, init: RequestInit = {}) => {
+  globalThis.fetch = jest.fn(async (url: string, init: RequestInit = {}) => {
     const headers = init.headers as Record<string, string>;
     const one = { path: url.replace(server.SERVER, ""), token: headers.authorization?.replace("Bearer ", "") ?? null, body: init.body as string | null };
     sent.push(one);

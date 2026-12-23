@@ -1,6 +1,22 @@
 import { describe, expect, it } from "vitest";
 import { messages } from "./i18n";
-import { recipientOf, requestOf, runTime, scheduleText, taskOf, weekdayIndex, weekdayToday, zoneCity } from "./reports";
+import {
+  answerDraft,
+  changesOf,
+  draftOf,
+  lastRun,
+  newDraft,
+  newReportOf,
+  recipientOf,
+  requestOf,
+  runTime,
+  scheduleText,
+  taskOf,
+  weekdayIndex,
+  weekdayToday,
+  zoneCity,
+  type Report,
+} from "./reports";
 
 describe("scheduled tasks", () => {
   it("takes an email address or an international WhatsApp number", () => {
@@ -56,5 +72,47 @@ describe("scheduled tasks", () => {
     expect(taskOf({ cancelled: "Deck" })).toBeNull();
     expect(taskOf("The tool failed")).toBeNull();
     expect(taskOf(null)).toBeNull();
+  });
+
+  const task = {
+    id: "rep_1", title: "Deck", question: "Make the deck", schedule: "weekly", weekday: 6, time: "21:00", timezone: "America/Bogota",
+    recipients: [], document: "Deck.pptx", last_run: "2026-12-28T02:00:00+00:00", last_status: "ok", last_detail: null,
+  } as unknown as Report;
+
+  it("says how the last run went", () => {
+    const t = messages("en");
+    expect(lastRun({ ...task, last_run: null }, t, "en")).toEqual({ text: "Hasn't run yet", outcome: "never" });
+    expect(lastRun({ ...task, last_status: null }, t, "en")).toBeNull();
+    expect(lastRun(task, t, "en")?.text).toMatch(/^Last sent: Sun.*9:00\sPM$/);
+    expect(lastRun({ ...task, last_status: "partial", last_detail: "boss@hotel.com" }, t, "en")?.text).toMatch(/but not to boss@hotel\.com$/);
+    expect(lastRun({ ...task, last_status: "error", last_detail: "timeout" }, t, "en")).toMatchObject({ outcome: "error" });
+    expect(lastRun({ ...task, last_status: "error", last_detail: "new" }, t, "en")?.text).toContain(t.taskErrors.answer);
+  });
+
+  it("turns an answer, or a document it made, into a draft", () => {
+    const t = messages("en");
+    const chat = [
+      { role: "user" as const, id: "1", text: "Make the deck" },
+      { role: "assistant" as const, id: "2", parts: [], status: "done" as const, asked: { hotel: "BOG", period: "mtd" } },
+    ];
+    const file = { file_id: "f1", filename: "Deck Q3.pptx", mime: "", size: 9 };
+    expect(answerDraft("save", chat, 1, undefined, t)).toEqual({
+      title: "Make the deck", question: "Make the deck", schedule: "none", asked: { hotel: "BOG", period: "mtd" },
+    });
+    const draft = newDraft(answerDraft("schedule", chat, 1, file, t), "Ana@Hotel.com", "06:30");
+    expect(draft).toMatchObject({ title: "Deck Q3", schedule: "weekly", time: "06:30", recipients: [{ address: "ana@hotel.com" }] });
+    expect(newReportOf(draft, { hotel: "LIS", language: "en", conversationId: "c1" })).toMatchObject({
+      hotel: "BOG", period: "mtd", document: "f1", conversation_id: "c1",
+    });
+    expect(newReportOf(newDraft({ schedule: "none" }, "a@b.co"), { hotel: "LIS", language: "es", conversationId: null })).toMatchObject({
+      hotel: "LIS", language: "es", recipients: [],
+    });
+  });
+
+  it("changes a report without giving an unscheduled one a clock", () => {
+    const draft = draftOf(task, "ana@hotel.com");
+    expect(draft).toMatchObject({ recipients: [{ address: "ana@hotel.com" }], document: { filename: "Deck.pptx" } });
+    expect(changesOf(draft)).toMatchObject({ time: "21:00", schedule: "weekly" });
+    expect(changesOf({ ...draft, schedule: "none" })).not.toHaveProperty("time");
   });
 });
