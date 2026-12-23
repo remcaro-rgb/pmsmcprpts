@@ -326,6 +326,7 @@ test("administrators sort, filter and page through the import log", async ({ pag
 
   // With nothing to show, the headers stay, to change the filter.
   await log.getByRole("button", { name: "Filter by Message" }).click();
+  await expect(log.getByRole("searchbox", { name: "Message" })).toBeFocused();
   await page.keyboard.type("no-such-line");
   await expect(log.getByText("No log lines match these filters.")).toBeVisible();
   expect(last()).toMatchObject({ message: "no-such-line" });
