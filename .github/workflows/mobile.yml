@@ -62,9 +62,11 @@ jobs:
         include:
           - name: iPhone simulator
             platform: ios
+            compiled: mobile/build/CompilationCache.noindex
             os: macos-26
           - name: Android emulator
             platform: android
+            compiled: mobile/build/ccache
             os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
@@ -130,25 +132,23 @@ jobs:
         run: npm ci
 
       # Compiled native code is kept for the next run, also when a later step fails.
-      # Xcode doesn't hand CCACHE_DIR on to the compiler, so on a Mac it's ccache's own folder.
+      # Xcode has a cache of its own, which simulator-build.sh turns on.
       - name: Install ccache
-        if: steps.app.outputs.cache-hit != 'true'
+        if: matrix.platform == 'android' && steps.app.outputs.cache-hit != 'true'
         run: |
-          ${{ matrix.platform == 'ios' && 'brew install --quiet ccache' || 'sudo apt-get install -y --no-install-recommends ccache' }}
-          echo "CCACHE_DIR=${{ matrix.platform == 'ios' && '$HOME/Library/Caches/ccache' || '$RUNNER_TEMP/ccache' }}" >> "$GITHUB_ENV"
+          sudo apt-get install -y --no-install-recommends ccache
+          echo "CCACHE_DIR=$GITHUB_WORKSPACE/mobile/build/ccache" >> "$GITHUB_ENV"
           echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         if: steps.app.outputs.cache-hit != 'true'
         id: compiled
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: compiled-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
-          restore-keys: compiled-${{ matrix.platform }}-
+          path: ${{ matrix.compiled }}
+          key: compiled2-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: compiled2-${{ matrix.platform }}-
 
       - name: Build the app (iPhone)
         if: matrix.platform == 'ios' && steps.app.outputs.cache-hit != 'true'
-        env:
-          USE_CCACHE: "1"
         run: mobile/simulator-build.sh ios out
 
       - uses: gradle/actions/setup-gradle@v5
@@ -162,13 +162,13 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: mobile/simulator-build.sh android out
 
-      - run: ccache --show-stats
+      - run: du -sh mobile/build/* && (! command -v ccache || ccache --show-stats)
         if: steps.app.outputs.cache-hit != 'true'
       - uses: actions/cache/save@v4
         if: steps.app.outputs.cache-hit != 'true' && steps.compiled.outputs.cache-hit != 'true'
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: compiled-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
+          path: ${{ matrix.compiled }}
+          key: compiled2-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
       - uses: actions/cache/save@v4
         if: steps.app.outputs.cache-hit != 'true'
         with:

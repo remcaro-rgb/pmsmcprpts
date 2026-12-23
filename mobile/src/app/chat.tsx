@@ -37,6 +37,7 @@ export default function Chat() {
   const list = useRef<ScrollViewInstance>(null);
   const following = useRef(true); // the newest words stay in view until they scroll up
   const wasBusy = useRef(false);
+  const again = useRef<ReturnType<typeof setTimeout>>(undefined);
   const asked = { hotel: hotel?.hotel_code ?? null, period };
 
   useEffect(() => {
@@ -53,6 +54,12 @@ export default function Chat() {
     wasBusy.current = busy;
   }, [busy]);
 
+  // Now, and once more in a moment: Android scrolls before it has laid out what's new.
+  const twice = (scroll: () => void) => {
+    scroll();
+    clearTimeout(again.current);
+    again.current = setTimeout(scroll, 100);
+  };
   const toEnd = () => {
     if (following.current && messages.length) list.current?.scrollToEnd({ animated: false });
   };
@@ -102,11 +109,13 @@ export default function Chat() {
         onScrollBeginDrag={() => (following.current = false)}
         onScrollEndDrag={follow}
         onMomentumScrollEnd={follow}
-        onContentSizeChange={toEnd}
-        onLayout={({ nativeEvent }) => {
-          toEnd();
-          toField(nativeEvent.layout.height);
-        }}
+        onContentSizeChange={() => twice(toEnd)}
+        onLayout={({ nativeEvent: { layout } }) =>
+          twice(() => {
+            toEnd();
+            toField(layout.height);
+          })
+        }
       >
         {chat.loading && <Loading label={t.loading} />}
         {chat.failed && <Problem text={chat.failed} again={t.retry} onAgain={chat.reload} />}

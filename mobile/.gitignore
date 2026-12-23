@@ -4,5 +4,6 @@ dist/
 expo-env.d.ts
 # The native projects are generated from app.config.ts (npx expo prebuild).
 /ios
+/build
 /android
 *.tsbuildinfo

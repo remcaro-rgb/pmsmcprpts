@@ -10,6 +10,7 @@ if [ "$1" = ios ]; then
   log=$(mktemp)
   xcodebuild -workspace ios/goliatt.xcworkspace -scheme goliatt -configuration Release -sdk iphonesimulator \
     -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+    COMPILATION_CACHE_ENABLE_CACHING=YES \
     > "$log" 2>&1 || { grep -E "error:|\*\* BUILD" "$log" | head -40; tail -40 "$log"; exit 1; }
   ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/goliatt.app "$out/goliatt.app.zip"
 else
