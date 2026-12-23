@@ -10,6 +10,7 @@ from typing import Any
 
 import anthropic
 
+from .api_log import ApiLog, reason
 from .config import Settings
 from .conversations import ConversationStore
 from .fns_hotels import MIN_SECRET_KEY_LEN, decrypt, encrypt
@@ -22,6 +23,7 @@ log = logging.getLogger(__name__)
 MODELS = ("claude-opus-5-6", "claude-fable-5-2", "claude-sonnet-5-6", "claude-haiku-5-5")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 CHECK_TIMEOUT = 15.0
+CHECK_QUESTION = "Reply with OK."
 TEXT = {
     "en": {
         "model": "Choose one of the models in the list.",
@@ -61,9 +63,9 @@ def mask(key: str) -> str:
 
 class AiSettings:
     def __init__(self, settings: Settings, client: Any, store: ConversationStore | None = None,
-                 make_client: Callable[[str], Any] | None = None):
+                 make_client: Callable[[str], Any] | None = None, calls: ApiLog | None = None):
         """`client` uses the server's own credentials. Without a `store`, only the .env counts."""
-        self.settings, self.client, self.store = settings, client, store
+        self.settings, self.client, self.store, self.calls = settings, client, store, calls or ApiLog()
         self.make_client = make_client or (lambda key: anthropic.AsyncAnthropic(api_key=key))
         self._made: tuple[str, Any] | None = None  # the client of the saved key, kept while the key is the same
         self._warned = False
@@ -118,6 +120,26 @@ class AiSettings:
             "can_save_key": len(self.settings.fns_secret_key) >= MIN_SECRET_KEY_LEN,
         }
 
+    def trial(self, changes: dict[str, Any], language: str = "en") -> AiConfig:
+        """The settings in use with these changes (as `update` takes them), to test them before they're
+        saved."""
+        text, saved, now = TEXT[language], self._saved(), self.current()
+        if (model := changes.get("model")) is not None and model not in self._models(saved):
+            raise UserError(text["model"])
+        client = now.client
+        if (new_key := changes.get("api_key")) is not None:
+            key = self._new_key(new_key, text)
+            client = self.make_client(key) if key else self.client
+        return AiConfig(client, model or now.model, changes.get("effort") or now.effort)
+
+    @staticmethod
+    def _new_key(typed: str, text: dict[str, Any]) -> str | None:
+        """The key as typed, without spaces around it; None when it's empty (the .env's)."""
+        key = typed.strip()
+        if key and (len(key) < 20 or not key.isascii() or not key.isprintable() or " " in key):
+            raise UserError(text["key"])
+        return key or None
+
     async def update(self, changes: dict[str, Any], by: str, language: str = "en") -> dict[str, Any]:
         """Saves any of model, effort and api_key ("" goes back to the .env's). A model or effort equal
         to the .env's isn't stored, so it keeps following the .env. A new key or model is tried with
@@ -134,31 +156,34 @@ class AiSettings:
             values["ai_effort"] = None if effort == self.settings.effort else effort
         key = self._saved_key(saved)
         if (new_key := changes.get("api_key")) is not None:
-            key = new_key.strip() or None
+            key = self._new_key(new_key, text)
             if key is None:
                 values["ai_api_key"] = None
             else:
-                if len(key) < 20 or not key.isascii() or not key.isprintable() or " " in key:
-                    raise UserError(text["key"])
                 if len(self.settings.fns_secret_key) < MIN_SECRET_KEY_LEN:
                     raise UserError(text["secret"])
                 values["ai_api_key"] = encrypt(key, self.settings.fns_secret_key)
         if model is not None or values.get("ai_api_key"):
             client = self.make_client(key) if values.get("ai_api_key") else self._client(key)
-            await self._check(client, model or saved.get("ai_model") or self.settings.model, text)
+            await self._check(client, model or saved.get("ai_model") or self.settings.model, text, by, language)
         self.store.save_settings(values, by)
         log.info("AI settings changed by %s: %s", by,
                  ", ".join(f"{k.removeprefix('ai_')}={'(hidden)' if k == 'ai_api_key' and v else v or 'as in .env'}"
                            for k, v in values.items()) or "nothing")
         return self.public()
 
-    async def _check(self, client: Any, model: str, text: dict[str, Any]) -> None:
+    async def _check(self, client: Any, model: str, text: dict[str, Any], by: str, language: str) -> None:
         """One tiny question: the key is valid, may use the model, and the account can pay for it.
         Only a clear refusal counts; if Anthropic is busy or can't be reached the settings are saved."""
+        call = self.calls.start(AiConfig(client, model, "low"), "check", by, None, CHECK_QUESTION)
         try:
-            await client.messages.create(model=model, max_tokens=16, output_config={"effort": "low"},
-                                         messages=[{"role": "user", "content": "Reply with OK."}],
-                                         timeout=CHECK_TIMEOUT)
+            try:
+                answer = await call.create(model=model, max_tokens=16, output_config={"effort": "low"},
+                                           messages=[{"role": "user", "content": CHECK_QUESTION}], timeout=CHECK_TIMEOUT)
+            except Exception as e:
+                call.finish(error=reason(e, language))
+                raise
+            call.finish("".join(b.text for b in answer.content if b.type == "text"))
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError):
             raise UserError(text["refused_key"]) from None
         except anthropic.NotFoundError:

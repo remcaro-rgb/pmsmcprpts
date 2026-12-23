@@ -108,6 +108,8 @@ services:
       PMS_SERVER_FALLBACKS: ${PMS_SERVER_FALLBACKS:-true}
       PMS_ARTIFACTS_DIR: /artifacts
       PMS_CONVERSATIONS_DB: /data/conversations.sqlite
+      # Days the Admin page keeps the log of calls to Claude.
+      PMS_API_LOG_DAYS: ${PMS_API_LOG_DAYS:-365}
       # The day's recommendations are made again at midnight here.
       PMS_TIMEZONE: ${PMS_TIMEZONE:-${FNS_TIMEZONE:-Europe/Madrid}}
       # User accounts (sign-in, admin page); see .env.example.

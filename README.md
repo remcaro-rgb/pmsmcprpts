@@ -482,6 +482,8 @@ Details:
 | `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports and scheduled tasks: `{title, question, hotel, period, language, schedule: none \| daily \| weekly \| monthly, weekday, time, timezone, recipients: [{channel, address}]}`; to make a chat's document again, also `conversation_id` and `document` (its file_id). `PATCH` also takes `paused` |
 | `GET`/`PATCH /api/admin/ai` | Administrators: the model, effort and API key in use (masked), and the choices; `{model?, effort?, api_key?}` changes them (`api_key: ""` goes back to the `.env`'s) |
 | `POST /api/admin/ai/key` | Administrators: the API key in use, in full (logged) |
+| `POST /api/admin/ai/test` | Administrators: asks Claude a short question with the settings in use, or with the `{model?, effort?, api_key?}` sent, which aren't saved: `{ok, model, answered_by, effort, reply, error, seconds, tokens, cost}` |
+| `GET /api/admin/ai/calls`, `GET /api/admin/ai/calls/{id}` | Administrators: the [log of API calls](#api-call-log), a page at a time (`page`, `size`, `sort`, `desc` and a filter for each column), and one call with its whole question and answer |
 | `POST /api/reports/{id}/send` | Runs a report or task and sends it now (202; it takes a minute) |
 | `GET /files/{file_id}` | Downloads a generated chart or document |
 
@@ -822,6 +824,29 @@ daily recommendations and the scheduled reports.
 - The key is shown masked. The eye icon shows it in full, to administrators only, and each time is
   written to the agent's log with who asked (as are changes, without the key).
 - The list of models is `MODELS` in `agent/pms_agent/ai_settings.py`.
+- **Test** sends Claude a short question with what is selected on the page, saved or not, and shows the
+  model and effort used, the reply, the time, the tokens and the cost. The model is the one Anthropic's
+  answer names. The answer doesn't say the effort, so that is the one sent (Anthropic refuses a level
+  the model doesn't have).
+
+#### API call log
+
+Below the settings, **API call log** lists every question sent to Claude: from the chat, the scheduled
+tasks, the daily recommendations, the tests and the check made when settings are saved. Its columns
+(user, hotel, request, failed, reply, date and time of the request and of the answer, duration, tokens
+and estimated cost) can all be sorted and filtered, and a line opens to the whole question and answer.
+
+- A line is one question. Answering it can take several requests to Anthropic, one per round of tools:
+  their tokens and cost are added up, and the open line says how many there were.
+- **Failed** is a question without a complete answer: Anthropic returned an error, Claude declined, or
+  the user stopped it. The reply column then says why.
+- The cost is an estimate from [Anthropic's list prices](https://platform.claude.com/docs/en/about-claude/pricing#model-pricing),
+  copied in `PRICES` in `agent/pms_agent/api_log.py`; update it when they change. A line keeps the cost
+  it had when it was made.
+- Administrators can read everyone's questions and answers there, and a line stays when the user deletes
+  the conversation. Lines are deleted after a year (`PMS_API_LOG_DAYS`), checked every day and before the log
+  is read.
+- It needs user accounts, and has only the calls made since it was installed.
 
 ### Develop
 
