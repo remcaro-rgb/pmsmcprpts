@@ -191,6 +191,11 @@ RECOMMEND_ASK = {
     "es": "¿Cuáles son las tres recomendaciones de hoy para mis hoteles? Escríbelas en español.",
 }
 
+# The Admin page's test request (its question is MESSAGES' test_ask).
+TEST_PROMPT = """You are the assistant of a hotel reporting website. An administrator is testing its \
+connection to you. Answer in one short sentence.
+"""
+
 # Appended when the user has picked a hotel in the website's header.
 HOTEL_PROMPT = """
 The user has hotel {hotel} selected in the website: questions are about it unless they name other
@@ -253,6 +258,13 @@ MESSAGES = {
         "refusal": "The request was declined by Claude's safety filters.",
         "max_tokens": "The response hit the output limit in the middle of a tool call.",
         "max_steps": "Stopped after {steps} tool steps without an answer.",
+        "stopped": "Stopped before the answer was finished.",
+        "api_timeout": "Anthropic took too long to answer.",
+        "api_unreachable": "Anthropic couldn't be reached.",
+        "no_key": "No API key is set.",
+        "no_answer": "The answer came back empty.",
+        "test_ask": "This is a test request, sent with the model {model} at {effort} effort. "
+                    "Confirm the model and the effort in one short sentence.",
         "not_found": "Conversation not found.",
         "failed": "An internal error occurred while processing the request.",
         "busy": "This conversation is already answering a message.",
@@ -286,6 +298,13 @@ MESSAGES = {
         "refusal": "Los filtros de seguridad de Claude rechazaron la solicitud.",
         "max_tokens": "La respuesta alcanzó el límite de salida en medio de una llamada a una herramienta.",
         "max_steps": "Se detuvo después de {steps} pasos con herramientas sin llegar a una respuesta.",
+        "stopped": "Se detuvo antes de terminar la respuesta.",
+        "api_timeout": "Anthropic tardó demasiado en responder.",
+        "api_unreachable": "No se pudo conectar con Anthropic.",
+        "no_key": "No hay una clave de API configurada.",
+        "no_answer": "La respuesta llegó vacía.",
+        "test_ask": "Esta es una solicitud de prueba, enviada con el modelo {model} y esfuerzo {effort}. "
+                    "Confirma el modelo y el esfuerzo en una frase corta.",
         "not_found": "No se encontró la conversación.",
         "failed": "Ocurrió un error interno al procesar la solicitud.",
         "busy": "Esta conversación todavía está respondiendo un mensaje.",
@@ -316,3 +335,9 @@ MESSAGES = {
         "google_failed": "Google no entregó el archivo. Intenta de nuevo, o descárgalo y adjúntalo.",
     },
 }
+
+
+def strip_suggestions(text: str) -> str:
+    """An answer without its follow-up questions, which the website shows as buttons."""
+    at = text.rfind("```suggestions")
+    return text[:at].rstrip() if at >= 0 else text

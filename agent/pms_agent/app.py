@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from datetime import time as dt_time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import anthropic
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .ai_settings import AiSettings
 from .answers import Answer, Answers
+from .api_log import ApiLog, CallQuery
 from .config import Settings
 from .conversations import ConversationStore
 from .devices import Devices
@@ -314,8 +315,9 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     store = ConversationStore(settings.conversations_db, default_time=settings.digest_time,
                               default_zone=settings.timezone)
     # Administrators exist only with accounts on; without them the .env decides.
-    ai = AiSettings(settings, client, store if settings.app_database_url else None, make_client)
-    agent = ChatAgent(settings, client, mcp_target, ai)
+    calls = ApiLog(store if settings.app_database_url else None, settings.api_log_days)
+    ai = AiSettings(settings, client, store if settings.app_database_url else None, make_client, calls)
+    agent = ChatAgent(settings, client, mcp_target, ai, calls=calls)
     answers = Answers()
     uploads = UploadStore(settings.artifacts_dir)
     google = GoogleFiles(uploads, google_transport)
@@ -377,6 +379,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def prepare() -> str:
         """The day's recommendations, then the key figures, for everyone who looked lately (after
         the nightly import), so the first visit of the day doesn't wait for either."""
+        calls.prune()  # what is past PMS_API_LOG_DAYS goes even when nobody asks or reads anything
         made = await daily.prepare()
         readers = {owner or None for owner, _, _ in store.recommendation_readers()}
         active_readers = [u for u in readers if not u or await is_active_user(u)]
@@ -632,6 +635,28 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             return await ai.update(body.model_dump(exclude={"language"}, exclude_none=True), acting.email, body.language)
         except UserError as e:
             raise user_error(e) from None
+
+    @app.post("/api/admin/ai/test")
+    async def test_ai(body: AiChange, acting: User = Depends(admin)) -> dict[str, Any]:
+        """Asks Claude a short question with the settings in use, or with these changes to them, which
+        aren't saved. A failed test is an answer too: {ok: false, error}."""
+        try:
+            config = ai.trial(body.model_dump(exclude={"language"}, exclude_none=True), body.language)
+        except UserError as e:
+            raise user_error(e) from None
+        return await agent.test(config, acting.email, body.language)
+
+    @app.get("/api/admin/ai/calls")
+    def list_ai_calls(query: Annotated[CallQuery, Query()], _: User = Depends(admin)) -> dict[str, Any]:
+        """A page of the log of calls to Claude, with the total and cost of all that match."""
+        return calls.page(query)
+
+    @app.get("/api/admin/ai/calls/{call_id}")
+    def get_ai_call(call_id: int, _: User = Depends(admin)) -> dict[str, Any]:
+        """One call, with the whole question and answer."""
+        if (call := calls.get(call_id)) is None:
+            raise HTTPException(404, "Call not found.")
+        return call
 
     @app.post("/api/admin/ai/key")
     async def reveal_ai_key(response: Response, acting: User = Depends(admin)) -> dict[str, str]:
@@ -892,7 +917,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             reasons = MESSAGES[req.language]
             asked = shown + attachment_note(attached, [(link, reasons[code]) for link, code in unopened])
             async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period,
-                                           req.timezone):
+                                           req.timezone, shown=shown):
                 events.append(ev)
                 # Only completed turns are kept, matching the history (failed turns are rolled
                 # back), and before anyone hears it's done.

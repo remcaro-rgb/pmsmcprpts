@@ -36,6 +36,10 @@ class FakeStream:
     async def get_final_message(self):
         return self.message
 
+    @property
+    def current_message_snapshot(self):
+        return self.message
+
 
 def text_reply(text, stop_reason="end_turn"):
     return FakeStream([BetaTextBlock(type="text", text=text)], stop_reason,

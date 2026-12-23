@@ -17,7 +17,7 @@ from .conversations import Conversation, ConversationStore
 from .google_files import GoogleFiles
 from .loop import ChatAgent
 from .messages import Messenger, whatsapp_text
-from .prompts import MESSAGES
+from .prompts import MESSAGES, strip_suggestions
 from .tasks import recipe_note
 from .uploads import UploadStore, attachment_note
 
@@ -41,11 +41,6 @@ TEXT = {
            "days": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábados", "domingos"],
            "attached": "Adjuntos: {files}."},
 }
-
-
-def strip_suggestions(text: str) -> str:
-    at = text.rfind("```suggestions")
-    return text[:at].rstrip() if at >= 0 else text
 
 
 def _inline(s: str) -> str:
@@ -110,7 +105,7 @@ async def run_report(agent: ChatAgent, settings: Settings, owner: str | None, re
     error = None
     async with conv.lock:
         async for ev in agent.run_turn(conv, question + note, owner, report["language"], report["hotel"],
-                                       report["period"], scheduled=True):
+                                       report["period"], scheduled=True, shown=report["question"]):
             data = ev["data"]
             if ev["event"] == "text":
                 texts.append(data["text"])
