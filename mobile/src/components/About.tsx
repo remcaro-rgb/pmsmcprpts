@@ -29,7 +29,7 @@ function Chip({ icon, label, hint, small, ...props }: { icon: IconName; label: s
       accessibilityLabel={label}
       accessibilityHint={hint}
       hitSlop={small ? 6 : undefined}
-      style={[styles.chip, small ? styles.small : { backgroundColor: c.card, borderColor: c.border, borderWidth: 1 }]}
+      style={[styles.chip, icon === "building" && styles.shrink, small ? styles.small : { backgroundColor: c.card, borderColor: c.border, borderWidth: 1 }]}
     >
       <Icon name={icon} color={c.faint} size={small ? 14 : 18} />
       <T size={small ? "tiny" : "small"} bold soft={small} numberOfLines={1} style={styles.label}>
@@ -44,7 +44,8 @@ function Chip({ icon, label, hint, small, ...props }: { icon: IconName; label: s
 
 const styles = StyleSheet.create({
   chips: { flexDirection: "row", gap: 8 },
-  chip: { flexDirection: "row", alignItems: "center", flexShrink: 1, gap: 8, borderRadius: 14, borderCurve: "continuous", paddingHorizontal: 12 },
+  chip: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 14, borderCurve: "continuous", paddingHorizontal: 12 },
+  shrink: { flexShrink: 1 },
   small: { minHeight: 32, gap: 5, paddingHorizontal: 8 },
   label: { flexShrink: 1 },
   down: { transform: [{ rotate: "90deg" }] },

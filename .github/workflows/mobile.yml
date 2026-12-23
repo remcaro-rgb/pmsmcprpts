@@ -1,0 +1,184 @@
+name: Mobile app
+
+# Builds the iOS and Android app, and walks through it on an iPhone simulator and an Android emulator
+# against the real servers with test data. The pictures of each screen are in the run's artifacts.
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "web/lib/**"
+      - "web/app/auth/device/**"
+      - "web/proxy.ts"
+      - "agent/pms_agent/answers.py"
+      - "agent/pms_agent/devices.py"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GOLIATT_SERVER_URL: http://localhost:3102 # e2e/servers.sh, seen from the simulator
+  PGHOST: localhost
+  PGUSER: pms
+  PGPASSWORD: pms
+  DATABASE_URL: postgresql://pms:pms@localhost:5432/pms
+  NEXT_TELEMETRY_DISABLED: "1"
+  EXPO_NO_TELEMETRY: "1"
+  MAESTRO_CLI_NO_ANALYTICS: "1"
+  MAESTRO_VERSION: 2.14.0
+
+jobs:
+  check:
+    name: Type check and unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+  phone:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iPhone simulator
+            platform: ios
+            os: macos-26
+          - name: Android emulator
+            platform: android
+            os: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: "*/requirements*.txt"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: "*/package-lock.json"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Start PostgreSQL (iPhone)
+        if: matrix.platform == 'ios'
+        run: |
+          brew install --quiet postgresql@16
+          BIN="$(brew --prefix postgresql@16)/bin"
+          echo "$BIN" >> "$GITHUB_PATH"
+          echo pms > "$RUNNER_TEMP/password"
+          "$BIN/initdb" -D "$RUNNER_TEMP/pg" -U pms --pwfile="$RUNNER_TEMP/password" -A scram-sha-256 -E UTF8 > /dev/null
+          "$BIN/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -w start
+          "$BIN/createdb" pms
+      - name: Start PostgreSQL (Android)
+        if: matrix.platform == 'android'
+        run: |
+          docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=pms -e POSTGRES_PASSWORD=pms -e POSTGRES_DB=pms postgres:16
+          command -v psql || (sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client)
+          until docker exec pg pg_isready -h localhost -U pms -d pms; do sleep 1; done
+
+      - name: Build the servers with sample data
+        run: |
+          pip install -q -r db/requirements-dev.txt -r mcp_server/requirements-dev.txt -r agent/requirements-dev.txt
+          db/test_database.sh
+          cd web && npm ci && npm run build
+
+      - name: Install the app's dependencies
+        working-directory: mobile
+        run: npm ci
+
+      - name: Build the app (iPhone)
+        if: matrix.platform == 'ios'
+        working-directory: mobile
+        run: |
+          npx expo prebuild --platform ios
+          xcodebuild -workspace ios/goliatt.xcworkspace -scheme goliatt -configuration Release -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+            > "$RUNNER_TEMP/build.log" 2>&1 || (grep -E "error:|\*\* BUILD" "$RUNNER_TEMP/build.log" | head -40; tail -40 "$RUNNER_TEMP/build.log"; exit 1)
+          mkdir -p ../out && ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/goliatt.app ../out/goliatt.app.zip
+
+      - uses: gradle/actions/setup-gradle@v5
+        if: matrix.platform == 'android'
+      - name: Build the app (Android)
+        if: matrix.platform == 'android'
+        working-directory: mobile
+        run: |
+          npx expo prebuild --platform android
+          cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --console=plain -q
+          mkdir -p ../../out && cp app/build/outputs/apk/release/app-release.apk ../../out/goliatt.apk
+
+      - name: Install Maestro
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/maestro.zip" "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip"
+          unzip -q "$RUNNER_TEMP/maestro.zip" -d "$HOME"
+          echo "$HOME/maestro/bin" >> "$GITHUB_PATH"
+
+      - name: Start the servers
+        run: |
+          nohup mobile/e2e/servers.sh > "$RUNNER_TEMP/servers.log" 2>&1 &
+          for _ in $(seq 60); do grep -q "^Ready" "$RUNNER_TEMP/servers.log" && exit 0; sleep 2; done
+          cat "$RUNNER_TEMP/servers.log"; exit 1
+
+      - name: Walk through the app (iPhone)
+        if: matrix.platform == 'ios'
+        run: |
+          PHONE=$(xcrun simctl create goliatt "iPhone 17")
+          xcrun simctl bootstatus "$PHONE" -b
+          xcrun simctl install "$PHONE" mobile/build/Build/Products/Release-iphonesimulator/goliatt.app
+          maestro --device "$PHONE" test --test-output-dir out/walk mobile/e2e/flows
+
+      - name: Let the emulator use KVM
+        if: matrix.platform == 'android'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Walk through the app (Android)
+        if: matrix.platform == 'android'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          script: |
+            adb reverse tcp:3102 tcp:3102
+            adb install out/goliatt.apk
+            maestro test --test-output-dir out/walk mobile/e2e/flows
+
+      - name: Logs
+        if: always()
+        run: |
+          tail -80 "$RUNNER_TEMP/servers.log" || true
+          mkdir -p out && find . -maxdepth 1 -name "*.png" -exec mv {} out/ \;
+          [ "${{ matrix.platform }}" = android ] || xcrun simctl spawn goliatt log show --last 15m --style compact --predicate 'process == "goliatt" AND messageType >= 16' 2>/dev/null | tail -60 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.platform }}
+          path: out
+          retention-days: 14

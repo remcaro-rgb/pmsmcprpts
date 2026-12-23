@@ -63,5 +63,15 @@
     "enableCodeHighlight": false,
     "enableMath": false,
     "enableVideo": false
+  },
+  "jest": {
+    "preset": "jest-expo/ios",
+    "testMatch": [
+      "<rootDir>/src/**/*.test.ts?(x)"
+    ],
+    "moduleDirectories": [
+      "node_modules",
+      "<rootDir>/node_modules"
+    ]
   }
 }

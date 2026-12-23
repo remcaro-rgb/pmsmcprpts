@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef } from "react";
-import { AccessibilityInfo, ScrollView, StyleSheet, View, type ScrollViewInstance } from "react-native";
+import { AccessibilityInfo, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AssistantMessage, UserMessage } from "@web/chat";
@@ -53,6 +53,10 @@ export default function Chat() {
   const toEnd = () => {
     if (following.current && messages.length) list.current?.scrollToEnd({ animated: false });
   };
+  // Only a finger decides: the content also moves by itself as it grows.
+  const follow = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
+    following.current = contentSize.height - layoutMeasurement.height - contentOffset.y < NEAR_END;
+  };
   const askedFor = (m: AssistantMessage) =>
     m.asked && t.askedFor(hotels?.find((h) => h.hotel_code === m.asked?.hotel)?.name ?? m.asked.hotel ?? t.hotel, t.periods[m.asked.period as Period]);
   const send: Parameters<typeof Composer>[0]["onSend"] = (text, files) => {
@@ -77,10 +81,9 @@ export default function Chat() {
         contentContainerStyle={[column, styles.page]}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
-        scrollEventThrottle={64}
-        onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) => {
-          following.current = contentSize.height - layoutMeasurement.height - contentOffset.y < NEAR_END;
-        }}
+        onScrollBeginDrag={() => (following.current = false)}
+        onScrollEndDrag={follow}
+        onMomentumScrollEnd={follow}
         onContentSizeChange={toEnd}
         onLayout={toEnd}
       >
@@ -119,7 +122,7 @@ export default function Chat() {
       </ScrollView>
       <View style={[column, styles.bottom, { paddingBottom: keyboard ? 8 : insets.bottom + 4 }]}>
         <About small />
-        <Composer placeholder={hotel ? t.placeholderHotel(hotel.name) : t.placeholder} busy={busy} autoFocus={type === "1"} onSend={send} onStop={chat.stop} />
+        <Composer placeholder={t.placeholder} busy={busy} autoFocus={type === "1"} onSend={send} onStop={chat.stop} />
         {!keyboard && (
           <T size="tiny" soft style={styles.center}>
             {t.aiDisclosure}

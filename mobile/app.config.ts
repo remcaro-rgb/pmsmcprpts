@@ -23,6 +23,7 @@ const config: ExpoConfig = {
     package: "co.goliatt.app",
     allowBackup: false, // the hotels' figures stay on this phone
     softwareKeyboardLayoutMode: "resize",
+    blockedPermissions: ["android.permission.SYSTEM_ALERT_WINDOW"], // only the development tools use it
     adaptiveIcon: {
       foregroundImage: "./assets/icon-foreground.png",
       monochromeImage: "./assets/icon-foreground.png",
@@ -33,8 +34,8 @@ const config: ExpoConfig = {
     "expo-router",
     ["expo-splash-screen", { image: "./assets/splash.png", imageWidth: 120, backgroundColor: "#fafaf9", dark: { image: "./assets/splash.png", backgroundColor: "#0c0a09" } }],
     ["expo-secure-store", { faceIDPermission: false }],
-    ["expo-image-picker", { microphonePermission: false }],
-    "expo-speech-recognition",
+    "expo-image-picker",
+    "expo-speech-recognition", // the microphone, too: the texts that ask for each are in locales/
     "expo-localization",
     // Only a test server is reached without https.
     ["expo-build-properties", { android: { usesCleartextTraffic: SERVER.startsWith("http:") } }],
