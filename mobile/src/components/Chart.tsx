@@ -34,7 +34,8 @@ export function Chart({ chart, file }: { chart: NonNullable<ReturnType<typeof ch
             dark={dark}
             onDrawn={async () => setReady(true)}
             onFail={async () => setFailed(true)}
-            dom={{ matchContents: true, scrollEnabled: false, containerStyle: styles.canvas }}
+            // On Android a web view keeps every drag that starts on it, unless told not to.
+            dom={{ matchContents: true, scrollEnabled: false, nestedScrollEnabled: false, containerStyle: styles.canvas }}
           />
           {!ready && (
             <View style={[StyleSheet.absoluteFill, styles.waiting]}>
