@@ -947,7 +947,8 @@ npm run typecheck && npm test
 
 `.github/workflows/mobile.yml` also builds the app on every pull request that touches it, and walks
 through it on an iPhone simulator and an Android emulator with [Maestro](https://maestro.dev)
-(`mobile/e2e/flows/app.yaml`). The run's artifacts have a picture of each screen and the built app.
+(`mobile/e2e/walk.sh`), also in large text and with no connection. The run's artifacts have a picture
+of each screen and the built app.
 
 ### Live check against the Claude API
 

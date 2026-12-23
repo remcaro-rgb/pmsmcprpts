@@ -1,0 +1,55 @@
+# Signing in, the first-time notice, and the home screen.
+appId: co.goliatt.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: "login"
+    timeout: 90000
+- takeScreenshot: 01-sign-in
+- tapOn:
+    id: "login"
+- inputText: "admin@accounts.test"
+- tapOn:
+    id: "password"
+- inputText: "wrong"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible: "Wrong email or password."
+    timeout: 20000
+- takeScreenshot: 02-wrong-password
+- tapOn:
+    id: "password"
+- eraseText
+- inputText: "admin-password-e2e"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      id: "agree"
+    timeout: 20000
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
+- takeScreenshot: 03-notice
+- tapOn:
+    id: "agree"
+
+# Home: the website's figures, in its formats.
+- extendedWaitUntil:
+    visible: "Occupancy today.*"
+    timeout: 90000
+- takeScreenshot: 04-home
+- tapOn:
+    id: "period"
+- takeScreenshot: 05-period
+- tapOn: "Last month"
+- extendedWaitUntil:
+    visible: "ADR · last month.*"
+    timeout: 60000
+- scrollUntilVisible:
+    element: "Cut OTA cancellations"
+    timeout: 60000
+- takeScreenshot: 06-recommendations
