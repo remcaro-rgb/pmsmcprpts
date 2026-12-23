@@ -67,6 +67,52 @@ def test_input_of_the_wrong_shape(args):
     assert genui.problems(args) == ["components must be a list of components."]
 
 
+@pytest.mark.parametrize("bad", [None, "", 7, ["root"], {"id": "root"}])
+def test_every_component_needs_an_id(bad):
+    assert "needs an id" in changed(lambda c: c[2].update(id=bad))[0]
+
+
+def example(schema: dict):
+    """A value that fits a schema of the catalog, with every property."""
+    if "anyOf" in schema:
+        return example(schema["anyOf"][-1])
+    if "enum" in schema:
+        return schema["enum"][0]
+    kind = schema["type"] if "type" in schema else "string"
+    kind = kind if isinstance(kind, str) else kind[0]
+    if kind == "object":
+        return {name: example(prop) for name, prop in schema.get("properties", {}).items()}
+    if kind == "array":
+        return [example(schema["items"])]
+    return {"string": "leaf"[:schema.get("maxLength")], "number": 1, "integer": 1, "boolean": True}[kind]
+
+
+@pytest.mark.parametrize("name", genui.COMPONENTS)
+def test_every_component_is_checked(name):
+    """With all its props set (the string "leaf" is the id of the only child), then with a wrong one."""
+    known = genui.COMPONENTS[name]
+    drawn = {**example(known["props"]), **{e: ASK for e in known["events"]}, "id": "it", "component": name}
+    leaf = {"id": "leaf", "component": "Divider"}
+    drawn.update({slot: ["leaf"] for slot in known["slots"]})
+    children = ["it"] if known["slots"] or name == "Tabs" else ["it", "leaf"]
+    interface = {"components": [{"id": "root", "component": "Column", "children": children}, drawn, leaf]}
+    assert genui.problems(interface) == []
+    for prop in known["props"]["properties"]:
+        wrong = {"components": [interface["components"][0], {**drawn, prop: {"not": "this"}}, leaf]}
+        assert any(f"{prop}: " in p for p in genui.problems(wrong)), prop
+
+
+def test_tabs_name_their_panels():
+    tabs = {"components": [
+        {"id": "root", "component": "Tabs", "tabs": [{"title": "Rooms", "child": "rooms"}, {"title": "Food", "child": "food"}]},
+        {"id": "rooms", "component": "Text", "text": "Rooms"}, {"id": "food", "component": "Text", "text": "Food"}]}
+    assert genui.problems(tabs) == []
+    tabs["components"][0]["tabs"][1]["child"] = "drinks"
+    assert "child 'drinks' is not in components" in genui.problems(tabs)[0]
+    tabs["components"][0]["tabs"][1]["child"] = {"id": "food"}
+    assert "tabs.1.child: {'id': 'food'} is not of type 'string'" in genui.problems(tabs)[0]
+
+
 def test_too_big():
     rows = {"components": [{**DASHBOARD["components"][3], "id": "root", "rows": [{"hotel": "x" * 100}] * 800}]}
     assert "too big" in genui.problems(rows)[0]

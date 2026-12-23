@@ -150,6 +150,8 @@ def problems(args: Any) -> list[str]:
         return ["data must be an object."]
     found: list[str] = []
     ids = [c.get("id") for c in components]
+    if not all(isinstance(i, str) and i for i in ids):
+        return ["Every component needs an id, which is a text."]
     if ids[0] != ROOT:
         found.append('The first component must be the container with the id "root".')
     found += [f"Two components have the id {i!r}." for i in dict.fromkeys(ids) if ids.count(i) > 1]
@@ -157,9 +159,6 @@ def problems(args: Any) -> list[str]:
     for c in components:
         name, known = c.get("component"), COMPONENTS.get(str(c.get("component")))
         where = f"{c.get('id')!r} ({name})"
-        if not isinstance(c.get("id"), str) or not c["id"]:
-            found.append("Every component needs an id.")
-            continue
         if known is None:
             found.append(f"{where}: there is no such component. Use {', '.join(COMPONENTS)}.")
             continue
