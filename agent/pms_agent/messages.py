@@ -74,6 +74,11 @@ class Messenger:
     def available(self, channel: str) -> bool:
         return bool(self.settings.smtp_host) if channel == "email" else channel == "whatsapp"
 
+    @property
+    def simulated(self) -> bool:
+        """WhatsApp messages are only logged: no provider is set up."""
+        return isinstance(self.whatsapp, SimulatedWhatsApp)
+
     async def send(self, channel: str, to: str, subject: str, text: str, html: str,
                    files: "list[tuple[str, str, bytes]]") -> None:
         if channel == "email":

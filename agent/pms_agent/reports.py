@@ -1,19 +1,22 @@
-"""Saved reports: a question kept to ask again on fresh data, from the sidebar or by email every
-day, week or month (with its charts and files attached)."""
+"""Saved reports: a question kept to ask again on fresh data, from the sidebar, or as a scheduled
+task that sends the answer every day, week or month (with its charts and files attached)."""
 
 import asyncio
 import html
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from .config import Settings
 from .conversations import Conversation, ConversationStore
 from .loop import ChatAgent
 from .messages import Messenger, whatsapp_text
+from .tasks import recipe_note
+from .uploads import UploadStore
 
 log = logging.getLogger(__name__)
 
@@ -22,12 +25,17 @@ BULLET = re.compile(r"^\s*([-*•]|\d+[.)])\s+")
 
 TEXT = {
     "en": {"subject": "{title} · {date}", "open": "Open Hotel Super Intelligence",
-           "footer": "A saved report, sent {when}. Change it or stop it in the website's sidebar.",
-           "daily": "every day", "weekly": "every week", "monthly": "on the 1st of every month", "none": "on request",
+           "footer": "A scheduled task, sent {when}. Change it or stop it under Scheduled tasks in the website's sidebar.",
+           "footer_none": "A saved report, sent on request.",
+           "daily": "every day at {time}", "weekly": "every {day} at {time}", "monthly": "on the 1st of every month at {time}",
+           "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
            "attached": "Attached: {files}."},
     "es": {"subject": "{title} · {date}", "open": "Abrir Hotel Super Intelligence",
-           "footer": "Un reporte guardado, enviado {when}. Cámbialo o detenlo en la barra lateral del sitio.",
-           "daily": "cada día", "weekly": "cada semana", "monthly": "el día 1 de cada mes", "none": "a pedido",
+           "footer": "Una tarea programada, enviada {when}. Cámbiala o detenla en Programar tareas, en la barra lateral del sitio.",
+           "footer_none": "Un reporte guardado, enviado a pedido.",
+           "daily": "todos los días a las {time}", "weekly": "todos los {day} a las {time}",
+           "monthly": "el día 1 de cada mes a las {time}",
+           "days": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábados", "domingos"],
            "attached": "Adjuntos: {files}."},
 }
 
@@ -73,37 +81,55 @@ def markdown_html(text: str) -> str:
     return "\n".join(out)
 
 
-async def run_report(agent: ChatAgent, settings: Settings, owner: str | None,
-                     report: dict[str, Any]) -> tuple[str, list[tuple[str, str, bytes]]]:
-    """Asks the report's question on today's data, as its owner: the answer's text and its files."""
+class RunError(RuntimeError):
+    """A run that produced nothing to send. `code` says why on the website: answer, document, timeout
+    or send."""
+
+    def __init__(self, code: str, message: str = ""):
+        super().__init__(message or code)
+        self.code = code
+
+
+async def run_report(agent: ChatAgent, settings: Settings, owner: str | None, report: dict[str, Any],
+                     note: str = "") -> tuple[str, list[tuple[str, str, bytes]]]:
+    """Asks the report's question on today's data, as its owner: the answer's text and its files.
+    `note` follows the question (how the document it repeats was made)."""
     conv = Conversation(f"report_{report['id']}", owner)
     texts: list[str] = []
-    files: list[tuple[str, str, bytes]] = []
+    files: dict[str, tuple[str, str, bytes]] = {}
+    embedded = ""  # what the documents were made from
     error = None
     async with conv.lock:
-        async for ev in agent.run_turn(conv, report["question"], owner, report["language"], report["hotel"],
-                                      scheduled=True):
+        async for ev in agent.run_turn(conv, report["question"] + note, owner, report["language"], report["hotel"],
+                                       scheduled=True):
             data = ev["data"]
             if ev["event"] == "text":
                 texts.append(data["text"])
+            elif ev["event"] == "tool_call":
+                texts.append("\n\n")
+                if data["name"] in ("make_presentation", "make_report"):
+                    embedded += json.dumps(data["input"])
             elif ev["event"] == "tool_result" and not data.get("is_error"):
                 info = data["result"].get("file") if isinstance(data["result"], dict) else None
                 path = Path(settings.artifacts_dir) / str(info.get("file_id", "")) if info else None
                 if path and re.fullmatch(r"[0-9a-f]{32}", path.name) and path.is_file():
                     meta = json.loads((path.parent / f"{path.name}.json").read_text())
-                    files.append((meta["filename"], meta["mime"], path.read_bytes()))
+                    files[path.name] = (meta["filename"], meta["mime"], path.read_bytes())
             elif ev["event"] in ("error", "refusal"):
                 error = data.get("message")
-    if error and not texts:
-        raise RuntimeError(error)
-    return strip_suggestions("".join(texts)), files
+    answer = strip_suggestions("".join(texts)).strip()
+    if error or not (answer or files):  # half an answer isn't sent
+        raise RunError("answer", error or "The answer was empty.")
+    # A chart that went into a deck or a report isn't attached again on its own.
+    return answer, [f for file_id, f in files.items() if file_id not in embedded]
 
 
 def render(report: dict[str, Any], answer: str, files: list[tuple[str, str, bytes]], site_url: str,
            today: str) -> tuple[str, str, str]:
     t = TEXT.get(report["language"], TEXT["en"])
     subject = t["subject"].format(title=report["title"], date=today)
-    footer = t["footer"].format(when=t[report["schedule"]])
+    footer = t["footer_none"] if report["schedule"] == "none" else t["footer"].format(
+        when=t[report["schedule"]].format(time=report["time"], day=t["days"][report["weekday"]]))
     attached = t["attached"].format(files=", ".join(f[0] for f in files)) if files else ""
     text = f"{report['title']}\n\n{answer}\n\n{attached}\n\n{t['open']}: {site_url}\n\n{footer}".replace("\n\n\n", "\n\n")
     body = f"""<!doctype html><html><body style="margin:0;background:#eceae7;font-family:Inter,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1c1917">
@@ -121,35 +147,56 @@ def render(report: dict[str, Any], answer: str, files: list[tuple[str, str, byte
 
 
 class Reports:
-    """Runs saved reports and sends them (email and/or WhatsApp); `run_due` sends the scheduled ones
-    whose time has come."""
+    """Runs saved reports and scheduled tasks and sends them (email and/or WhatsApp); `start_due`
+    starts the tasks whose time has come."""
 
     CONCURRENCY = 3
-    TIMEOUT = 180.0
+    TIMEOUT = 600.0  # a deck takes a few minutes
+    RETRIES = 2  # after a failed run, before waiting for the next scheduled time
+    RETRY_AFTER = 600.0
 
-    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, zone, sender=None,
-                 messenger: Messenger | None = None, is_active=None):
+    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, sender=None,
+                 messenger: Messenger | None = None, is_active=None, uploads: UploadStore | None = None):
         self.settings = settings
         self.store = store
         self.agent = agent
-        self.zone = zone
         self.messenger = messenger or Messenger(settings, email_sender=sender)  # sender replaces send_email (tests)
         self.is_active = is_active  # async email -> bool, skips deactivated accounts
-        self.tried: dict[str, str] = {}  # report id -> the day it was tried, so a failing one isn't rerun each minute
+        self.uploads = uploads or UploadStore(settings.artifacts_dir)
+        self.running: dict[str, asyncio.Task[bool]] = {}  # scheduled runs under way, by report id
+        self.slots = asyncio.Semaphore(self.CONCURRENCY)
 
     @property
     def available(self) -> bool:
         return self.messenger.available("email")
 
-    async def send(self, owner: str, report: dict[str, Any]) -> str:
-        """Runs the report now and sends it to its recipients (its owner's email if it has none);
-        returns the subject. Raises if it reached nobody."""
-        answer, files = await run_report(self.agent, self.settings, owner, report)
-        today = datetime.now(self.zone).date().isoformat()
+    async def send(self, owner: str, report: dict[str, Any], now: datetime | None = None) -> str:
+        """Runs the report now, sends it to its recipients (its owner's email if it has none) and
+        records how it went; returns the subject. Raises RunError if it reached nobody."""
+        try:
+            subject, failed = await asyncio.wait_for(self._send(owner, report, now), timeout=self.TIMEOUT)
+        except Exception as e:
+            code = e.code if isinstance(e, RunError) else "timeout" if isinstance(e, TimeoutError) else "answer"
+            self.store.record_run(report["id"], "error", code, now)
+            raise e if isinstance(e, RunError) else RunError(code, str(e)) from e
+        self.store.record_run(report["id"], "partial" if failed else "ok", ", ".join(failed), now)
+        return subject
+
+    async def _send(self, owner: str, report: dict[str, Any], now: datetime | None) -> tuple[str, list[str]]:
+        document, template = await asyncio.to_thread(self.store.report_document, report["id"])
+        note = ""
+        if document:
+            # The template goes back among the user's attached files, where the tools read it.
+            attached = await asyncio.to_thread(self.uploads.save, owner, *template) if template else None
+            note = recipe_note(document, attached)
+        answer, files = await run_report(self.agent, self.settings, owner, report, note)
+        if document and not any(name.rsplit(".", 1)[-1] == document["filename"].rsplit(".", 1)[-1] for name, _, _ in files):
+            raise RunError("document", f"{document['filename']} wasn't made.")
+        today = (now or datetime.now(UTC)).astimezone(ZoneInfo(report["timezone"])).date().isoformat()
         subject, text, body = render(report, answer, files, self.settings.site_url, today)
         chat = whatsapp_text(report["title"], answer, files, self.settings.site_url)
         failed: list[str] = []
-        recipients = report.get("recipients") or [{"channel": "email", "address": owner}]
+        recipients = report["recipients"] or [{"channel": "email", "address": owner}]
         for r in recipients:
             try:
                 await self.messenger.send(r["channel"], r["address"], subject,
@@ -158,30 +205,44 @@ class Reports:
                 log.exception("report %s to %s (%s) failed", report["id"], r["address"], r["channel"])
                 failed.append(r["address"])
         if len(failed) == len(recipients):
-            raise RuntimeError(f"The report couldn't be sent to {', '.join(failed)}.")
-        return subject
+            raise RunError("send", f"The report couldn't be sent to {', '.join(failed)}.")
+        return subject, failed
+
+    def start_due(self, now: datetime | None = None) -> "list[asyncio.Task[bool]]":
+        """Starts every task whose time has come and isn't running yet. Called every minute; a task
+        missed while the service was down runs once when it's back."""
+        now = now or datetime.now(UTC)
+        started = []
+        for owner, report in self.store.due_reports(now.timestamp()):
+            if report["id"] in self.running:
+                continue
+            task = asyncio.create_task(self._run(owner, report["id"], now))
+            self.running[report["id"]] = task
+            task.add_done_callback(lambda _, key=report["id"]: self.running.pop(key, None))
+            started.append(task)
+        return started
 
     async def run_due(self, now: datetime | None = None) -> int:
-        """Sends the scheduled reports due today whose time (their own, or PMS_DIGEST_TIME) has
-        passed and that haven't gone out yet. Called every minute; each is tried once a day."""
-        now = now or datetime.now(self.zone)
-        today, clock = now.date().isoformat(), now.strftime("%H:%M")
-        sem = asyncio.Semaphore(self.CONCURRENCY)
+        """Runs the tasks that are due and waits for them; how many were sent."""
+        return sum(await asyncio.gather(*self.start_due(now)))
 
-        async def _one(owner: str, report: dict[str, Any]) -> int:
-            if self.is_active and not await self.is_active(owner):
-                log.info("skipping scheduled report %s for inactive user %s", report["id"], owner)
-                return 0
-            async with sem:
-                try:
-                    await asyncio.wait_for(self.send(owner, report), timeout=self.TIMEOUT)
-                    self.store.update_report(owner, report["id"], last_run=today)
-                    return 1
-                except Exception:
-                    log.exception("report %s for %s failed", report["id"], owner)
-                    return 0
-
-        due = [(owner, report) for owner, report in self.store.due_reports(today, now.weekday(), now.day)
-               if (report["time"] or self.settings.digest_time) <= clock and self.tried.get(report["id"]) != today]
-        self.tried.update({report["id"]: today for _, report in due})
-        return sum(await asyncio.gather(*(_one(owner, report) for owner, report in due)))
+    async def _run(self, owner: str, report_id: str, now: datetime) -> bool:
+        async with self.slots:
+            try:
+                if self.is_active and not await self.is_active(owner):
+                    log.info("skipping scheduled report %s: its user is inactive", report_id)
+                    self.store.plan_report(owner, report_id, now)
+                    return False
+                # As it is now: it may have been changed, paused or deleted while it waited its turn.
+                report = self.store.report(owner, report_id)
+                if report is None or not report["next_run"] or report["next_run"] > now.timestamp():
+                    return False
+                await self.send(owner, report, now)
+            except Exception:
+                log.exception("scheduled report %s failed", report_id)
+                report = self.store.report(owner, report_id)
+                again = report is not None and report["attempts"] < self.RETRIES
+                self.store.plan_report(owner, report_id, now, now.timestamp() + self.RETRY_AFTER if again else None)
+                return False
+            self.store.plan_report(owner, report_id, now)
+            return True

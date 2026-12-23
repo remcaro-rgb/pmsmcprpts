@@ -1,5 +1,4 @@
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
@@ -59,16 +58,14 @@ async def test_due_reports_run_and_are_emailed_once():
     client = FakeClient(text_reply(answer), text_reply(answer))
     settings = Settings(mcp_url="unused", smtp_host="smtp.example", site_url="https://hotel.example")
     agent = ChatAgent(settings, client, toy_server())
-    zone = ZoneInfo("UTC")
-    reports = Reports(settings, store, agent, zone, sender=lambda *a: sent.append(a))
-    today = datetime.now(zone)
+    reports = Reports(settings, store, agent, sender=lambda *a: sent.append(a))
+    today = datetime.now(UTC)
     store.create_report("ann@hotel.example", "Every day", "How is it going?", "FRA", "en", "daily")
-    store.create_report("ann@hotel.example", "Another day", "q", None, "en", "weekly", (today.weekday() + 1) % 7)
+    store.create_report("ann@hotel.example", "Another day", "q", None, "en", "weekly", (today.weekday() + 3) % 7)
     store.create_report("ann@hotel.example", "On request", "q", None, "en", "none")
-    at_noon = today.replace(hour=12, minute=0)
-    assert await reports.run_due(today.replace(hour=1, minute=0)) == 0  # not 07:00 yet
-    assert await reports.run_due(at_noon) == 1
-    assert await reports.run_due(at_noon) == 0  # not twice on the same day
+    assert await reports.run_due() == 0  # none is due yet: they wait for their next time
+    assert await reports.run_due(today + timedelta(days=1)) == 1
+    assert await reports.run_due(today + timedelta(days=1)) == 0  # not twice on the same day
     _, to, subject, text, body, files = sent[0]
     assert to == "ann@hotel.example" and subject.startswith("Every day · ")
     assert "suggestions" not in text and "<b>Occupancy</b>" in body and "<td" in body and files == []
@@ -80,10 +77,10 @@ def test_markdown_html_and_render():
     assert strip_suggestions("Done.\n\n```suggestions\n- x\n```") == "Done."
     html = markdown_html("# Title\nLine\n\n- one\n- **two**\n\n| a | b |\n|---|---|\n| 1 | <2> |")
     assert "<h3" in html and "<li><b>two</b></li>" in html and "&lt;2&gt;" in html and "|---" not in html
-    report = {"title": "KPIs <weekly>", "language": "es", "schedule": "weekly"}
+    report = {"title": "KPIs <weekly>", "language": "es", "schedule": "weekly", "weekday": 6, "time": "21:00"}
     subject, text, body = render(report, "Todo bien.", [("chart.png", "image/png", b"x")], "https://h.example", "2026-10-26")
     assert subject == "KPIs <weekly> · 2026-10-26" and "KPIs &lt;weekly&gt;" in body
-    assert "Adjuntos: chart.png." in text and "cada semana" in body
+    assert "Adjuntos: chart.png." in text and "todos los domingos a las 21:00" in body
 
 
 def test_attachments(monkeypatch):

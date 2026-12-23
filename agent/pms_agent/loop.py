@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from typing import Any
 
 import anthropic
@@ -14,7 +15,8 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 
 from .config import Settings
 from .conversations import Conversation
-from .prompts import HOTEL_PROMPT, LANGUAGE_PROMPTS, MESSAGES, PERIOD_PROMPT, PERIODS, SYSTEM_PROMPT
+from .prompts import (HOTEL_PROMPT, LANGUAGE_PROMPTS, MESSAGES, PERIOD_PROMPT, PERIODS, SCHEDULED_PROMPT, SYSTEM_PROMPT,
+                      TASKS_PROMPT)
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +31,16 @@ Event = dict[str, Any]
 
 class ToolFailure(Exception):
     """A local tool's failure the model can fix by asking the user; its message goes back to it."""
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    """What a local tool knows about the turn it's called in."""
+    user: str | None
+    language: str = "en"
+    hotel: str | None = None
+    timezone: str | None = None  # the user's (IANA name), as their browser says
+    messages: list[dict[str, Any]] = field(default_factory=list)  # the conversation so far
 
 
 USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -92,8 +104,8 @@ class ChatAgent:
     def __init__(self, settings: Settings, client: anthropic.AsyncAnthropic, mcp_target: Any = None,
                  local_tools: Any = None):
         self.settings = settings
-        # Tools that run here instead of on the MCP server (subscriptions.py): `definitions()` and
-        # `async call(name, args, user, language, hotel)`, which raises ToolFailure.
+        # Tools that run here instead of on the MCP server (tasks.py): `definitions()` and
+        # `async call(name, args, context)`, which raises ToolFailure.
         self.local_tools = local_tools
         self.client = client
         # A URL, or an in-process MCPServer (tests).
@@ -125,10 +137,11 @@ class ChatAgent:
 
     async def run_turn(self, conv: Conversation, user_text: str, user: str | None = None,
                        language: str = "en", hotel: str | None = None,
-                       period: str | None = None, scheduled: bool = False) -> AsyncIterator[Event]:
+                       period: str | None = None, timezone: str | None = None,
+                       scheduled: bool = False) -> AsyncIterator[Event]:
         """Run one user turn, yielding UI events. The caller must hold conv.lock.
 
-        `scheduled`: a saved report running by itself, which can't change subscriptions.
+        `scheduled`: a scheduled task running by itself, which can't schedule or change others.
 
         History is only kept when the turn completes; on refusal, error or disconnect it is
         rolled back to where the turn started (only the tail is removed, never earlier turns).
@@ -148,8 +161,10 @@ class ChatAgent:
                     system = (SYSTEM_PROMPT + LANGUAGE_PROMPTS[language]
                               + ("\n" + mcp.instructions if mcp.instructions else "")
                               + (HOTEL_PROMPT.format(hotel=hotel.upper()) if hotel else "")
-                              + (PERIOD_PROMPT.format(period=PERIODS.get(period, period)) if period else ""))
-                    async for event in self._loop(conv, mcp, system, tools, MESSAGES[language], local, user, language, hotel):
+                              + (PERIOD_PROMPT.format(period=PERIODS.get(period, period)) if period else "")
+                              + (TASKS_PROMPT if local else "") + (SCHEDULED_PROMPT if scheduled else ""))
+                    context = ToolContext(user, language, hotel, timezone, conv.messages)
+                    async for event in self._loop(conv, mcp, system, tools, MESSAGES[language], local, context):
                         if event["event"] == "done":
                             completed = True
                         yield event
@@ -164,8 +179,8 @@ class ChatAgent:
                 del conv.messages[start:]
 
     async def _loop(self, conv: Conversation, mcp: Client, system: str, tools: list[dict],
-                    text: dict[str, str], local: Any = None, user: str | None = None, language: str = "en",
-                    hotel: str | None = None) -> AsyncIterator[Event]:
+                    text: dict[str, str], local: Any = None,
+                    context: ToolContext | None = None) -> AsyncIterator[Event]:
         json_retries = 0
         step = 0
         # Usage summed over every API request in the turn (the done event reports the turn).
@@ -218,7 +233,7 @@ class ChatAgent:
 
             for b in tool_uses:
                 yield _event("tool_call", id=b["id"], name=b["name"], input=b["input"])
-            results = await asyncio.gather(*(self._call_tool(mcp, b, local, user, language, hotel) for b in tool_uses))
+            results = await asyncio.gather(*(self._call_tool(mcp, b, local, context) for b in tool_uses))
             for b, (result, ui) in zip(tool_uses, results):
                 yield _event("tool_result", id=b["id"], name=b["name"], is_error=result.get("is_error", False),
                              result=ui)
@@ -230,15 +245,15 @@ class ChatAgent:
         yield _event("error", message=text["max_steps"].format(steps=self.settings.max_tool_steps),
                      usage=totals, requests=requests)
 
-    async def _call_tool(self, mcp: Client, block: dict[str, Any], local: Any = None, user: str | None = None,
-                         language: str = "en", hotel: str | None = None) -> tuple[dict[str, Any], Any]:
+    async def _call_tool(self, mcp: Client, block: dict[str, Any], local: Any = None,
+                         context: ToolContext | None = None) -> tuple[dict[str, Any], Any]:
         args = block["input"]
         if not isinstance(args, dict):
             text = json.dumps({"INVALID_JSON": json.dumps(args)})
             return {"type": "tool_result", "tool_use_id": block["id"], "is_error": True, "content": text}, text
         if local and block["name"] in {t["name"] for t in local.definitions()}:
             try:
-                value = await local.call(block["name"], args, user, language, hotel)
+                value = await local.call(block["name"], args, context)
                 text, error = json.dumps(value, ensure_ascii=False), False
             except Exception as e:
                 if not isinstance(e, ToolFailure):

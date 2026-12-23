@@ -27,9 +27,9 @@ from .prompts import MESSAGES
 from .loop import ChatAgent
 from .recommend import DailyRecommendations, Overviews
 from .reports import Reports
-from .messages import Messenger
-from .scheduler import every_day, every_minute
-from .subscriptions import SubscriptionTools
+from .messages import CHANNELS, Messenger
+from .scheduler import every_day, every_minute, valid_zone
+from .tasks import MAX_RECIPIENTS, MAX_REPORTS, TaskError, TaskTools
 from .uploads import MAX_BYTES, MAX_FILES_PER_MESSAGE, UploadError, UploadStore, attachment_note
 from .users import MIN_PASSWORD, User, UserDirectory, UserError
 
@@ -54,6 +54,8 @@ class ChatRequest(BaseModel):
     hotel: str | None = Field(default=None, pattern=HOTEL_CODE)
     # The key-figure period picked there, for questions that don't say which dates.
     period: Period | None = None
+    # The browser's time zone (IANA name): the clock of the tasks scheduled in the chat.
+    timezone: str | None = Field(default=None, max_length=64)
 
 
 class ConversationChange(BaseModel):
@@ -73,6 +75,12 @@ class DigestTest(BaseModel):
 
 
 Schedule = Literal["none", "daily", "weekly", "monthly"]
+CLOCK = r"^([01]\d|2[0-3]):[0-5]\d$"
+
+
+class Recipient(BaseModel):
+    channel: Literal[CHANNELS]
+    address: str = Field(default="", max_length=254)  # empty: the user's own
 
 
 class NewReport(BaseModel):
@@ -82,12 +90,23 @@ class NewReport(BaseModel):
     language: Literal["en", "es"] = "en"
     schedule: Schedule = "none"
     weekday: int = Field(default=0, ge=0, le=6)
+    time: str | None = Field(default=None, pattern=CLOCK)  # none: PMS_DIGEST_TIME
+    timezone: str | None = Field(default=None, max_length=64)  # none: PMS_TIMEZONE
+    recipients: list[Recipient] = Field(default_factory=list, max_length=MAX_RECIPIENTS)  # none: the user's email
+    # A document made in one of the user's conversations, to make it again each time.
+    conversation_id: str | None = Field(default=None, max_length=64)
+    document: str | None = Field(default=None, pattern=FILE_ID.pattern)
 
 
 class ReportChange(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
+    question: str | None = Field(default=None, min_length=1, max_length=8000)
     schedule: Schedule | None = None
     weekday: int | None = Field(default=None, ge=0, le=6)
+    time: str | None = Field(default=None, pattern=CLOCK)
+    timezone: str | None = Field(default=None, max_length=64)
+    recipients: list[Recipient] | None = Field(default=None, min_length=1, max_length=MAX_RECIPIENTS)
+    paused: bool | None = None
 
 
 class Feedback(BaseModel):
@@ -231,7 +250,6 @@ EMAIL_RATE_WINDOW = 3600.0
 MAX_EMAIL_KEYS = 10_000
 MAX_BACKGROUND_REPORTS = 20
 REPORT_SEND_CONCURRENCY = 3
-REPORT_SEND_TIMEOUT = 180.0
 
 
 def _read_artifact_meta(root: Path, file_id: str) -> dict[str, Any] | None:
@@ -263,7 +281,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         raise ValueError("AGENT_SERVICE_TOKEN must be at least 32 characters.")
     messenger = Messenger(settings)
     agent = ChatAgent(settings, client or anthropic.AsyncAnthropic(), mcp_target)
-    store = ConversationStore(settings.conversations_db)
+    store = ConversationStore(settings.conversations_db, default_time=settings.digest_time,
+                              default_zone=settings.timezone)
     uploads = UploadStore(settings.artifacts_dir)
     overviews = Overviews(agent)
     directory = UserDirectory(settings.app_database_url) if settings.app_database_url else None
@@ -303,8 +322,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     daily = DailyRecommendations(agent, settings.timezone, store, is_active=is_active_user)
     digest = Digest(settings, store, overviews, daily, names=display_name, is_active=is_active_user)
-    reports = Reports(settings, store, agent, daily.zone, messenger=messenger, is_active=is_active_user)
-    agent.local_tools = SubscriptionTools(store, messenger, settings.digest_time, contacts=own_phone)
+    reports = Reports(settings, store, agent, messenger=messenger, is_active=is_active_user, uploads=uploads)
+    tasks = agent.local_tools = TaskTools(store, messenger, uploads, contacts=own_phone)
     background: set[asyncio.Task] = set()  # reports being sent on request
     inflight_reports: set[tuple[str, str]] = set()
     report_sem = asyncio.Semaphore(REPORT_SEND_CONCURRENCY)
@@ -331,24 +350,24 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         return f"{await digest.send_all()} daily emails"
 
     async def due_reports() -> str:
-        sent = await reports.run_due()
-        return f"{sent} reports sent" if sent else ""
+        started = reports.start_due()  # they run on their own, so a slow one doesn't hold up the next
+        return f"{len(started)} started" if started else ""
 
     fns = FnsHotels(settings.app_database_url, settings.fns_secret_key, settings.fns_user, settings.fns_password,
                     settings.fns_base_url) if settings.app_database_url else None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
-        tasks = [asyncio.create_task(every_day(daily.zone, settings.prepare_time, prepare,
-                                               "preparing recommendations and key figures"))]
+        jobs = [asyncio.create_task(every_day(daily.zone, settings.prepare_time, prepare,
+                                              "preparing recommendations and key figures"))]
         if digest.available:
-            tasks.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning,
-                                                       "daily email")))
-        tasks.append(asyncio.create_task(every_minute(due_reports, "scheduled reports")))
+            jobs.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning,
+                                                      "daily email")))
+        jobs.append(asyncio.create_task(every_minute(due_reports, "scheduled tasks")))
         try:
             yield
         finally:
-            for task in [*tasks, *background]:
+            for task in [*jobs, *background, *reports.running.values()]:
                 task.cancel()
             if directory is not None:
                 await directory.close()
@@ -618,31 +637,60 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         if schedule and schedule != "none" and not (user and reports.available):
             raise HTTPException(400, MESSAGES[language]["no_digest"])
 
+    def task_error(e: TaskError, language: str) -> HTTPException:
+        return HTTPException(400, MESSAGES[language][e.code].format(**e.params))
+
+    def task_zone(name: str | None) -> str:
+        return name if name and valid_zone(name) else ""
+
+    async def task_recipients(user: str, items: list[Recipient], language: str) -> list[dict[str, str]]:
+        try:
+            return await tasks.resolve(user, [r.model_dump() for r in items])
+        except TaskError as e:
+            raise task_error(e, language) from None
+
     @app.get("/api/reports")
     async def list_reports(x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
         """The user's saved reports, and whether they can be emailed on a schedule."""
         user = await active_user(x_pms_user, "en")
         return {"reports": store.reports(user), "scheduling_available": reports.available and bool(user),
-                "send_time": settings.digest_time}
+                "send_time": settings.digest_time, "whatsapp_simulated": messenger.simulated}
 
     @app.post("/api/reports", status_code=201)
     async def create_report(body: NewReport, x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
         user = await active_user(x_pms_user, body.language)
         scheduled_needs_email(user, body.schedule, body.language)
-        if len(store.reports(user)) >= 100:
-            raise HTTPException(400, "You can keep up to 100 reports.")
+        text = MESSAGES[body.language]
+        if len(store.reports(user)) >= MAX_REPORTS:
+            raise HTTPException(400, text["task_limit"].format(n=MAX_REPORTS))
+        recipients = await task_recipients(user, body.recipients, body.language) if user else []
+        document = template = None
+        if body.document:
+            try:
+                conv = store.get_or_create(body.conversation_id, user) if body.conversation_id else None
+                document, template = await asyncio.to_thread(tasks.document, conv.messages if conv else [], body.document,
+                                                             user)
+            except LookupError:
+                raise HTTPException(404, text["not_found"]) from None
+            except TaskError as e:
+                raise task_error(e, body.language) from None
         return store.create_report(user, body.title, body.question, body.hotel, body.language, body.schedule,
-                                   body.weekday)
+                                   body.weekday, body.time or "", recipients, task_zone(body.timezone), document, template)
 
     @app.patch("/api/reports/{report_id}")
     async def change_report(report_id: str, body: ReportChange,
                             x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
         user = await active_user(x_pms_user, "en")
-        scheduled_needs_email(user, body.schedule, "en")
-        report = store.update_report(user, report_id, **body.model_dump(exclude_unset=True))
+        report = store.report(user, report_id)
         if report is None:
             raise HTTPException(404, "Report not found.")
-        return report
+        scheduled_needs_email(user, body.schedule, report["language"])
+        changes = body.model_dump(exclude_unset=True)
+        if body.recipients and user:
+            changes["recipients"] = await task_recipients(user, body.recipients, report["language"])
+        if "timezone" in changes:
+            changes["timezone"] = task_zone(body.timezone) or None  # an unknown one: as it was
+        return store.update_report(user, report_id, **changes)
 
     @app.delete("/api/reports/{report_id}", status_code=204)
     async def delete_report(report_id: str, x_pms_user: str | None = Header(default=None)) -> None:
@@ -670,7 +718,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         async def go():
             try:
                 async with report_sem:
-                    await asyncio.wait_for(reports.send(user, report), timeout=REPORT_SEND_TIMEOUT)
+                    await reports.send(user, report)
             except Exception:
                 log.exception("sending report %s failed", report_id)
             finally:
@@ -735,7 +783,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
                 yield _sse("conversation", {"id": conv.id})
                 # Saved with the turn, so the attachments show again when the conversation is reopened.
                 events = [{"event": "files", "data": {"files": files}}] if files else []
-                async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period):
+                async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period,
+                                               req.timezone):
                     events.append(ev)
                     yield _sse(ev["event"], ev["data"])
                 # Only completed turns are kept, matching the history (failed turns are rolled back).

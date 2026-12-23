@@ -86,6 +86,11 @@ class UploadStore:
             return None
         return self.public(meta) if (self.dir / file_id).is_file() else None
 
+    def read(self, file_id: str, owner: str | None) -> tuple[str, bytes] | None:
+        """The name and content of one of this user's files, or None as in `get`."""
+        meta = self.get(file_id, owner)
+        return (meta["filename"], (self.dir / file_id).read_bytes()) if meta else None
+
     @staticmethod
     def public(meta: dict[str, Any]) -> dict[str, Any]:
         return {k: meta[k] for k in ("file_id", "filename", "ext", "size")}
