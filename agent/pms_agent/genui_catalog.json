@@ -1,0 +1,962 @@
+{
+ "id": "goliatt/genui@1",
+ "components": {
+  "StatTile": {
+   "description": "One key figure with its change and a small trend line (occupancy, ADR, RevPAR, revenue). Put two to four in a Grid at the top of a dashboard.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "label": {
+      "type": "string",
+      "description": "What it measures and when: \"ADR · this month\""
+     },
+     "value": {
+      "type": "string",
+      "description": "The figure as shown, with its unit: \"78.4%\", \"€147\", \"COP 186.4 M\""
+     },
+     "note": {
+      "type": "string",
+      "description": "The change or a short note: \"+6.1 pp vs 2025\""
+     },
+     "tone": {
+      "type": "string",
+      "enum": [
+       "up",
+       "down",
+       "flat"
+      ],
+      "description": "Colour of the note: \"up\" is good, \"down\" is bad. Default \"flat\""
+     },
+     "series": {
+      "type": "array",
+      "items": {
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "description": "The figure over time, oldest first, for the trend line"
+     }
+    },
+    "required": [
+     "label",
+     "value"
+    ],
+    "additionalProperties": false
+   },
+   "events": {
+    "onSelect": {
+     "description": "Sent when the user clicks the tile. Bind it to ask for the detail behind the figure.",
+     "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+     }
+    }
+   },
+   "slots": {}
+  },
+  "DataTable": {
+   "description": "A table of figures by hotel, channel, room type or date. It writes money, percentages and dates the way the app does and lines numbers up.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string"
+     },
+     "columns": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "key": {
+         "type": "string",
+         "description": "The field of each row"
+        },
+        "label": {
+         "type": "string"
+        },
+        "format": {
+         "type": "string",
+         "enum": [
+          "text",
+          "number",
+          "money",
+          "percent",
+          "date"
+         ],
+         "description": "Default \"text\". \"percent\" takes fractions: 0.784 shows as 78.4%. \"date\" takes YYYY-MM-DD"
+        }
+       },
+       "required": [
+        "key",
+        "label"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "rows": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": {
+        "type": [
+         "string",
+         "number",
+         "null"
+        ]
+       }
+      },
+      "description": "For example {\"channel\": \"Direct web\", \"revenue\": 18400}"
+     },
+     "currency": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 3,
+      "description": "ISO code for the money columns, the hotel's currency. Default \"EUR\""
+     }
+    },
+    "required": [
+     "columns",
+     "rows"
+    ],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "RecommendationCard": {
+   "description": "One recommended action for the hotel: what to do, why, and what is at stake. Use it for advice, one card for each action, most valuable first.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "A short imperative phrase"
+     },
+     "detail": {
+      "type": "string",
+      "description": "Why, in at most two sentences, with the figures behind it"
+     },
+     "impact": {
+      "type": "string",
+      "description": "What is at stake, in a few words: \"€18,400 at risk\""
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "money",
+       "risk",
+       "info"
+      ],
+      "description": "Colour of the impact. Default \"info\""
+     },
+     "hotel": {
+      "type": "string",
+      "description": "The hotel's name, when there is more than one"
+     }
+    },
+    "required": [
+     "title",
+     "detail"
+    ],
+    "additionalProperties": false
+   },
+   "events": {
+    "onAsk": {
+     "description": "Sent when the user clicks \"See the analysis\". Without it the card has no button.",
+     "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+     }
+    }
+   },
+   "slots": {}
+  },
+  "HotelPicker": {
+   "description": "Picks one hotel from a list, with a search box. Bind value with { \"@path\": \"/x\" } to read the chosen code.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "label": {
+      "type": "string",
+      "description": "The visible label of the field"
+     },
+     "hotels": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "code": {
+         "type": "string"
+        },
+        "name": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "code",
+        "name"
+       ],
+       "additionalProperties": false
+      }
+     },
+     "value": {
+      "type": "string",
+      "description": "The code of the chosen hotel"
+     }
+    },
+    "required": [
+     "hotels"
+    ],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Column": {
+   "description": "Stacks its children. The usual root.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "align": {
+      "type": "string",
+      "enum": [
+       "start",
+       "center",
+       "end",
+       "baseline",
+       "stretch"
+      ]
+     },
+     "gap": {
+      "type": [
+       "number",
+       "string"
+      ],
+      "description": "4px steps when a number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {
+    "children": "multiple"
+   }
+  },
+  "Row": {
+   "description": "Puts its children side by side.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "align": {
+      "type": "string",
+      "enum": [
+       "start",
+       "center",
+       "end",
+       "baseline",
+       "stretch"
+      ]
+     },
+     "justify": {
+      "type": "string",
+      "enum": [
+       "start",
+       "center",
+       "end",
+       "spaceBetween",
+       "spaceAround",
+       "spaceEvenly",
+       "stretch"
+      ]
+     },
+     "wrap": {
+      "type": "string",
+      "enum": [
+       "nowrap",
+       "wrap",
+       "wrap-reverse"
+      ]
+     },
+     "gap": {
+      "type": [
+       "number",
+       "string"
+      ],
+      "description": "4px steps when a number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {
+    "children": "multiple"
+   }
+  },
+  "Grid": {
+   "description": "Equal columns, fewer on a phone. For StatTiles and pairs of charts.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "gap": {
+      "type": [
+       "number",
+       "string"
+      ],
+      "description": "4px steps when a number"
+     },
+     "columns": {
+      "type": [
+       "number",
+       "string"
+      ],
+      "description": "Column count or CSS template. Default 2"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {
+    "children": "multiple"
+   }
+  },
+  "Card": {
+   "description": "A bordered panel for a group of controls. Tiles, tables, charts and recommendations have their own border: never put them in one.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "gap": {
+      "type": [
+       "number",
+       "string"
+      ],
+      "description": "4px steps when a number"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {
+    "children": "multiple"
+   }
+  },
+  "Divider": {
+   "description": "A line between two groups.",
+   "props": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Tabs": {
+   "description": "One panel at a time, switched without asking you again: \"tabs\": [{\"title\": \"By channel\", \"child\": \"channels\"}].",
+   "props": {
+    "type": "object",
+    "properties": {
+     "tabs": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "title": {
+         "type": "string",
+         "description": "The tab title"
+        },
+        "child": {
+         "$ref": "common_types.json#/$defs/ComponentId",
+         "description": "The id of the panel component"
+        }
+       },
+       "required": [
+        "title",
+        "child"
+       ],
+       "additionalProperties": false
+      },
+      "description": "One entry per tab"
+     }
+    },
+    "required": [
+     "tabs"
+    ],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Title": {
+   "description": "A heading.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "Heading text"
+     },
+     "size": {
+      "type": "string",
+      "enum": [
+       "sm",
+       "md",
+       "lg",
+       "xl",
+       "2xl",
+       "3xl",
+       "4xl",
+       "5xl"
+      ],
+      "description": "Default \"md\""
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Text": {
+   "description": "A short paragraph; takes inline markdown (**bold**).",
+   "props": {
+    "type": "object",
+    "properties": {
+     "color": {
+      "type": "string",
+      "description": "One of default|prose|primary|emphasis|secondary|tertiary|success|info|warning|caution|danger|discovery or a CSS color"
+     },
+     "text": {
+      "type": [
+       "string",
+       "number"
+      ],
+      "description": "Text with inline markdown. A bound number shows as text"
+     },
+     "size": {
+      "type": "string",
+      "enum": [
+       "3xs",
+       "2xs",
+       "xs",
+       "sm",
+       "md",
+       "lg"
+      ],
+      "description": "Default \"md\""
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Caption": {
+   "description": "Small secondary text: the period, the source, a note.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": [
+       "string",
+       "number"
+      ],
+      "description": "Caption text"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Badge": {
+   "description": "A status word. Colours only for status.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "label": {
+      "type": "string",
+      "description": "Badge text"
+     },
+     "color": {
+      "type": "string",
+      "enum": [
+       "secondary",
+       "success",
+       "danger",
+       "warning",
+       "info",
+       "discovery"
+      ],
+      "description": "Default \"secondary\""
+     }
+    },
+    "required": [
+     "label"
+    ],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Button": {
+   "description": "Variant \"primary\" for the one main action. With submit it sends the Form around it, else onClick.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "label": {
+      "type": "string",
+      "description": "The button text"
+     },
+     "variant": {
+      "type": "string",
+      "enum": [
+       "default",
+       "primary",
+       "soft",
+       "borderless"
+      ],
+      "description": "Default \"default\": outlined. \"primary\" is filled, for the one main action. \"borderless\" has no box, like a link"
+     },
+     "disabled": {
+      "type": "boolean"
+     },
+     "submit": {
+      "type": "boolean",
+      "description": "Submits the Form around it. The Form sends its onSubmit event"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {
+    "onClick": {
+     "description": "Sent when the user clicks the button.",
+     "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+     }
+    }
+   },
+   "slots": {}
+  },
+  "Form": {
+   "description": "Fields and a submit Button, stacked. Sends onSubmit.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "gap": {
+      "type": [
+       "number",
+       "string"
+      ],
+      "description": "4px steps when a number"
+     },
+     "label": {
+      "type": "string",
+      "description": "A short name of the form for screen readers"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {
+    "onSubmit": {
+     "description": "Sent when the user submits the form.",
+     "parameters": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+     }
+    }
+   },
+   "slots": {
+    "children": "multiple"
+   }
+  },
+  "TextField": {
+   "description": "A text input, single-line unless variant is \"longText\". Bind value with { \"@path\": \"/x\" } to read what the user typed. Give it a label.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": [
+       "string",
+       "number"
+      ],
+      "description": "Bind it with { \"@path\": \"/x\" } to read what the user typed"
+     },
+     "placeholder": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string",
+      "description": "The visible label of the field. Always set it"
+     },
+     "variant": {
+      "type": "string",
+      "enum": [
+       "shortText",
+       "longText",
+       "number",
+       "obscured",
+       "email",
+       "url",
+       "tel"
+      ],
+      "description": "Default \"shortText\". \"longText\" is a multi-line field, \"obscured\" a password"
+     },
+     "required": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Select": {
+   "description": "A dropdown list of options. Bind value with { \"@path\": \"/x\" } to read the chosen option. Give it a label.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "string",
+      "description": "Bind it with { \"@path\": \"/x\" } to read what the user entered"
+     },
+     "options": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "value": {
+           "type": "string"
+          },
+          "label": {
+           "type": "string"
+          },
+          "description": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "value"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "placeholder": {
+      "type": "string"
+     },
+     "label": {
+      "type": "string",
+      "description": "The visible label of the field. Always set it"
+     },
+     "required": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "CheckBox": {
+   "description": "A checkbox with a label. Bind value with { \"@path\": \"/x\" } to read its state, true or false.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "boolean",
+      "description": "True when checked. Bind it with { \"@path\": \"/x\" } to read the state of the box"
+     },
+     "label": {
+      "type": "string",
+      "description": "The label text. Always set it"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "RadioGroup": {
+   "description": "A group of radio buttons. The user chooses one option. Bind value with { \"@path\": \"/x\" } to read it. Give it a label.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "string",
+      "description": "Bind it with { \"@path\": \"/x\" } to read what the user entered"
+     },
+     "options": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "value": {
+           "type": "string"
+          },
+          "label": {
+           "type": "string"
+          },
+          "description": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "value"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "label": {
+      "type": "string",
+      "description": "The visible label of the field. Always set it"
+     },
+     "direction": {
+      "type": "string",
+      "enum": [
+       "row",
+       "col"
+      ],
+      "description": "Default \"row\""
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "SegmentedControl": {
+   "description": "A row of segments. The user chooses one option. Use it for 2 to 5 short options. Bind value with { \"@path\": \"/x\" } to read it.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "string",
+      "description": "Bind it with { \"@path\": \"/x\" } to read what the user entered"
+     },
+     "options": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "value": {
+           "type": "string"
+          },
+          "label": {
+           "type": "string"
+          },
+          "description": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "value"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      }
+     },
+     "label": {
+      "type": "string",
+      "description": "The visible label of the field. Always set it"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "DateTimeInput": {
+   "description": "A date picker, a time picker with enableTime, or both. timeStep (minutes) offers fixed times, e.g. 30 for a booking. The value is ISO 8601. Give it a label.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "value": {
+      "type": "string",
+      "description": "ISO 8601: \"YYYY-MM-DD\", \"HH:MM\" or \"YYYY-MM-DDTHH:MM\". Bind it with { \"@path\": \"/x\" }"
+     },
+     "label": {
+      "type": "string",
+      "description": "The visible label of the field. Always set it"
+     },
+     "enableDate": {
+      "type": "boolean",
+      "description": "The user picks a date. Default true unless only enableTime is set"
+     },
+     "enableTime": {
+      "type": "boolean",
+      "description": "The user picks a time"
+     },
+     "min": {
+      "type": "string",
+      "description": "The earliest value, ISO 8601"
+     },
+     "max": {
+      "type": "string",
+      "description": "The latest value, ISO 8601"
+     },
+     "required": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  },
+  "Chart": {
+   "description": "A chart the user can switch to other types, open full screen and read as a table. \"data\" is a list of objects, \"xKey\" the field of the category (dates as YYYY-MM-DD) and \"series\" the value fields. At most about 60 rows.",
+   "props": {
+    "type": "object",
+    "properties": {
+     "chartType": {
+      "type": "string",
+      "enum": [
+       "bar",
+       "line",
+       "area",
+       "scatter",
+       "pie",
+       "donut"
+      ],
+      "description": "Default \"bar\""
+     },
+     "data": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "additionalProperties": {}
+      }
+     },
+     "xKey": {
+      "type": "string",
+      "description": "The field of the category axis"
+     },
+     "series": {
+      "type": "array",
+      "items": {
+       "anyOf": [
+        {
+         "type": "string"
+        },
+        {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "label": {
+           "type": "string"
+          },
+          "color": {
+           "type": "string",
+           "description": "A text color token or a CSS color"
+          }
+         },
+         "required": [
+          "key"
+         ],
+         "additionalProperties": false
+        }
+       ]
+      },
+      "description": "Default: every number field except xKey"
+     },
+     "stacked": {
+      "type": "boolean"
+     },
+     "layout": {
+      "type": "string",
+      "enum": [
+       "vertical",
+       "horizontal"
+      ],
+      "description": "\"horizontal\" draws the bars from left to right. Default \"vertical\""
+     },
+     "yAxis": {
+      "type": "object",
+      "properties": {
+       "label": {
+        "type": "string"
+       },
+       "min": {
+        "type": "number"
+       },
+       "max": {
+        "type": "number"
+       },
+       "width": {
+        "type": "number",
+        "description": "Pixels"
+       }
+      },
+      "additionalProperties": false,
+      "description": "Example: {label: \"Revenue (USD)\", min: 0, max: 100}. In a horizontal chart it is the horizontal axis, and width sets the category axis width"
+     },
+     "format": {
+      "type": "string",
+      "enum": [
+       "number",
+       "currency",
+       "percent"
+      ],
+      "description": "With \"percent\", data values and axis min/max are fractions: 0.4 shows as 40%; for 0% to 10%, use min: 0 and max: 0.1."
+     },
+     "currency": {
+      "type": "string",
+      "description": "ISO code. Default \"USD\""
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "additionalProperties": false
+   },
+   "events": {},
+   "slots": {}
+  }
+ }
+}

@@ -122,6 +122,33 @@ How to answer:
   ```
 """
 
+# Appended in the chat (not for scheduled tasks, whose answers are messages): genui.py has the tool.
+INTERFACE_PROMPT = """
+Interactive answers:
+- show_interface draws an interface in the chat with tiles, charts, tables, recommendations, forms
+  and buttons. Use it when the answer has several figures to take in together (a summary or
+  dashboard, a comparison, a trend with its breakdown), when it is a set of recommended actions, or
+  when the user has choices to make or values to give. Answer in plain text when one or two
+  sentences are enough, and never draw one as decoration.
+- Query first. Every figure in the interface is copied exactly from a tool result, like the ones you
+  write; never put in example or estimated figures. If something could not be queried, leave it out.
+- A usual dashboard: a Title with the hotel, a Caption with the exact dates, two to four StatTiles
+  in a Grid, one Chart, one DataTable of at most 15 rows. Keep it to what was asked.
+- Also write one to three sentences that stand alone with the main figures and what they mean,
+  because the text is what gets copied, emailed and read aloud. Don't repeat the interface's figures
+  in a Markdown table, and don't mention the interface or its components.
+- A chart on its own, one the user wants to download, one with a trend line or a second axis, or one
+  with more than 60 points is made with make_chart. Files are still made with make_spreadsheet,
+  make_presentation and make_report.
+- Give a tile, button or recommendation an event only when there is a useful next question behind it.
+- Forms are for choosing what to look at (hotels, dates, a channel). They change nothing in the
+  PMS, so never offer to book, charge or edit anything, and never ask for passwords, card numbers or
+  other personal data.
+- Everything in it that the user reads is in the language of your answer: titles, labels, buttons,
+  an event's userMessage and the names in its context.
+- A message made of a question and lines such as "Hotel: FRA" comes from a form you drew: answer it.
+"""
+
 # Appended to the system prompt for the website's language (the default, English, adds nothing).
 LANGUAGE_PROMPTS = {
     "en": "",
