@@ -833,8 +833,8 @@ daily recommendations and the scheduled reports.
 
 Below the settings, **API call log** lists every question sent to Claude: from the chat, the scheduled
 tasks, the daily recommendations, the tests and the check made when settings are saved. Its columns
-(user, hotel, request, failed, reply, date and time of the request and of the answer, duration, tokens
-and estimated cost) can all be sorted and filtered, and a line opens to the whole question and answer.
+(user, hotel, request, failed, reply, model and effort, date and time of the request and of the answer,
+duration, tokens and estimated cost) can all be sorted and filtered, and a line opens to the whole question and answer.
 
 - A line is one question. Answering it can take several requests to Anthropic, one per round of tools:
   their tokens and cost are added up, and the open line says how many there were.

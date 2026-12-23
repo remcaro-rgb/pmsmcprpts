@@ -549,7 +549,7 @@ const en = {
   callsTitle: "API call log",
   callsIntro: "Every question sent to Claude: from the chat, the scheduled tasks, the daily recommendations and the tests. The cost is an estimate in US dollars from Anthropic's list prices.",
   callsColumns: {
-    user: "User", hotel: "Hotel", request: "Request text", failed: "Failed", reply: "Reply", started: "Requested",
+    user: "User", hotel: "Hotel", request: "Request text", failed: "Failed", reply: "Reply", model: "Model and effort", started: "Requested",
     finished: "Answered", seconds: "Duration (s)", tokens: "Tokens", cost: "Estimated cost",
   } as Record<string, string>,
   callsKinds: {
@@ -1153,7 +1153,7 @@ const es: Messages = {
   callsTitle: "Registro de llamadas a API",
   callsIntro: "Cada pregunta enviada a Claude: del chat, las tareas programadas, las recomendaciones del día y las pruebas. El costo es un estimado en dólares con los precios de lista de Anthropic.",
   callsColumns: {
-    user: "Usuario", hotel: "Hotel", request: "Texto de la solicitud", failed: "Falló", reply: "Respuesta", started: "Fecha de solicitud",
+    user: "Usuario", hotel: "Hotel", request: "Texto de la solicitud", failed: "Falló", reply: "Respuesta", model: "Modelo y esfuerzo", started: "Fecha de solicitud",
     finished: "Fecha de respuesta", seconds: "Duración (s)", tokens: "Tokens", cost: "Costo estimado",
   } as Record<string, string>,
   callsKinds: {

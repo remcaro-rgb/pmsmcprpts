@@ -45,6 +45,7 @@ describe("the log of API calls", () => {
     expect(byCost).toMatchObject({ sort: "cost", desc: true, page: 1 });
     expect(sortBy(byCost, "cost").desc).toBe(false);
     expect(sortBy(byCost, "user").desc).toBe(false);
+    expect(sortBy(byCost, "model").desc).toBe(false);
   });
 
   it("shows answers without their Markdown marks", () => {
@@ -54,5 +55,6 @@ describe("the log of API calls", () => {
   it("counts filtered columns, not fields", () => {
     expect(filterCount(NO_FILTERS)).toBe(0);
     expect(filterCount({ ...NO_FILTERS, user: "a", tokens_min: "1", tokens_max: "9", reply: " " })).toBe(2);
+    expect(filterCount({ ...NO_FILTERS, model: "claude-opus-5-6", effort: "high" })).toBe(1); // one column has both
   });
 });
