@@ -1,0 +1,22 @@
+# With the servers gone, after flows/large-text.yaml: still signed in, with the last figures.
+appId: co.goliatt.app
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "No connection.*last figures.*"
+    timeout: 60000
+- assertVisible: "Occupancy today.*"
+- takeScreenshot: offline-01-home
+- tapOn:
+    id: "ask"
+- extendedWaitUntil:
+    visible:
+      id: "message"
+    timeout: 10000
+- inputText: "how are we doing"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible: "No connection.*try again.*"
+    timeout: 60000
+- takeScreenshot: offline-02-chat

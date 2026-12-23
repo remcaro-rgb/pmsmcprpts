@@ -172,6 +172,7 @@ jobs:
       - name: Start the servers
         run: |
           nohup mobile/e2e/servers.sh > "$RUNNER_TEMP/servers.log" 2>&1 &
+          echo "SERVERS=$!" >> "$GITHUB_ENV"
           for _ in $(seq 60); do grep -q "^Ready" "$RUNNER_TEMP/servers.log" && exit 0; sleep 2; done
           cat "$RUNNER_TEMP/servers.log"; exit 1
 
@@ -180,7 +181,7 @@ jobs:
         run: |
           xcrun simctl bootstatus "$PHONE"
           xcrun simctl install "$PHONE" mobile/build/Build/Products/Release-iphonesimulator/goliatt.app
-          maestro --device "$PHONE" test --test-output-dir out/walk mobile/e2e/flows
+          mobile/e2e/walk.sh ios "$PHONE" "$SERVERS"
 
       - name: Let the emulator use KVM
         if: matrix.platform == 'android'
@@ -201,7 +202,7 @@ jobs:
           script: |
             adb reverse tcp:3102 tcp:3102
             adb install out/goliatt.apk
-            maestro test --test-output-dir out/walk mobile/e2e/flows || (adb logcat -d -s ReactNativeJS:V AndroidRuntime:E libc:F | tail -80; exit 1)
+            mobile/e2e/walk.sh android emulator-5554 "$SERVERS" || (adb logcat -d -s ReactNativeJS:V AndroidRuntime:E libc:F | tail -80; exit 1)
 
       - name: Logs
         if: always()

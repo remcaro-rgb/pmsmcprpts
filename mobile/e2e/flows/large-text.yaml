@@ -1,0 +1,36 @@
+# The main screens in the large letters some people set on their phone. Leaves the app signed in.
+appId: co.goliatt.app
+---
+- runFlow: ../sign-in.yaml
+- takeScreenshot: large-01-notice
+- scrollUntilVisible:
+    element:
+      id: "agree"
+- tapOn:
+    id: "agree"
+- extendedWaitUntil:
+    visible: "Occupancy today.*"
+    timeout: 90000
+- takeScreenshot: large-02-home
+- scrollUntilVisible:
+    element: "Cut OTA cancellations"
+    timeout: 60000
+- takeScreenshot: large-03-recommendations
+- tapOn:
+    id: "ask"
+- extendedWaitUntil:
+    visible:
+      id: "message"
+    timeout: 10000
+- inputText: "compare dates"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible: "Tell me what to compare."
+    timeout: 60000
+- takeScreenshot: large-04-form
+- runFlow: ../back.yaml
+- tapOn: "Reports"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: large-05-reports
