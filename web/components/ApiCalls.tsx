@@ -2,20 +2,17 @@
 
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  CALL_COLUMNS, callsQuery, filterCount, modelName, NO_FILTERS, NO_HOTEL, plain, sortBy, TOKEN_KINDS,
+  CALL_COLUMNS, callsQuery, clearColumn, filteredColumns, modelName, NO_FILTERS, NO_HOTEL, plain, sortBy, TOKEN_KINDS,
   type ApiCall, type ApiCallsPage, type CallColumn, type CallFilters, type CallsView,
 } from "@/lib/ai";
+import { pageCount } from "@/lib/grid";
 import { formatNumber, INTL_LOCALE, type Locale } from "@/lib/i18n";
+import { ColumnHead, gridBox, gridButton as button, gridField as field, gridHead, GridPages, Labelled, SortMenu } from "./Grid";
 import { useI18n } from "./I18n";
 import { Icon } from "./Icons";
 
-const field =
-  "mt-1 w-full min-w-0 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm focus:border-accent max-md:py-2.5 dark:border-stone-700 dark:bg-stone-900";
-const button =
-  "rounded-lg border border-stone-200 px-3 py-1.5 text-sm hover:bg-stone-100 disabled:opacity-50 disabled:hover:bg-transparent max-md:py-2.5 dark:border-stone-700 dark:hover:bg-stone-900";
 const muted = "text-stone-600 dark:text-stone-400";
 const NUMBERS: readonly CallColumn[] = ["seconds", "tokens", "cost"];
-const SIZES = [25, 50, 100];
 
 /** Four decimals, since most calls cost a few cents or less. */
 export const usd = (n: number, locale: Locale) =>
@@ -28,7 +25,7 @@ export const secs = (n: number, locale: Locale) =>
  * when there is something new to show. */
 export default function ApiCalls({ version }: { version: number }) {
   const { t, locale } = useI18n();
-  const [view, setView] = useState<CallsView>({ filters: NO_FILTERS, sort: "started", desc: true, page: 1, size: SIZES[0] });
+  const [view, setView] = useState<CallsView>({ filters: NO_FILTERS, sort: "started", desc: true, page: 1, size: 25 });
   const [page, setPage] = useState<ApiCallsPage | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -47,7 +44,7 @@ export default function ApiCalls({ version }: { version: number }) {
       setBusy(false);
       setFailed(!data);
       if (!data) return;
-      const last = Math.max(1, Math.ceil(data.total / view.size));
+      const last = pageCount(data.total, view.size);
       if (view.page > last) setView((v) => ({ ...v, page: last }));
       else setPage(data);
     }, typed.current ? 350 : 0);
@@ -71,9 +68,9 @@ export default function ApiCalls({ version }: { version: number }) {
     setView((v) => sortBy(v, column));
   };
 
-  const count = filterCount(view.filters);
-  const pages = page ? Math.max(1, Math.ceil(page.total / view.size)) : 1;
-  const order = view.desc ? t.callsDescending : t.callsAscending;
+  const filtered = filteredColumns(view.filters);
+  const count = filtered.size;
+  const order = view.desc ? t.gridDescending : t.gridAscending;
 
   return (
     // Wider than the page's other sections where the window has room: ten columns.
@@ -89,25 +86,13 @@ export default function ApiCalls({ version }: { version: number }) {
         <button type="button" className={button} aria-expanded={filtering} aria-controls={`${id}-filters`} onClick={() => setFiltering(!filtering)}>
           {t.callsFilters(count)}
         </button>
-        {count > 0 && <button type="button" className={button} onClick={() => go({ filters: NO_FILTERS })}>{t.callsClear}</button>}
+        {count > 0 && <button type="button" className={button} onClick={() => go({ filters: NO_FILTERS })}>{t.gridClear}</button>}
         <button type="button" className={button} disabled={busy} onClick={() => setAgain((n) => n + 1)}>{t.callsRefresh}</button>
         <p role="status" className={`ml-auto tabular-nums max-md:ml-0 max-md:w-full ${muted}`}>
           {page && t.callsTotal(page.total, formatNumber(page.total, locale), usd(page.cost, locale))}
-          {page && <span className="sr-only"> {t.callsSorted(t.callsColumns[view.sort], order)}</span>}
+          {page && <span className="sr-only"> {t.gridSorted(t.callsColumns[view.sort], order)}</span>}
         </p>
-        {/* The headers that sort aren't on phones, where each call is a card. */}
-        <div className="flex w-full items-end gap-2 md:hidden">
-          <label className="min-w-0 flex-1">
-            <span className="font-medium">{t.callsSort}</span>
-            <select value={view.sort} onChange={(e) => go({ sort: e.target.value as CallColumn })} className={field}>
-              {CALL_COLUMNS.map((c) => <option key={c} value={c}>{t.callsColumns[c]}</option>)}
-            </select>
-          </label>
-          <button type="button" className={`${button} flex items-center gap-1`} aria-label={`${t.callsReverse} (${order})`} onClick={() => go({ desc: !view.desc })}>
-            <Icon name="chevron" className={`size-4 ${view.desc ? "rotate-90" : "-rotate-90"}`} />
-            {order}
-          </button>
-        </div>
+        <SortMenu columns={CALL_COLUMNS} labels={t.callsColumns} sort={view.sort} desc={view.desc} onSort={(c) => go({ sort: c })} onReverse={() => go({ desc: !view.desc })} />
       </div>
 
       <div id={`${id}-filters`} hidden={!filtering}>
@@ -116,63 +101,49 @@ export default function ApiCalls({ version }: { version: number }) {
 
       {failed && <p role="alert" className="mt-4 text-red-700 dark:text-red-300">{t.callsError}</p>}
       {!page && !failed && <p className={`mt-4 ${muted}`}>{t.loading}</p>}
-      {page?.total === 0 && <p className={`mt-4 ${muted}`}>{count ? t.callsNoMatch : t.callsEmpty}</p>}
 
-      {page && page.total > 0 && (
+      {page && (
         <>
           <div
             role="region"
             aria-labelledby={`${id}-title`}
             tabIndex={0}
-            className={`relative mt-3 transition-opacity focus-visible:outline-2 focus-visible:outline-accent md:overflow-x-auto md:rounded-xl md:border md:border-stone-200 md:dark:border-stone-800 ${busy ? "opacity-60" : ""}`}
+            className={`relative mt-3 transition-opacity focus-visible:outline-2 focus-visible:outline-accent max-md:overflow-visible max-md:rounded-none max-md:border-0 ${gridBox} ${busy ? "opacity-60" : ""}`}
           >
             {/* On phones the table is laid out as cards; the roles keep it a table for screen readers. */}
-            <table role="table" aria-labelledby={`${id}-title`} className="w-full text-left max-md:block md:min-w-[66rem]">
-              <thead role="rowgroup" className="bg-stone-50 max-md:sr-only dark:bg-stone-900/50">
+            <table role="table" aria-labelledby={`${id}-title`} className="w-full text-left max-md:block md:min-w-[72rem]">
+              <thead role="rowgroup" className={`max-md:sr-only ${gridHead}`}>
                 <tr role="row">
                   {CALL_COLUMNS.map((c) => (
-                    <th
+                    <ColumnHead
                       key={c}
-                      role="columnheader"
-                      scope="col"
-                      aria-sort={view.sort === c ? (view.desc ? "descending" : "ascending") : undefined}
-                      className={`py-1 align-bottom font-medium ${NUMBERS.includes(c) ? "text-right" : ""}`}
+                      label={t.callsColumns[c]}
+                      sorted={view.sort !== c ? null : view.desc ? "descending" : "ascending"}
+                      onSort={() => sort(c)}
+                      filtered={filtered.has(c)}
+                      onClear={() => go({ filters: clearColumn(view.filters, c) })}
+                      right={NUMBERS.includes(c)}
                     >
-                      <button
-                        type="button"
-                        onClick={() => sort(c)}
-                        className={`group inline-flex items-center gap-1 rounded-md px-2 py-1.5 hover:bg-stone-200/70 dark:hover:bg-stone-800 ${NUMBERS.includes(c) ? "flex-row-reverse text-right" : "text-left"}`}
-                      >
-                        {t.callsColumns[c]}
-                        <Icon
-                          name="chevron"
-                          className={`size-3 ${view.sort !== c ? "rotate-90 opacity-0 group-hover:opacity-40" : view.desc ? "rotate-90" : "-rotate-90"}`}
-                        />
-                      </button>
-                    </th>
+                      <ColumnFilter column={c} filters={view.filters} page={page} onChange={filter} />
+                    </ColumnHead>
                   ))}
-                  <th role="columnheader" scope="col" className="w-10"><span className="sr-only">{t.callsOpen}</span></th>
+                  <th role="columnheader" scope="col" className="w-10"><span className="sr-only">{t.gridDetails}</span></th>
                 </tr>
               </thead>
               <tbody role="rowgroup" className="max-md:block">
                 {page.calls.map((call) => (
                   <Line key={call.id} call={call} open={open === call.id} onToggle={() => setOpen(open === call.id ? null : call.id)} />
                 ))}
+                {page.total === 0 && (
+                  <tr role="row" className="max-md:block">
+                    <td role="cell" colSpan={CALL_COLUMNS.length + 1} className={`px-3 py-6 text-center max-md:block ${muted}`}>{count ? t.callsNoMatch : t.callsEmpty}</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
 
-          <nav aria-label={t.callsPages} className="mt-3 flex flex-wrap items-center gap-2">
-            <button type="button" className={button} disabled={view.page <= 1} onClick={() => go({ page: view.page - 1 })}>{t.callsPrevious}</button>
-            <span className="px-1 tabular-nums">{t.callsPageOf(formatNumber(view.page, locale), formatNumber(pages, locale))}</span>
-            <button type="button" className={button} disabled={view.page >= pages} onClick={() => go({ page: view.page + 1 })}>{t.callsNext}</button>
-            <label className="ml-auto flex items-center gap-2">
-              <span className={`whitespace-nowrap ${muted}`}>{t.callsPerPage}</span>
-              <select value={view.size} onChange={(e) => go({ size: Number(e.target.value) })} className={`${field} mt-0 w-auto`}>
-                {SIZES.map((n) => <option key={n}>{n}</option>)}
-              </select>
-            </label>
-          </nav>
+          <GridPages label={t.gridPages} page={view.page} pages={pageCount(page.total, view.size)} size={view.size} onPage={(n) => go({ page: n })} onSize={(size) => go({ size })} />
         </>
       )}
     </section>
@@ -189,79 +160,77 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T | null> {
   }
 }
 
-/** A filter for each column. */
-function Filters({ filters, page, onChange }: { filters: CallFilters; page: ApiCallsPage | null; onChange: (name: keyof CallFilters, value: string) => void }) {
+type FilterProps = { filters: CallFilters; page: ApiCallsPage | null; onChange: (name: keyof CallFilters, value: string) => void };
+
+/** A filter for each column, together. */
+function Filters(props: FilterProps) {
+  return (
+    <div className="mt-3 grid gap-x-3 gap-y-4 rounded-xl border border-stone-200 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 dark:border-stone-800">
+      {CALL_COLUMNS.map((c) =>
+        c === "started" || c === "finished" || NUMBERS.includes(c) ? (
+          <div key={c} className={`grid gap-x-3 gap-y-4 sm:col-span-2 ${NUMBERS.includes(c) ? "grid-cols-2" : "sm:grid-cols-2"}`}>
+            <ColumnFilter column={c} {...props} />
+          </div>
+        ) : (
+          <ColumnFilter key={c} column={c} {...props} />
+        ),
+      )}
+    </div>
+  );
+}
+
+/** The fields that filter a column: here, among all of them, or under its header. */
+function ColumnFilter({ column, filters, page, onChange }: FilterProps & { column: CallColumn }) {
   const { t } = useI18n();
-  const names = t.callsColumns;
+  const label = t.callsColumns[column];
   const props = (name: keyof CallFilters) => ({
     value: filters[name],
     onChange: (e: { target: { value: string } }) => onChange(name, e.target.value),
     className: field,
   });
-  const range = (column: "started" | "finished") => (
-    <div className="grid gap-x-3 gap-y-4 sm:col-span-2 sm:grid-cols-2">
-      <Labelled text={t.callsFrom(names[column])}><input type="datetime-local" max={filters[`${column}_to`] || undefined} {...props(`${column}_from`)} /></Labelled>
-      <Labelled text={t.callsTo(names[column])}><input type="datetime-local" min={filters[`${column}_from`] || undefined} {...props(`${column}_to`)} /></Labelled>
-    </div>
+  const choice = (text: string, name: keyof CallFilters, options: [value: string, name: string][] = []) => (
+    <Labelled text={text}>
+      <select {...props(name)}>
+        <option value="">{t.gridAny}</option>
+        {options.map(([value, words]) => <option key={value} value={value}>{words}</option>)}
+      </select>
+    </Labelled>
   );
-  const between = (column: "seconds" | "tokens" | "cost", unit = "") => (
-    <div className="grid grid-cols-2 gap-x-3 sm:col-span-2">
-      <Labelled text={t.callsMin(names[column] + unit)}><input type="number" inputMode="decimal" min={0} step="any" {...props(`${column}_min`)} /></Labelled>
-      <Labelled text={t.callsMax(names[column] + unit)}><input type="number" inputMode="decimal" min={0} step="any" {...props(`${column}_max`)} /></Labelled>
-    </div>
-  );
-  return (
-    <div className="mt-3 grid gap-x-3 gap-y-4 rounded-xl border border-stone-200 p-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6 dark:border-stone-800">
-      <Labelled text={names.user}>
-        <select {...props("user")}>
-          <option value="">{t.callsAny}</option>
-          {page?.users.map((u) => <option key={u}>{u}</option>)}
-        </select>
-      </Labelled>
-      <Labelled text={names.hotel}>
-        <select {...props("hotel")}>
-          <option value="">{t.callsAny}</option>
-          <option value={NO_HOTEL}>{t.allHotels}</option>
-          {page?.hotels.map((h) => <option key={h}>{h}</option>)}
-        </select>
-      </Labelled>
-      <Labelled text={names.failed}>
-        <select {...props("failed")}>
-          <option value="">{t.callsAny}</option>
-          <option value="true">{t.callsYes}</option>
-          <option value="false">{t.callsNo}</option>
-        </select>
-      </Labelled>
-      <Labelled text={names.request}><input type="search" maxLength={200} placeholder={t.callsContains} {...props("request")} /></Labelled>
-      <Labelled text={names.reply}><input type="search" maxLength={200} placeholder={t.callsContains} {...props("reply")} /></Labelled>
-      <Labelled text={t.aiModel}>
-        <select {...props("model")}>
-          <option value="">{t.callsAny}</option>
-          {page?.models.map((m) => <option key={m} value={m}>{modelName(m)}</option>)}
-        </select>
-      </Labelled>
-      <Labelled text={t.aiEffort}>
-        <select {...props("effort")}>
-          <option value="">{t.callsAny}</option>
-          {page?.efforts.map((e) => <option key={e}>{e}</option>)}
-        </select>
-      </Labelled>
-      {range("started")}
-      {range("finished")}
-      {between("seconds")}
-      {between("tokens")}
-      {between("cost", " (US$)")}
-    </div>
-  );
-}
-
-function Labelled({ text, children }: { text: string; children: ReactNode }) {
-  return (
-    <label className="block min-w-0">
-      <span className="font-medium">{text}</span>
-      {children}
-    </label>
-  );
+  switch (column) {
+    case "user":
+      return choice(label, column, page?.users.map((u) => [u, u]));
+    case "hotel":
+      return choice(label, column, [[NO_HOTEL, t.allHotels], ...(page?.hotels ?? []).map((h): [string, string] => [h, h])]);
+    case "failed":
+      return choice(label, column, [["true", t.callsYes], ["false", t.callsNo]]);
+    case "model":
+      return (
+        <>
+          {choice(t.aiModel, "model", page?.models.map((m) => [m, modelName(m)]))}
+          {choice(t.aiEffort, "effort", page?.efforts.map((e) => [e, e]))}
+        </>
+      );
+    case "request":
+    case "reply":
+      return <Labelled text={label}><input type="search" maxLength={200} placeholder={t.gridContains} {...props(column)} /></Labelled>;
+    case "started":
+    case "finished":
+      return (
+        <>
+          <Labelled text={t.gridFrom(label)}><input type="datetime-local" max={filters[`${column}_to`] || undefined} {...props(`${column}_from`)} /></Labelled>
+          <Labelled text={t.gridTo(label)}><input type="datetime-local" min={filters[`${column}_from`] || undefined} {...props(`${column}_to`)} /></Labelled>
+        </>
+      );
+    default: {
+      const name = column === "cost" ? `${label} (US$)` : label;
+      return (
+        <>
+          <Labelled text={t.gridMin(name)}><input type="number" inputMode="decimal" min={0} step="any" {...props(`${column}_min`)} /></Labelled>
+          <Labelled text={t.gridMax(name)}><input type="number" inputMode="decimal" min={0} step="any" {...props(`${column}_max`)} /></Labelled>
+        </>
+      );
+    }
+  }
 }
 
 function Line({ call, open, onToggle }: { call: ApiCall; open: boolean; onToggle: () => void }) {
@@ -313,7 +282,7 @@ function Line({ call, open, onToggle }: { call: ApiCall; open: boolean; onToggle
             key={c}
             role="cell"
             data-label={t.callsColumns[c]}
-            className={`max-md:grid max-md:grid-cols-[8.5rem_1fr] max-md:gap-2 max-md:py-1 max-md:before:text-stone-600 max-md:before:content-[attr(data-label)] md:px-2 md:py-2 dark:max-md:before:text-stone-400 ${NUMBERS.includes(c) ? "tabular-nums md:whitespace-nowrap md:text-right" : ""} ${width[c] ?? ""}`}
+            className={`max-md:grid max-md:grid-cols-[8.5rem_1fr] max-md:gap-2 max-md:py-1 max-md:before:text-stone-600 max-md:before:content-[attr(data-label)] md:px-2 md:py-2 md:first:pl-3 dark:max-md:before:text-stone-400 ${NUMBERS.includes(c) ? "tabular-nums md:whitespace-nowrap md:text-right" : ""} ${width[c] ?? ""}`}
           >
             <div className="min-w-0">{cells[c]}</div>
           </td>
@@ -324,10 +293,10 @@ function Line({ call, open, onToggle }: { call: ApiCall; open: boolean; onToggle
             onClick={onToggle}
             aria-expanded={open}
             aria-controls={`${id}-more`}
-            title={t.callsOpen}
+            title={t.gridDetails}
             className="flex items-center justify-center gap-1 rounded-lg hover:bg-stone-100 max-md:w-full max-md:border max-md:border-stone-200 max-md:py-2.5 md:size-9 dark:border-stone-700 dark:hover:bg-stone-800"
           >
-            <span className="md:sr-only">{t.callsOpen}</span>
+            <span className="md:sr-only">{t.gridDetails}</span>
             <Icon name="chevron" className={`size-4 ${open ? "-rotate-90" : "rotate-90"}`} />
           </button>
         </td>

@@ -89,11 +89,17 @@ export function sortBy(view: CallsView, column: CallColumn): CallsView {
 /** The start of an answer without its Markdown marks, for the list. */
 export const plain = (markdown: string) => markdown.replace(/\*\*|`|^#{1,6} /gm, "");
 
-/** How many columns are filtered. */
-export function filterCount(filters: CallFilters): number {
-  const used = Object.entries(filters).filter(([, value]) => value.trim()).map(([name]) => name.replace(/_(from|to|min|max)$/, "").replace("effort", "model"));
-  return new Set(used).size;
+/** The column a filter is for: some have two, and the model's also has the effort. */
+const columnOf = (filter: string) => filter.replace(/_(from|to|min|max)$/, "").replace("effort", "model");
+
+/** The columns that are filtered. */
+export function filteredColumns(filters: CallFilters): Set<string> {
+  return new Set(Object.entries(filters).filter(([, value]) => value.trim()).map(([name]) => columnOf(name)));
 }
+
+/** The filters without a column's. */
+export const clearColumn = (filters: CallFilters, column: CallColumn): CallFilters =>
+  Object.fromEntries(Object.entries(filters).map(([name, value]) => [name, columnOf(name) === column ? "" : value])) as CallFilters;
 
 /** The log's query string. Dates and times are the browser's local ones, up to the end of the minute picked. */
 export function callsQuery({ filters, sort, desc, page, size }: CallsView): string {

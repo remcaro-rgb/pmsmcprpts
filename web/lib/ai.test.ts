@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { callsQuery, filterCount, modelName, NO_FILTERS, NO_HOTEL, plain, sortBy, type CallsView } from "./ai";
+import { callsQuery, clearColumn, filteredColumns, modelName, NO_FILTERS, NO_HOTEL, plain, sortBy, type CallsView } from "./ai";
 
 describe("modelName", () => {
   it("names Claude models as people know them", () => {
@@ -53,8 +53,12 @@ describe("the log of API calls", () => {
   });
 
   it("counts filtered columns, not fields", () => {
-    expect(filterCount(NO_FILTERS)).toBe(0);
-    expect(filterCount({ ...NO_FILTERS, user: "a", tokens_min: "1", tokens_max: "9", reply: " " })).toBe(2);
-    expect(filterCount({ ...NO_FILTERS, model: "claude-opus-5-6", effort: "high" })).toBe(1); // one column has both
+    expect(filteredColumns(NO_FILTERS).size).toBe(0);
+    const some = { ...NO_FILTERS, user: "a", tokens_min: "1", tokens_max: "9", reply: " " };
+    expect([...filteredColumns(some)]).toEqual(["user", "tokens"]);
+    expect(clearColumn(some, "tokens")).toEqual({ ...NO_FILTERS, user: "a", reply: " " });
+    const both = { ...NO_FILTERS, model: "claude-opus-5-6", effort: "high" }; // one column has both
+    expect([...filteredColumns(both)]).toEqual(["model"]);
+    expect(clearColumn(both, "model")).toEqual(NO_FILTERS);
   });
 });

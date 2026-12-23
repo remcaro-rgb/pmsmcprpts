@@ -81,13 +81,44 @@ export type FnsLogEntry = {
 
 export type FnsLogPage = {
   entries: FnsLogEntry[];
-  counts: Record<FnsLogLevel, number>;
-  next_before_id: number | null;
+  counts: Record<FnsLogLevel, number>; // of all the lines that match, whichever statuses are chosen
+  total: number; // of the statuses chosen
 };
 
-/** The import log's query string: whole local days from..to, a hotel, the statuses and a search. */
-export function logQuery(f: { from: string; to: string; hotel?: string; levels: readonly FnsLogLevel[]; q?: string; before?: number }): string {
-  const p = new URLSearchParams();
+export const LOG_COLUMNS = ["at", "hotel", "level", "message"] as const;
+export type LogColumn = (typeof LOG_COLUMNS)[number];
+
+export const NO_LOG_HOTEL = "0"; // the hotel filter's choice for the importer's own lines
+export type LogFilters = {
+  from: string; // local days, YYYY-MM-DD
+  to: string;
+  hotel: string;
+  levels: readonly FnsLogLevel[];
+  q: string; // in the line or its command
+  message: string; // in the line
+};
+export type LogView = { filters: LogFilters; sort: LogColumn; desc: boolean; page: number; size: number };
+
+/** The view after a click on a column's header: sorted by it, or the other way round. */
+export function sortLog(view: LogView, column: LogColumn): LogView {
+  // The first click on a date starts with the latest, and on a status with the failed ones.
+  return { ...view, page: 1, sort: column, desc: view.sort === column ? !view.desc : column === "at" || column === "level" };
+}
+
+/** The filters each column has in its header. */
+const LOG_FILTERS: Record<LogColumn, readonly (keyof LogFilters)[]> = { at: ["from", "to"], hotel: ["hotel"], level: ["levels"], message: ["message"] };
+
+/** Whether a column is filtered by something other than what the log opens with. */
+export const logFiltered = (filters: LogFilters, initial: LogFilters, column: LogColumn) =>
+  LOG_FILTERS[column].some((name) => String(filters[name]) !== String(initial[name]));
+
+/** The filters with a column's as the log opens with. */
+export const clearLogColumn = (filters: LogFilters, initial: LogFilters, column: LogColumn): LogFilters =>
+  ({ ...filters, ...Object.fromEntries(LOG_FILTERS[column].map((name) => [name, initial[name]])) });
+
+/** The import log's query string: whole local days from..to. */
+export function logQuery({ filters: f, sort, desc, page, size }: LogView): string {
+  const p = new URLSearchParams({ sort, desc: String(desc), page: String(page), size: String(size) });
   const start = new Date(`${f.from}T00:00:00`);
   const end = new Date(`${f.to}T00:00:00`);
   end.setDate(end.getDate() + 1); // through the end of the last day
@@ -95,7 +126,7 @@ export function logQuery(f: { from: string; to: string; hotel?: string; levels: 
   if (!Number.isNaN(end.getTime())) p.set("until", end.toISOString());
   if (f.hotel) p.set("hotel", f.hotel);
   for (const lv of f.levels) p.append("level", lv);
-  if (f.q) p.set("q", f.q);
-  if (f.before) p.set("before", String(f.before));
+  if (f.q.trim()) p.set("q", f.q.trim());
+  if (f.message.trim()) p.set("message", f.message.trim());
   return `?${p.toString()}`;
 }

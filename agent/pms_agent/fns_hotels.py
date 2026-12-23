@@ -62,6 +62,9 @@ FIELDS = ("alojamiento_id", "central_id", "pms_id", "code", "name", "city", "cou
 COLUMNS = ", ".join(f"f.{c}" for c in (*FIELDS, "id", "fns_user", "run_requested_at", "hotel_id", "created_at"))
 UNIQUE = {"fns_hotels_alojamiento_id_key": "alojamiento_id", "fns_hotels_code_key": "code"}
 LOG_LEVELS = ("error", "warning", "info")
+# What the import log can be sorted by; the status from information to failed.
+LOG_SORTS = {"at": "l.at", "hotel": "h.code", "level": "array_position(ARRAY['info', 'warning', 'error'], l.level)",
+             "message": "lower(l.message)"}
 # A hotel waiting this long while nothing imports: the fns-sync service is probably not running.
 SERVICE_SILENT = timedelta(minutes=3)
 MIN_SECRET_KEY_LEN = 32
@@ -255,10 +258,11 @@ class FnsHotels:
         return [_summary(dict(r)) for r in rows]
 
     async def log(self, since: datetime | None = None, until: datetime | None = None, hotel_id: int | None = None,
-                  levels: list[str] | None = None, search: str | None = None, before_id: int | None = None,
-                  limit: int = 100) -> dict[str, Any]:
-        """The import log, newest first, filtered; with the number of lines of each level that match
-        (before paging), and the id to ask for the next page with (before_id)."""
+                  levels: list[str] | None = None, search: str | None = None, message: str | None = None,
+                  sort: str = "at", desc: bool = True, page: int = 1, size: int = 50) -> dict[str, Any]:
+        """A page of the import log, filtered and sorted by a column of LOG_SORTS; with the number of lines
+        of each level that match, and the total of the chosen levels. hotel_id 0: the importer's own lines,
+        of no hotel. search looks in the line and its request, message only in the line."""
         where, params = ["true"], []
         if since:
             where.append("l.at >= %s")
@@ -266,28 +270,33 @@ class FnsHotels:
         if until:
             where.append("l.at < %s")
             params.append(until)
-        if hotel_id:
+        if hotel_id == 0:
+            where.append("l.hotel_id IS NULL")
+        elif hotel_id:
             where.append("l.hotel_id = %s")
             params.append(hotel_id)
         if search:
             escaped = f"%{_escape_like(search)}%"
             where.append("(l.message ILIKE %s ESCAPE '\\' OR l.command ILIKE %s ESCAPE '\\')")
             params += [escaped, escaped]
+        if message:
+            where.append("l.message ILIKE %s ESCAPE '\\'")
+            params.append(f"%{_escape_like(message)}%")
         base = " AND ".join(where)
         chosen = [lv for lv in (levels or []) if lv in LOG_LEVELS] or list(LOG_LEVELS)
+        way = "DESC" if desc else "ASC"
+        order = f"{LOG_SORTS[sort]} {way}{' NULLS LAST' if sort == 'hotel' else ''}, l.id {way}"
         async with self._connect() as conn:
             await self._ready(conn)
             counts = {r["level"]: r["n"] for r in await (await conn.execute(
                 f"SELECT l.level, count(*) AS n FROM pms.fns_sync_log l WHERE {base} GROUP BY 1", params)).fetchall()}
             rows = await (await conn.execute(
-                f"SELECT l.id, l.at, l.level, l.message, l.hotel_id, h.code, l.run_id, l.command IS NOT NULL AS has_command, "
-                f"l.output IS NOT NULL AS has_output FROM pms.fns_sync_log l LEFT JOIN pms.hotels h ON h.id = l.hotel_id "
-                f"WHERE {base} AND l.level = ANY(%s){' AND l.id < %s' if before_id else ''} ORDER BY l.id DESC LIMIT %s",
-                [*params, chosen, *([before_id] if before_id else []), limit + 1])).fetchall()
-        more = len(rows) > limit
-        rows = rows[:limit]
+                f"SELECT l.id, l.at, l.level, l.message, l.hotel_id, h.code, l.run_id "
+                f"FROM pms.fns_sync_log l LEFT JOIN pms.hotels h ON h.id = l.hotel_id "
+                f"WHERE {base} AND l.level = ANY(%s) ORDER BY {order} LIMIT %s OFFSET %s",
+                [*params, chosen, size, (page - 1) * size])).fetchall()
         return {"entries": rows, "counts": {lv: counts.get(lv, 0) for lv in LOG_LEVELS},
-                "next_before_id": rows[-1]["id"] if more else None}
+                "total": sum(counts.get(lv, 0) for lv in chosen)}
 
     async def log_entry(self, entry_id: int) -> dict[str, Any]:
         """One line with its request (curl) and the API's answer."""
