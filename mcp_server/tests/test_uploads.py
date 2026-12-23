@@ -436,8 +436,19 @@ async def test_exports_that_are_not_what_their_name_says(ctx):
     assert seen["delimiter"] == ";" and "LIS;1200" in seen["text"]
     seen, _ = await read(client, root, "export.xls", template())
     assert seen["sheet_names"] == ["Monthly", "Notes"]
-    fid = put(root, "broken.doc", b"\xd0\xcf\x11\xe0" + b"\x00" * 600, file_id="b" * 32)
-    assert "could not be opened" in await error(client, "read_uploaded_file", file_id=fid)
+
+
+@needs_office
+@pytest.mark.anyio
+async def test_old_and_damaged_word_documents(ctx):
+    client, root = ctx
+    word6 = (FIXTURES / "word-6.doc").read_bytes()
+    seen, _ = await read(client, root, "memo.doc", word6)
+    assert "The quick brown fox jumps over the lazy dog" in seen["text"]
+    # An error, and not the file's bytes as if they were its text.
+    for i, data in enumerate((b"\xd0\xcf\x11\xe0" + b"\x00" * 600, word6[:2500])):
+        fid = put(root, "broken.doc", data, file_id=str(i) * 32)
+        assert "could not be opened" in await error(client, "read_uploaded_file", file_id=fid)
 
 
 ODF = ('xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" '

@@ -26,6 +26,9 @@ log = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 90
 IWORK = ("pages", "numbers", "key")
+# How to open a binary .doc: Word 97 to 2003, then Word 6 and 95. Left to guess, LibreOffice opens
+# a damaged one as plain text, and its bytes would be read as if they were the document's words.
+WORD_FILTERS = ("MS Word 97", "MS Word 95")
 # TSWP.StorageArchive: the message type that holds text in iWork's .iwa files.
 IWA_TEXT_TYPES = (2001, 2005)
 MAX_IWA_BYTES = 100 * 1024 * 1024
@@ -73,27 +76,34 @@ def convert(data: bytes, ext: str, to: str, filename: str, infilter: str | None 
     if not program:
         raise DocError(f"This server can't open .{ext} files (LibreOffice isn't installed). Ask for the file "
                        "as .xlsx, .docx, .pptx or PDF.")
+    word = ext == "doc" and data.startswith(b"\xd0\xcf\x11\xe0")
     with _lock, tempfile.TemporaryDirectory(prefix="pms-convert-") as work:
-        profile = _profile_dir()
-        source = Path(work, f"input.{ext}")
+        source, result = Path(work, f"input.{ext}"), Path(work, "out", f"input.{to}")
         source.write_bytes(data)
-        command = [program, f"-env:UserInstallation={Path(profile).as_uri()}", "--headless", "--norestore",
-                   "--nolockcheck", *([f"--infilter={infilter}"] if infilter else []),
-                   "--convert-to", to, "--outdir", str(Path(work, "out")), str(source)]
-        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": profile, "LANG": "C.UTF-8"}
-        process = subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            output, _ = process.communicate(timeout=TIMEOUT_SECONDS)
-        except subprocess.TimeoutExpired:
-            _kill(process)
-            raise DocError(f"{filename} took too long to open. Ask for a smaller file, or for a PDF.") from None
-        result = Path(work, "out", f"input.{to}")
-        if not result.is_file() or not result.stat().st_size:
-            log.warning("LibreOffice could not convert a .%s to .%s: %s", ext, to, output.decode(errors="replace")[-500:])
-            raise DocError(f"{filename} could not be opened. It may be damaged or password-protected; ask for "
-                           "the file without a password, or for a PDF.")
-        return result.read_bytes()
+        for name in WORD_FILTERS if word else (infilter,):
+            output = _run(program, source, to, name, filename)
+            if result.is_file() and result.stat().st_size:
+                return result.read_bytes()
+            log.warning("LibreOffice could not convert a .%s to .%s: %s", ext, to, output[-500:])
+    raise DocError(f"{filename} could not be opened. It may be damaged or password-protected; ask for "
+                   "the file without a password, or for a PDF.")
+
+
+def _run(program: str, source: Path, to: str, infilter: str | None, filename: str) -> str:
+    """Runs LibreOffice, which writes the converted file to out/, and returns what it printed."""
+    work, profile = source.parent, _profile_dir()
+    command = [program, f"-env:UserInstallation={Path(profile).as_uri()}", "--headless", "--norestore",
+               "--nolockcheck", *([f"--infilter={infilter}"] if infilter else []),
+               "--convert-to", to, "--outdir", str(work / "out"), str(source)]
+    env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": profile, "LANG": "C.UTF-8"}
+    process = subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        output, _ = process.communicate(timeout=TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        _kill(process)
+        raise DocError(f"{filename} took too long to open. Ask for a smaller file, or for a PDF.") from None
+    return output.decode(errors="replace")
 
 
 def _kill(process: subprocess.Popen) -> None:

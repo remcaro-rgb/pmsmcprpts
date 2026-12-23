@@ -358,6 +358,10 @@ def _read_document(upload: Upload, start_char: int, start_page: int) -> tuple[di
         except DocError:
             if iwork and iwork_preview(iwork, "QuickLook/Preview.pdf"):
                 text, extra["pages"], _ = pdf_text(as_pdf(upload))
+            elif upload.ext in ("odt", "ott"):
+                # LibreOffice 26.8 can't write one with a linked object as .docx (it stops, as
+                # active content is off), but it can as a PDF.
+                text, extra["pages"], _ = pdf_text(as_pdf(upload))
             elif not words:
                 raise
         if iwork and (empty_table or len(text) < len(words) / 2):
