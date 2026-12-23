@@ -444,7 +444,8 @@ function DateTimeInput({ p, part }: Drawn<{ label?: string; value?: string; enab
   );
 }
 
-const COMPONENTS: Record<string, ComponentType<Drawn<any>>> = {
+/** Every component the assistant is told about (agent/pms_agent/genui_catalog.json). */
+export const COMPONENTS: Record<string, ComponentType<Drawn<any>>> = {
   StatTile,
   DataTable,
   RecommendationCard,

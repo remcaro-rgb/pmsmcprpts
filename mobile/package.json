@@ -69,6 +69,10 @@
     "testMatch": [
       "<rootDir>/src/**/*.test.ts?(x)"
     ],
+    "moduleNameMapper": {
+      "^@react-native-async-storage/async-storage$": "@react-native-async-storage/async-storage/jest/async-storage-mock",
+      "^react-native-keyboard-controller$": "react-native-keyboard-controller/jest"
+    },
     "moduleDirectories": [
       "node_modules",
       "<rootDir>/node_modules"

@@ -566,7 +566,8 @@ asks the next question. The text under it says the main figures on its own, for 
 - **Adding a component:** describe its props with Zod and say when to use it in
   `web/lib/genui-catalog.ts`, give it its React component in `web/app/genui.tsx`, and run
   `npm test -- -u` in `web/`, which writes the list that the assistant reads
-  (`agent/pms_agent/genui_catalog.json`). The tests fail while the two differ.
+  (`agent/pms_agent/genui_catalog.json`). The phone app draws the same ones with its own components:
+  add it to `mobile/src/components/Interface.tsx` too. The tests fail while any of them differ.
 
 ### Saved reports
 
