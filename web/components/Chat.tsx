@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnswerRefused, followAnswer } from "@/lib/answer";
 import {
   applyEvent,
+  formatSize,
   httpErrorMessage,
   messagesFromSaved,
   type AssistantMessage,
@@ -15,15 +16,27 @@ import {
 import { PERIODS, type HotelOverview, type Period } from "@/lib/home";
 import { Dictation, keyboardOnly, rememberKeyboardOnly, speechRecognition } from "@/lib/dictation";
 import { INTL_LOCALE } from "@/lib/i18n";
-import { browserTimezone, requestOf, runTime, TASK_TOOLS, weekdayToday, type Report, type ReportList } from "@/lib/reports";
+import {
+  answerDraft,
+  browserTimezone,
+  changesOf,
+  draftOf,
+  newDraft,
+  newReportOf,
+  runTime,
+  TASK_TOOLS,
+  type Report,
+  type ReportDraft,
+  type ReportList,
+  type ReportMode,
+} from "@/lib/reports";
 import type { Theme } from "@/lib/theme";
 import { MAX_FILES_PER_MESSAGE, UPLOAD_ACCEPT, pastedFiles, uploadProblem, type Attachment } from "@/lib/uploads";
 import AlertsBell from "./AlertsBell";
-import { formatSize } from "./ArtifactCard";
 import AssistantMessageView from "./AssistantMessageView";
 import AttachMenu from "./AttachMenu";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
-import ReportDialog, { type ReportDraft, type ReportMode } from "./ReportDialog";
+import ReportDialog from "./ReportDialog";
 import Home from "./Home";
 import HotelPicker from "./HotelPicker";
 import { Icon } from "./Icons";
@@ -493,40 +506,15 @@ export default function Chat({
     setTimeout(() => setNotice((n) => (n === text ? null : n)), Math.max(5000, text.length * 70));
   }
 
-  /** A new report or task: at the usual time on this browser's clock, to the user's own email. */
-  function newDraft(draft: Partial<ReportDraft>): ReportDraft {
-    return {
-      title: "", question: "", schedule: "daily", weekday: weekdayToday(), time: reportList?.send_time ?? "07:00",
-      timezone: browserTimezone(), recipients: user ? [{ channel: "email", address: user.toLowerCase() }] : [], ...draft,
-    };
-  }
+  const sendTime = reportList?.send_time;
 
   function editReport(r: Report) {
-    const own = newDraft({}).recipients;
-    setDialog({
-      mode: r.schedule === "none" ? "save" : "edit",
-      report: r,
-      draft: {
-        title: r.title, question: r.question, schedule: r.schedule, weekday: r.weekday, time: r.time, timezone: r.timezone,
-        recipients: r.recipients.length ? r.recipients : own, ...(r.document ? { document: { filename: r.document } } : {}),
-      },
-    });
+    setDialog({ mode: r.schedule === "none" ? "save" : "edit", report: r, draft: draftOf(r, user) });
   }
 
   /** Keeps the answer at `index` as a report, or schedules it or a document it made (the quick actions). */
   function keepAnswer(mode: "save" | "schedule", index: number, document?: FileInfo) {
-    const answer = messages[index] as AssistantMessage;
-    setDialog({
-      mode,
-      report: null,
-      draft: newDraft({
-        title: document ? document.filename.replace(/\.[a-z]+$/i, "") : (messages[index - 1] as { text: string }).text.slice(0, 200),
-        question: requestOf(messages, index, t),
-        schedule: mode === "save" ? "none" : document ? "weekly" : "daily",
-        ...(answer.asked ? { asked: answer.asked } : {}),
-        ...(document ? { document } : {}),
-      }),
-    });
+    setDialog({ mode, report: null, draft: newDraft(answerDraft(mode, messages, index, document, t), user, sendTime) });
   }
 
   async function pauseTask(task: Report) {
@@ -544,20 +532,7 @@ export default function Chat({
     const r = await fetch(editing ? `/api/reports/${editing.id}` : "/api/reports", {
       method: editing ? "PATCH" : "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(
-        editing
-          ? {
-              title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
-              // A report kept for the sidebar has no clock or recipients of its own until it's scheduled.
-              ...(draft.schedule !== "none" ? { time: draft.time, recipients: draft.recipients } : {}),
-            }
-          : {
-              title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
-              time: draft.time, timezone: draft.timezone, recipients: draft.schedule === "none" ? [] : draft.recipients,
-              ...(draft.asked ?? { hotel }), language: locale,
-              ...(draft.document?.file_id ? { document: draft.document.file_id, conversation_id: conversationId } : {}),
-            },
-      ),
+      body: JSON.stringify(editing ? changesOf(draft) : newReportOf(draft, { hotel, language: locale, conversationId })),
     }).catch(() => null);
     if (!r?.ok) return r ? httpErrorMessage(r.status, await r.text(), t) : t.assistantUnreachable;
     const saved: Report = await r.json();
@@ -945,7 +920,7 @@ export default function Chat({
             setDialog({
               mode: "schedule",
               report: null,
-              draft: newDraft(example ? { title: example.title, question: example.text, schedule: example.schedule } : {}),
+              draft: newDraft(example ? { title: example.title, question: example.text, schedule: example.schedule } : {}, user, sendTime),
             })
           }
           onEdit={editReport}

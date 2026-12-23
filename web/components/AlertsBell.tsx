@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { change, pct, pp, type HotelOverview } from "@/lib/home";
+import { alertValue, type HotelOverview } from "@/lib/home";
 import { Icon } from "./Icons";
 import { useI18n } from "./I18n";
 
@@ -54,8 +54,6 @@ export default function AlertsBell({ hotel, onAsk }: { hotel: HotelOverview | nu
   }
 
   if (!hotel) return null;
-  const value = (key: string, v: number) =>
-    key === "occupancy_today" ? pp(v, locale) : key === "next_30" ? pct(v, locale) : change(v, locale);
 
   return (
     <div ref={ref} className="relative shrink-0">
@@ -91,7 +89,7 @@ export default function AlertsBell({ hotel, onAsk }: { hotel: HotelOverview | nu
               >
                 <span className="mt-1.5 size-2 shrink-0 rounded-full bg-red-500" />
                 <span>
-                  {t.alertText[a.key](value(a.key, a.value) ?? "")}
+                  {t.alertText[a.key](alertValue(a, locale))}
                   <span className="mt-0.5 block text-xs font-medium text-blue-700 dark:text-blue-300">{t.recommendationAsk} →</span>
                 </span>
               </button>

@@ -1,26 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { MAX_RECIPIENTS, recipientOf, zoneCity, type Recipient, type Schedule } from "@/lib/reports";
+import { MAX_RECIPIENTS, recipientOf, zoneCity, type Recipient, type ReportDraft, type ReportMode, type Schedule } from "@/lib/reports";
 import { Icon } from "./Icons";
 import { useI18n } from "./I18n";
 import Modal from "./Modal";
-
-export type ReportDraft = {
-  title: string;
-  question: string;
-  schedule: Schedule;
-  weekday: number;
-  time: string;
-  timezone: string | null;
-  recipients: Recipient[];
-  document?: { file_id?: string; filename: string }; // the document a task makes again
-  asked?: { hotel: string | null; period: string }; // what the answer it comes from was about
-};
-
-/** How the window is used: keeping an answer's question as a report (emailing it is optional), or a
- * scheduled task: a new one, or one being changed. */
-export type ReportMode = "save" | "schedule" | "edit";
 
 /** Saves a report or a scheduled task: its name, what it asks, when it runs and who gets it. */
 export default function ReportDialog({
