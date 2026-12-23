@@ -367,6 +367,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def prepare() -> str:
         """The day's recommendations, then the key figures, for everyone who looked lately (after
         the nightly import), so the first visit of the day doesn't wait for either."""
+        calls.prune()  # what is past PMS_API_LOG_DAYS goes even when nobody asks or reads anything
         made = await daily.prepare()
         readers = {owner or None for owner, _, _ in store.recommendation_readers()}
         active_readers = [u for u in readers if not u or await is_active_user(u)]

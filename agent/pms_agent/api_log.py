@@ -246,9 +246,16 @@ class ApiLog:
         if store:
             with store._lock:
                 store.db.executescript(SCHEMA)
+            self.prune()
 
     def start(self, ai: Any, kind: str, user: str | None, hotel: str | None, request: str) -> Call:
         return Call(self, ai, kind, user, hotel, request)
+
+    def prune(self) -> None:
+        """Deletes the calls older than `days`: when the agent starts, every day, and before the log is read."""
+        if self.store:
+            with self.store._lock:
+                self.store.db.execute("DELETE FROM api_calls WHERE started < ?", (time.time() - self.days * 86400,))
 
     def save(self, call: Call, reply: str, error: str) -> None:
         if not self.store:
@@ -263,7 +270,6 @@ class ApiLog:
             with self.store._lock:
                 self.store.db.execute(f"INSERT INTO api_calls ({', '.join(values)})"
                                       f" VALUES ({', '.join('?' * len(values))})", tuple(values.values()))
-                self.store.db.execute("DELETE FROM api_calls WHERE started < ?", (time.time() - self.days * 86400,))
         except Exception:  # an answer is never lost because it couldn't be logged
             log.exception("a call to Claude couldn't be logged")
 
@@ -277,6 +283,7 @@ class ApiLog:
 
     def page(self, q: CallQuery) -> dict[str, Any]:
         assert self.store is not None
+        self.prune()
         where, args = q.where()
         order = f"{SORTS[q.sort]} {'DESC' if q.desc else 'ASC'} NULLS LAST, id {'DESC' if q.desc else 'ASC'}"
         with self.store._lock:
@@ -293,6 +300,7 @@ class ApiLog:
     def get(self, call_id: int) -> dict[str, Any] | None:
         """One call, with the whole question and answer."""
         assert self.store is not None
+        self.prune()
         with self.store._lock:
             row = self.store.db.execute(f"SELECT {', '.join(self.COLUMNS)}, request, reply FROM api_calls WHERE id = ?",
                                         (call_id,)).fetchone()

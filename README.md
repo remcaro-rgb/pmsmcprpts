@@ -844,7 +844,8 @@ and estimated cost) can all be sorted and filtered, and a line opens to the whol
   copied in `PRICES` in `agent/pms_agent/api_log.py`; update it when they change. A line keeps the cost
   it had when it was made.
 - Administrators can read everyone's questions and answers there, and a line stays when the user deletes
-  the conversation. Lines are deleted after a year (`PMS_API_LOG_DAYS`).
+  the conversation. Lines are deleted after a year (`PMS_API_LOG_DAYS`), checked every day and before the log
+  is read.
 - It needs user accounts, and has only the calls made since it was installed.
 
 ### Develop

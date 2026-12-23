@@ -207,12 +207,27 @@ def test_pages():
     assert first["users"] == ["ann@h.test", "bob@h.test", "cat@h.test"] and first["hotels"] == ["BCN", "LIS"]
 
 
-def test_long_texts_come_whole_with_one_call_and_old_calls_go():
-    calls = ApiLog(ConversationStore(":memory:"), days=30)
-    for age in (31, 1):
+def aged(calls: ApiLog, *days: int) -> None:
+    for age in days:
         call = calls.start(AiConfig(None, "claude-opus-5-6", "high"), "chat", ANN, None, "why? " * 200)
         call.requests, call.started = 1, call.started - age * 86400
         call.finish("because " * 200)
+
+
+def test_old_calls_go_without_a_new_one():
+    stored = lambda: calls.store.db.execute("SELECT count(*) FROM api_calls").fetchone()[0]
+    calls = ApiLog(ConversationStore(":memory:"), days=30)
+    aged(calls, 1, 20, 31)
+    assert calls.get(3) is None and stored() == 2  # reading never shows one that is past its days
+    aged(calls, 31)
+    assert calls.page(CallQuery())["total"] == 2 and stored() == 2
+    calls = ApiLog(calls.store, days=10)  # started again to keep them for less time
+    assert stored() == 1
+
+
+def test_long_texts_come_whole_with_one_call():
+    calls = ApiLog(ConversationStore(":memory:"))
+    aged(calls, 1)
     [call] = calls.page(CallQuery())["calls"]
     assert len(call["request"]) == len(call["reply"]) == 300
     whole = calls.get(call["id"])
