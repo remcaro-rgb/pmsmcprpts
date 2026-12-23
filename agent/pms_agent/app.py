@@ -23,6 +23,7 @@ from .config import Settings
 from .conversations import ConversationStore
 from .digest import Digest
 from .fns_hotels import FnsHotels
+from .google_files import GoogleFiles
 from .prompts import MESSAGES
 from .loop import ChatAgent
 from .recommend import DailyRecommendations, Overviews
@@ -68,6 +69,11 @@ class Prefs(BaseModel):
 class DigestTest(BaseModel):
     language: Literal["en", "es"] = "en"
     hotel: str | None = Field(default=None, pattern=HOTEL_CODE)
+
+
+class GoogleLink(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    language: Literal["en", "es"] = "en"
 
 
 Schedule = Literal["none", "daily", "weekly", "monthly"]
@@ -255,13 +261,15 @@ def _prune_window(buckets: dict[str, list[float]], now: float, window: float, ma
             buckets.pop(k, None)
 
 
-def create_app(settings: Settings | None = None, client: Any = None, mcp_target: Any = None) -> FastAPI:
+def create_app(settings: Settings | None = None, client: Any = None, mcp_target: Any = None,
+               google_transport: Any = None) -> FastAPI:
     settings = settings or Settings()
     if settings.service_token and len(settings.service_token) < 32:
         raise ValueError("AGENT_SERVICE_TOKEN must be at least 32 characters.")
     agent = ChatAgent(settings, client or anthropic.AsyncAnthropic(), mcp_target)
     store = ConversationStore(settings.conversations_db)
     uploads = UploadStore(settings.artifacts_dir)
+    google = GoogleFiles(uploads, google_transport)
     overviews = Overviews(agent)
     directory = UserDirectory(settings.app_database_url) if settings.app_database_url else None
     failures: dict[str, list[float]] = {}  # sign-in failures per login / user id, for lockout
@@ -296,7 +304,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     daily = DailyRecommendations(agent, settings.timezone, store, is_active=is_active_user)
     digest = Digest(settings, store, overviews, daily, names=display_name, is_active=is_active_user)
-    reports = Reports(settings, store, agent, daily.zone, is_active=is_active_user)
+    reports = Reports(settings, store, agent, daily.zone, is_active=is_active_user, google=google)
     background: set[asyncio.Task] = set()  # reports being sent on request
     inflight_reports: set[tuple[str, str]] = set()
     report_sem = asyncio.Semaphore(REPORT_SEND_CONCURRENCY)
@@ -698,6 +706,15 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         except UploadError as e:
             raise HTTPException(e.status, MESSAGES[language][e.code]) from None
 
+    @app.post("/api/uploads/google", status_code=201)
+    async def upload_google(body: GoogleLink, x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
+        """Keeps a copy of a Google Docs, Sheets or Slides file shared by link, like /api/uploads."""
+        user = await active_user(x_pms_user, body.language)
+        try:
+            return await google.fetch(user, body.url)
+        except UploadError as e:
+            raise HTTPException(e.status, MESSAGES[body.language][e.code]) from None
+
     @app.post("/api/chat")
     async def chat(req: ChatRequest, x_pms_user: str | None = Header(default=None)) -> StreamingResponse:
         user = await active_user(x_pms_user, req.language)
@@ -709,7 +726,6 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             raise HTTPException(422, "Write a message.")
         # What is shown and saved as the user's message, and what the model reads.
         shown = message or MESSAGES[req.language]["upload_ask"]
-        asked = shown + (attachment_note(files) if files else "")
         try:
             conv = store.get_or_create(req.conversation_id, user)
         except LookupError:
@@ -720,8 +736,14 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         async def stream() -> AsyncIterator[str]:
             async with conv.lock:
                 yield _sse("conversation", {"id": conv.id})
+                copies, unopened = await google.attach(user, message, files)
+                attached = [*files, *copies]
                 # Saved with the turn, so the attachments show again when the conversation is reopened.
-                events = [{"event": "files", "data": {"files": files}}] if files else []
+                events = [{"event": "files", "data": {"files": attached}}] if attached else []
+                if copies:  # the browser knows the files it sent, not the ones read from links
+                    yield _sse("files", {"files": attached})
+                reasons = MESSAGES[req.language]
+                asked = shown + attachment_note(attached, [(link, reasons[code]) for link, code in unopened])
                 async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period):
                     events.append(ev)
                     yield _sse(ev["event"], ev["data"])

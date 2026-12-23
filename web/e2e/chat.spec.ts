@@ -514,7 +514,7 @@ test("an attached Excel file becomes a report in its layout", async ({ page }) =
   await open(page);
   const send = page.getByRole("button", { name: "Send" });
   // Files of other kinds are refused before they're sent.
-  await page.getByTestId("file-input").setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from("x") });
+  await page.getByTestId("file-input").setInputFiles({ name: "setup.exe", mimeType: "application/octet-stream", buffer: Buffer.from("x") });
   await expect(page.getByRole("status")).toContainText("can't be attached");
   await expect(page.getByTestId("pending-file")).toHaveCount(0);
 
@@ -545,6 +545,46 @@ test("an attached Excel file becomes a report in its layout", async ({ page }) =
   await page.reload();
   await expect(page.getByTestId("attachment")).toContainText("layout.xlsx");
   await expect(page.getByTestId("assistant-message")).toContainText("I filled in your template");
+});
+
+test("pictures and Google files can be attached from the paperclip", async ({ page }) => {
+  await open(page);
+  const clip = page.getByRole("button", { name: "Attach a file" });
+  const pending = page.getByTestId("pending-file");
+  await clip.click();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("button", { name: "Upload files" }).click()]);
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await chooser.setFiles({ name: "lobby.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") });
+  await expect(pending).toContainText("lobby.png");
+
+  // A private Google file says how to share it, and the link stays to try again.
+  await clip.click();
+  const link = page.getByLabel("Google Docs, Sheets or Slides link");
+  await link.fill("https://docs.google.com/spreadsheets/d/private-file-0123456789/edit");
+  await link.press("Enter");
+  await expect(page.getByRole("alert").filter({ hasText: "private" })).toContainText("Anyone with the link");
+  await expect(link).toHaveValue(/private-file/);
+  await link.fill("https://docs.google.com/spreadsheets/d/shared-file-0123456789/edit#gid=0");
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(link).toHaveCount(0); // the panel closed
+  await expect(pending).toHaveCount(2);
+  await expect(pending.last()).toContainText("Budget 2026.xlsx");
+  await pending.last().getByRole("button", { name: "Remove Budget 2026.xlsx" }).click();
+
+  await page.getByLabel("Message").fill("What is in this picture?");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByTestId("attachment")).toContainText("lobby.png");
+  await expect(page.getByTestId("assistant-message")).toContainText("I can see your picture.");
+});
+
+test("a Google link in a message is attached to it", async ({ page }) => {
+  await open(page);
+  await page.getByLabel("Message").fill("Fill this template https://docs.google.com/spreadsheets/d/shared-file-0123456789/edit");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByTestId("attachment")).toContainText("Budget 2026.xlsx");
+  await expect(page.getByTestId("assistant-message")).toContainText("I filled in your template");
+  await page.reload();
+  await expect(page.getByTestId("attachment")).toContainText("Budget 2026.xlsx");
 });
 
 test("saves conversations to reopen, reload and delete from the sidebar", async ({ page }) => {

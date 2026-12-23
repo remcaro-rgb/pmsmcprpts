@@ -198,3 +198,33 @@ def test_service_bearer_carries_the_website_user():
 
     assert service_bearer("t" * 40, None) == "t" * 40
     assert service_bearer("t" * 40, "ann@hotel.example") == "t" * 40 + ":YW5uQGhvdGVsLmV4YW1wbGU"
+
+
+async def test_the_model_sees_the_pictures_of_an_attached_file():
+    from mcp_types import CallToolResult, ImageContent, TextContent
+    server = MCPServer("toy")
+
+    def answer(text: str) -> CallToolResult:
+        return CallToolResult(content=[TextContent(type="text", text=text),
+                                       ImageContent(type="image", data="cGljdHVyZQ==", mime_type="image/png")],
+                              structured_content={"kind": "image"})
+
+    @server.tool()
+    async def read_uploaded_file(file_id: str) -> CallToolResult:
+        return answer("a photo")
+
+    @server.tool()
+    async def make_chart(title: str) -> CallToolResult:
+        return answer("a chart")
+
+    agent, _ = make_agent(tool_calls(("t1", "read_uploaded_file", {"file_id": "x"}), ("t2", "make_chart", {"title": "x"})),
+                          text_reply("Seen."), server=server)
+    conv = Conversation("c1")
+    events = await run(agent, conv, "What does the photo say?")
+    photo, chart = conv.messages[2]["content"]
+    assert photo["content"] == [
+        {"type": "text", "text": "a photo"},
+        {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cGljdHVyZQ=="}}]
+    assert chart["content"] == "a chart"  # the model knows a chart's data already
+    # The browser gets the summary, not the picture.
+    assert [e["data"]["result"] for e in events if e["event"] == "tool_result"] == [{"kind": "image"}] * 2

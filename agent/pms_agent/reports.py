@@ -13,7 +13,10 @@ from typing import Any
 from .config import Settings
 from .conversations import Conversation, ConversationStore
 from .digest import send_email
+from .google_files import GoogleFiles
 from .loop import ChatAgent
+from .prompts import MESSAGES
+from .uploads import attachment_note
 
 log = logging.getLogger(__name__)
 
@@ -73,15 +76,21 @@ def markdown_html(text: str) -> str:
     return "\n".join(out)
 
 
-async def run_report(agent: ChatAgent, settings: Settings, owner: str | None,
-                     report: dict[str, Any]) -> tuple[str, list[tuple[str, str, bytes]]]:
-    """Asks the report's question on today's data, as its owner: the answer's text and its files."""
+async def run_report(agent: ChatAgent, settings: Settings, owner: str | None, report: dict[str, Any],
+                     google: GoogleFiles | None = None) -> tuple[str, list[tuple[str, str, bytes]]]:
+    """Asks the report's question on today's data, as its owner: the answer's text and its files.
+    Google files linked in the question are read again each time."""
     conv = Conversation(f"report_{report['id']}", owner)
+    question = report["question"]
+    if google:
+        copies, unopened = await google.attach(owner, question, [])
+        reasons = MESSAGES[report["language"]]
+        question += attachment_note(copies, [(link, reasons[code]) for link, code in unopened])
     texts: list[str] = []
     files: list[tuple[str, str, bytes]] = []
     error = None
     async with conv.lock:
-        async for ev in agent.run_turn(conv, report["question"], owner, report["language"], report["hotel"]):
+        async for ev in agent.run_turn(conv, question, owner, report["language"], report["hotel"]):
             data = ev["data"]
             if ev["event"] == "text":
                 texts.append(data["text"])
@@ -126,13 +135,14 @@ class Reports:
     TIMEOUT = 180.0
 
     def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, zone,
-                 sender=None, is_active=None):
+                 sender=None, is_active=None, google: GoogleFiles | None = None):
         self.settings = settings
         self.store = store
         self.agent = agent
         self.zone = zone
         self.sender = sender  # replaces send_email (tests)
         self.is_active = is_active  # async email -> bool, skips deactivated accounts
+        self.google = google
 
     @property
     def available(self) -> bool:
@@ -140,7 +150,7 @@ class Reports:
 
     async def send(self, owner: str, report: dict[str, Any]) -> str:
         """Runs the report now and emails it to its owner; returns the subject."""
-        answer, files = await run_report(self.agent, self.settings, owner, report)
+        answer, files = await run_report(self.agent, self.settings, owner, report, self.google)
         today = datetime.now(self.zone).date().isoformat()
         subject, text, body = render(report, answer, files, self.settings.site_url, today)
         await asyncio.to_thread(self.sender or send_email, self.settings, owner, subject, text, body, files)
