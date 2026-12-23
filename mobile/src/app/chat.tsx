@@ -1,11 +1,12 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef } from "react";
 import { AccessibilityInfo, ScrollView, StyleSheet, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from "react-native";
-import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
+import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AssistantMessage, UserMessage } from "@web/chat";
 import type { Period } from "@web/home";
 import { About } from "@/components/About";
+import { AboveKeyboard } from "@/components/AboveKeyboard";
 import { Answer } from "@/components/Answer";
 import { useAsking } from "@/components/Asking";
 import { Composer } from "@/components/Composer";
@@ -81,7 +82,7 @@ export default function Chat() {
   };
 
   return (
-    <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.fill}>
+    <AboveKeyboard>
       <Stack.Screen
         options={{
           title: chat.title ?? (messages[0] as UserMessage | undefined)?.text.slice(0, 80) ?? t.newChat,
@@ -111,7 +112,7 @@ export default function Chat() {
         {!chat.loading && !chat.failed && messages.length === 0 && (
           <View style={styles.empty}>
             <T size="heading">{t.emptyTitle}</T>
-            <T size="small" soft>
+            <T size="small" soft style={styles.center}>
               {t.emptyBody}
             </T>
           </View>
@@ -148,7 +149,7 @@ export default function Chat() {
           </T>
         )}
       </View>
-    </KeyboardAvoidingView>
+    </AboveKeyboard>
   );
 }
 

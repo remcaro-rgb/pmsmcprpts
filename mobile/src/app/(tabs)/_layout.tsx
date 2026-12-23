@@ -17,6 +17,7 @@ export default function Tabs() {
       backgroundColor={c.card}
       indicatorColor={c.accentSoft}
       iconColor={{ default: c.faint, selected: c.accentText }}
+      labelVisibilityMode="labeled"
       labelStyle={{ default: { color: c.faint }, selected: { color: c.accentText } }}
     >
       <NativeTabs.Trigger name="index" disableAutomaticContentInsets={own}>
