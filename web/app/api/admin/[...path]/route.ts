@@ -6,8 +6,9 @@ import { relay } from "@/lib/agent";
 export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ path: string[] }> };
-const PATH = /^((users|hotels)(\/[1-9][0-9]{0,9})?|fns\/hotels(\/[1-9][0-9]{0,9}(\/(run|runs))?)?|ai(\/key)?|fns\/check|fns\/log(\/[1-9][0-9]{0,18})?)$/;
+const PATH = /^((users|hotels)(\/[1-9][0-9]{0,9})?|fns\/hotels(\/[1-9][0-9]{0,9}(\/(run|runs))?)?|ai(\/(key|test|calls(\/[1-9][0-9]{0,15})?))?|fns\/check|fns\/log(\/[1-9][0-9]{0,18})?)$/;
 const MAX_BODY = 16_000;
+const AI_TEST_TIMEOUT_MS = 75_000; // the agent gives Claude 60 seconds, and then says so
 
 async function forward(req: Request, ctx: Ctx, method: string): Promise<Response> {
   const path = (await ctx.params).path.join("/");
@@ -17,10 +18,10 @@ async function forward(req: Request, ctx: Ctx, method: string): Promise<Response
     body = await req.text();
     if (body.length > MAX_BODY) return Response.json({ detail: "Request too large." }, { status: 413 });
   }
-  // Filters of the import log (dates, hotel, levels, text) travel as the query string.
+  // Filters of the logs (dates, hotel, text…) travel as the query string.
   const query = method === "GET" ? new URL(req.url).search : "";
   if (query.length > 2000) return Response.json({ detail: "Request too large." }, { status: 413 });
-  return relay(req, `/api/admin/${path}${query}`, method, body);
+  return relay(req, `/api/admin/${path}${query}`, method, body, path === "ai/test" ? { timeoutMs: AI_TEST_TIMEOUT_MS } : {});
 }
 
 export const GET = (req: Request, ctx: Ctx) => forward(req, ctx, "GET");

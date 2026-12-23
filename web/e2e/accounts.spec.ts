@@ -384,3 +384,87 @@ test("administrators choose the API key, model and effort", async ({ page }) => 
   await expect(key).toHaveValue("sk-ant-••••••••env1");
   await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
 });
+
+test("administrators test the AI settings and look up every call to Claude in the log", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  const question = `How did each hotel do last quarter? ${Date.now()}`;
+  await page.getByLabel("Message").fill(question);
+  await page.getByLabel("Message").press("Enter");
+  await expect(page.getByTestId("assistant-message").last().getByTestId("answer-actions")).toBeVisible();
+
+  await page.goto("/admin?tab=ai");
+  const panel = page.getByTestId("ai-panel");
+  const result = page.getByTestId("ai-test");
+  const log = page.getByTestId("api-calls");
+  const calls = log.getByTestId("api-call");
+  await expect(calls.first()).toContainText(question);
+
+  // The test uses what is selected, without saving it, and says which model and effort answered.
+  await panel.getByText("Opus 5.6", { exact: true }).click();
+  await panel.getByRole("slider", { name: "Effort" }).press("ArrowRight");
+  await panel.getByRole("button", { name: "Test", exact: true }).click();
+  await expect(result).toContainText("The test worked: Claude answered.");
+  await expect(result).toContainText("Opus 5.6 claude-opus-5-6");
+  await expect(result).toContainText("Confirmed: model claude-opus-5-6 at high effort.");
+  await expect(calls.first()).toContainText("Confirmed: model claude-opus-5-6 at high effort.");
+  await panel.getByRole("button", { name: "Discard" }).click();
+  await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
+
+  // A failed one says why, in Anthropic's words, and is logged as failed.
+  await panel.getByRole("button", { name: "Change key" }).click();
+  await panel.getByLabel("Anthropic API key").fill("sk-ant-refused-key-0123456789-bad2");
+  await panel.getByRole("button", { name: "Test", exact: true }).click();
+  await expect(result).toContainText("The test failed.");
+  await expect(result).toContainText("HTTP 401: invalid x-api-key");
+  await expect(calls.first()).toContainText("HTTP 401: invalid x-api-key");
+
+  // Filters, by any column.
+  await log.getByRole("button", { name: "Filters" }).click();
+  await log.getByRole("combobox", { name: "Failed" }).selectOption("Yes");
+  await expect(calls.first()).toContainText("HTTP 401");
+  await expect(calls.filter({ hasText: question })).toHaveCount(0);
+  await log.getByRole("button", { name: "Clear filters" }).click();
+  await log.getByRole("searchbox", { name: "Request text" }).fill(question.toUpperCase());
+  await expect(log.getByRole("button", { name: "Filters (1)" })).toBeVisible();
+  await expect(calls).toHaveCount(1);
+  await log.getByRole("combobox", { name: "User" }).selectOption(ACCOUNTS_ADMIN.email);
+  await log.getByRole("spinbutton", { name: "Tokens, minimum" }).fill("13560");
+  await expect(log.getByRole("button", { name: "Filters (3)" })).toBeVisible();
+
+  // The question took two requests, added up; opening it shows them and the whole answer.
+  await expect(calls).toHaveCount(1);
+  await expect(calls).toContainText(ACCOUNTS_ADMIN.email);
+  await expect(calls.getByRole("cell", { name: "13,560" })).toBeVisible();
+  await calls.getByRole("button", { name: "Details" }).click();
+  const detail = log.getByTestId("api-call-detail");
+  await expect(detail).toContainText("Requests to Anthropic2");
+  await expect(detail.getByRole("group", { name: "Reply" })).toContainText("Here is what the database shows");
+  await log.getByRole("spinbutton", { name: "Tokens, minimum" }).fill("13561");
+  await expect(log).toContainText("No calls match these filters.");
+  await log.getByRole("button", { name: "Clear filters" }).click();
+
+  // Pages, and the order of the whole log rather than of the page.
+  await Promise.all(Array.from({ length: 26 }, () => page.request.post("/api/admin/ai/test", { data: {} })));
+  await log.getByRole("button", { name: "Refresh" }).click();
+  await expect(calls).toHaveCount(25);
+  await log.getByRole("button", { name: "Next" }).click();
+  await expect(log.getByRole("navigation")).toContainText(/Page 2 of \d/);
+  await expect(calls.filter({ hasText: question })).toHaveCount(1);
+  const tokens = log.getByRole("columnheader", { name: "Tokens" });
+  await tokens.getByRole("button").click();
+  await expect(tokens).toHaveAttribute("aria-sort", "descending");
+  await expect(log.getByRole("navigation")).toContainText(/Page 1 of \d/);
+  await expect(calls.filter({ hasText: question })).toHaveCount(1); // the tests used fewer
+  await tokens.getByRole("button").click();
+  await expect(tokens).toHaveAttribute("aria-sort", "ascending");
+  await expect(calls.first()).toContainText("HTTP 401");
+  await expect(log.locator("[aria-sort]")).toHaveCount(1);
+
+  // On a phone each call is a card, and nothing is cut off.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await log.getByLabel("Sort by").selectOption("Request text");
+  await expect(log.getByRole("status")).toContainText("Sorted by Request text, ascending.");
+  await expect(calls.first().getByRole("cell").first()).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
