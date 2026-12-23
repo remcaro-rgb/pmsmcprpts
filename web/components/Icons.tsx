@@ -30,6 +30,8 @@ const PATHS = {
   bell: "M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4",
   calendar: "M4 5h16v15H4zM4 10h16M9 3v4M15 3v4",
   save: "M6 3h12v18l-6-4-6 4z",
+  sort: "m8 9 4-4 4 4M8 15l4 4 4-4",
+  filter: "M4 5h16l-6 7.5V19l-4 1.5v-8z",
   bars: "M5 20V10M12 20V4M19 20v-7",
   line: "m3 17 6-6 4 4 8-8",
   area: "M3 20V14l6-5 4 3 8-7v15z",
