@@ -190,3 +190,57 @@ async def test_attached_files(tmp_path):
         # A file alone is a message too.
         r = await http.post("/api/chat", json={"files": [file["file_id"]], "language": "es"}, headers=ana)
         assert client.messages.requests[-1]["messages"][0]["content"].startswith("Usa el archivo adjunto.\n\n<attached")
+
+
+def test_uploads_are_what_their_name_says():
+    import io
+    import zipfile
+
+    from pms_agent.uploads import EXTENSIONS, IMAGES, ZIPPED, _looks_right
+
+    def zipped(*names: str) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for name in names:
+                z.writestr(name, "x")
+        return buf.getvalue()
+
+    ole = b"\xd0\xcf\x11\xe0" + b"\x00" * 100
+    good = [("doc", ole), ("xls", ole), ("ppt", ole), ("rtf", b"{\\rtf1 Hi}"), ("txt", b"Hi"), ("txt", "Hi".encode("utf-16")),
+            ("docm", zipped("word/document.xml")), ("ppsx", zipped("ppt/presentation.xml")), ("ods", zipped("content.xml")),
+            ("pages", zipped("Index/Document.iwa")), ("numbers", zipped("Index.zip")), ("key", zipped("index.apxl")),
+            ("key", zipped("Deck.key/Index.zip")), ("pages", zipped("index.xml.gz")),
+            # Exports from other systems: a web page, a CSV or a newer format named .xls or .doc.
+            ("xls", b"<html><table></table></html>"), ("xls", b"a;b\n1;2"), ("xls", zipped("xl/workbook.xml")),
+            ("png", b"\x89PNG\r\n"), ("jpg", b"\xff\xd8\xff\xe1"), ("webp", b"RIFF\x00\x00\x00\x00WEBP"),
+            ("heic", b"\x00\x00\x00\x18ftypheic"), ("jpg", b"\x00\x00\x00\x18ftypheic"), ("svg", b"<?xml version='1.0'?><svg/>")]
+    bad = [("docx", zipped("xl/workbook.xml")), ("pages", zipped("word/document.xml")), ("odt", b"text"), ("ppt", b"text"),
+           ("png", b"MZ\x90\x00"), ("svg", b"<html>"), ("rtf", b"text"), ("doc", b"MZ\x90\x00"), ("txt", b"a\x00b"),
+           ("xls", zipped("payload.exe")), ("pdf", b"text")]
+    assert [e for e, d in good if not _looks_right(e, d)] == [] and [e for e, d in bad if _looks_right(e, d)] == []
+    assert {"heic", "webp"} <= set(IMAGES) and set(ZIPPED) < set(EXTENSIONS)
+
+
+def test_every_side_accepts_the_same_files():
+    import re
+    from pathlib import Path
+
+    from pms_agent.uploads import EXTENSIONS
+
+    root = Path(__file__).resolve().parents[2]
+    web = (root / "web/lib/uploads.ts").read_text()
+    listed = re.search(r"UPLOAD_EXTENSIONS.*?= \[(.*?)\n\];", web, re.DOTALL).group(1)
+    assert set(re.findall(r'"([a-z0-9]+)"', listed)) == set(EXTENSIONS)
+    from pms_mcp import uploads as mcp
+    readable = {*mcp.SPREADSHEETS, *mcp.DOCUMENTS, *mcp.SLIDES, *mcp.CONVERTED, *mcp.PICTURES, *mcp.TEXT, "pdf"}
+    assert readable == set(EXTENSIONS)
+
+
+def test_removing_an_upload_removes_its_converted_copies(tmp_path):
+    from pms_agent.uploads import UploadStore
+
+    store = UploadStore(tmp_path)
+    file_id = store.save("ana@example.com", "a.csv", b"a,b")["file_id"]
+    (tmp_path / "uploads" / f"{file_id}.pdf").write_bytes(b"copy")
+    store._remove(file_id)
+    assert list((tmp_path / "uploads").iterdir()) == []

@@ -219,20 +219,36 @@ access to the database. Tools:
 | `make_spreadsheet(title, sheets)` | Excel workbook, one sheet per dataset, with number formats, frozen headers, filters and an About sheet listing each sheet's source query. |
 | `make_presentation(title, slides, subtitle?)` | 16:9 PowerPoint deck: title slide, then KPI tiles, charts (with optional takeaways), tables and bullet slides, each with a source footer. |
 | `make_report(title, sections, format)` | PDF or Word report: sections with headings, narrative, KPI tiles, charts and tables. |
-| `read_uploaded_file(file_id, sheet?, ...)` | Reads a file the user attached in the chat: an Excel workbook's layout (cells, formulas, merged ranges, number formats), or the text of a CSV, PDF, Word or text file. |
-| `fill_spreadsheet(file_id, writes)` | A report in the layout of an attached Excel workbook: a copy with labels and dataset values written into its cells, keeping its formatting, formulas and other sheets. |
+| `read_uploaded_file(file_id, sheet?, ...)` | Reads a file the user attached in the chat: a workbook's layout (cells, formulas, merged ranges, number formats), the text of a document, presentation, CSV or text file, or a picture of an image, a scanned PDF or a document's pages. |
+| `fill_spreadsheet(file_id, writes)` | A report in the layout of an attached spreadsheet: an Excel copy with labels and dataset values written into its cells, keeping its formatting, formulas and other sheets. |
 
 ### Attached files
 
-In the chat, the paperclip (or drag and drop, or paste) attaches up to 5 files to a message:
-Excel (`.xlsx`, `.xlsm`), CSV/TSV, PDF, Word (`.docx`) or text, up to 10 MB each. For example,
-attach last month's Excel report and ask for "this report for November": the assistant reads the
-layout, queries the PMS for the same figures and returns a copy of the workbook filled in, with
-its formatting and formulas kept. Files belong to the user who attached them, are kept for 24
-hours under `uploads/` in the artifacts volume (shared by the agent, which receives them, and the
-MCP server, which reads them), and are never served for download. Charts and images inside an
-uploaded workbook are not carried over to the filled copy, and scanned PDFs (no text layer) can't
-be read. A saved or scheduled report doesn't keep its attachment.
+In the chat, the paperclip (or drag and drop, or paste) attaches up to 5 files to a message, up to
+10 MB each:
+
+- **Images** of any usual kind: PNG, JPEG, GIF, WebP, HEIC, AVIF, TIFF, BMP, SVG, PSD and others.
+- **Text**: TXT, CSV, TSV.
+- **Office**: PDF, Word, Excel and PowerPoint, including the old `.doc`, `.xls` and `.ppt`, and RTF.
+- **LibreOffice** (`.odt`, `.ods`, `.odp`) and **Apple** (`.pages`, `.numbers`, `.key`).
+- **Google Docs, Sheets and Slides**, by their link: with the paperclip, or written in the message.
+
+For example, attach last month's Excel report and ask for "this report for November": the assistant
+reads the layout, queries the PMS for the same figures and returns a copy of the workbook filled in,
+with its formatting and formulas kept (always as Excel, also when the file came from Numbers,
+LibreOffice or Google Sheets). Charts and images inside an uploaded workbook are not carried over to
+the filled copy. Files are recognized by their content, not just their name; password-protected ones
+can't be read.
+
+Google files must be shared with "Anyone with the link": the agent downloads a copy without signing
+in to Google, only from Google's servers, so its host needs outbound HTTPS to `docs.google.com` and
+`*.googleusercontent.com`. A saved or scheduled report that links to a Google file reads it again on
+every run; it doesn't keep its other attachments.
+
+Files belong to the user who attached them, are kept for 24 hours under `uploads/` in the artifacts
+volume (shared by the agent, which receives them, and the MCP server, which reads them), and are
+never served for download. The MCP image includes LibreOffice, which converts the formats that Python
+can't read, one file at a time, with macros and links to other files or websites turned off.
 
 The document tools read every number from stored datasets (by `dataset_id` and column), never
 from text the model types, so the numbers in a file always match the query. Charts are Vega-Lite

@@ -21,6 +21,8 @@ log = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT_CHARS = 60_000
 PREVIEW_ROWS_FOR_UI = 50
+# Tools whose pictures the model looks at. A chart's picture is for other apps: the model knows its data.
+TOOLS_WITH_PICTURES = {"read_uploaded_file"}
 MAX_JSON_RETRIES = 2
 # Blocks a declining model produced before a mid-output fallback; they must not be echoed back.
 DROP_BEFORE_FALLBACK = {"thinking", "redacted_thinking", "tool_use"}
@@ -237,6 +239,10 @@ class ChatAgent:
         if len(text) > MAX_TOOL_RESULT_CHARS:
             text = text[:MAX_TOOL_RESULT_CHARS] + "\n[truncated: request fewer preview rows or aggregate more]"
         tool_result = {"type": "tool_result", "tool_use_id": block["id"], "content": text}
+        pictures = [{"type": "image", "source": {"type": "base64", "media_type": c.mime_type, "data": c.data}}
+                    for c in result.content if getattr(c, "type", None) == "image"]
+        if pictures and block["name"] in TOOLS_WITH_PICTURES:
+            tool_result["content"] = [{"type": "text", "text": text}, *pictures]
         if result.is_error:
             tool_result["is_error"] = True
         ui = text if result.is_error or result.structured_content is None else _ui_result(result.structured_content)
