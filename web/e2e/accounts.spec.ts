@@ -270,6 +270,29 @@ test("tasks are made, changed and paused by hand, and an answer has its own quic
   await page.keyboard.press("Escape");
   await expect(quick).toHaveCount(0);
 
+  // A follow-up is scheduled with the question it follows, for the hotel and period it was asked
+  // about, also after the conversation is opened again with others picked.
+  const box = page.getByLabel("Message");
+  await box.fill("And the last month?");
+  await box.press("Enter");
+  await expect(page.getByTestId("assistant-message")).toHaveCount(2);
+  await expect(page.getByTestId("assistant-message").last().getByTestId("answer-actions")).toBeVisible();
+  await page.reload();
+  const followUp = page.getByTestId("assistant-message").last();
+  await expect(followUp).toContainText("· This month");
+  await page.getByLabel("Period", { exact: true }).selectOption({ label: "Last 7 days" });
+  await followUp.getByTestId("answer-actions").getByRole("button", { name: "Schedule" }).click();
+  await expect(quick.getByLabel("What should it do?")).toHaveValue(/^And the last month\?\n\n.*\n- How did each hotel do last quarter\?$/);
+  const posted = page.waitForRequest((r) => r.url().endsWith("/api/reports") && r.method() === "POST");
+  await quick.getByRole("button", { name: "Schedule" }).click();
+  expect((await posted).postDataJSON()).toMatchObject({ period: "mtd", title: "And the last month?", schedule: "daily" });
+  await expect(quick).toHaveCount(0);
+  await page.getByRole("button", { name: /^Scheduled tasks/ }).click();
+  await page.getByRole("button", { name: "Delete “And the last month?”" }).last().click();
+  await page.getByRole("dialog", { name: /Delete the task/ }).getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByTestId("task")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
   await page.getByRole("button", { name: /^Scheduled tasks/ }).click();
   const dialog = page.getByRole("dialog", { name: "Scheduled tasks" });
   await dialog.getByRole("button", { name: /Occupancy for the next 7 days/ }).click(); // an example to start from

@@ -6,8 +6,9 @@ import html
 import json
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -101,7 +102,7 @@ async def run_report(agent: ChatAgent, settings: Settings, owner: str | None, re
     error = None
     async with conv.lock:
         async for ev in agent.run_turn(conv, report["question"] + note, owner, report["language"], report["hotel"],
-                                       scheduled=True):
+                                       report["period"], scheduled=True):
             data = ev["data"]
             if ev["event"] == "text":
                 texts.append(data["text"])
@@ -227,6 +228,7 @@ class Reports:
         return sum(await asyncio.gather(*self.start_due(now)))
 
     async def _run(self, owner: str, report_id: str, now: datetime) -> bool:
+        started = monotonic()
         async with self.slots:
             try:
                 if self.is_active and not await self.is_active(owner):
@@ -242,7 +244,8 @@ class Reports:
                 log.exception("scheduled report %s failed", report_id)
                 report = self.store.report(owner, report_id)
                 again = report is not None and report["attempts"] < self.RETRIES
-                self.store.plan_report(owner, report_id, now, now.timestamp() + self.RETRY_AFTER if again else None)
+                failed = now + timedelta(seconds=monotonic() - started)  # minutes later, if it queued or timed out
+                self.store.plan_report(owner, report_id, failed, failed.timestamp() + self.RETRY_AFTER if again else None)
                 return False
             self.store.plan_report(owner, report_id, now)
             return True

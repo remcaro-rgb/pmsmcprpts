@@ -14,7 +14,7 @@ import {
 import { PERIODS, type HotelOverview, type Period } from "@/lib/home";
 import { Dictation, keyboardOnly, rememberKeyboardOnly, speechRecognition } from "@/lib/dictation";
 import { INTL_LOCALE } from "@/lib/i18n";
-import { browserTimezone, runTime, TASK_TOOLS, weekdayToday, type Report, type ReportList } from "@/lib/reports";
+import { browserTimezone, requestOf, runTime, TASK_TOOLS, weekdayToday, type Report, type ReportList } from "@/lib/reports";
 import { readSse } from "@/lib/sse";
 import type { Theme } from "@/lib/theme";
 import { MAX_FILES_PER_MESSAGE, UPLOAD_ACCEPT, uploadProblem, type Attachment } from "@/lib/uploads";
@@ -445,15 +445,17 @@ export default function Chat({
     });
   }
 
-  /** The quick action under an answer or on a document it made. */
-  function scheduleAnswer(question: string, document?: FileInfo) {
+  /** Keeps the answer at `index` as a report, or schedules it or a document it made (the quick actions). */
+  function keepAnswer(mode: "save" | "schedule", index: number, document?: FileInfo) {
+    const answer = messages[index] as AssistantMessage;
     setDialog({
-      mode: "schedule",
+      mode,
       report: null,
       draft: newDraft({
-        title: document ? document.filename.replace(/\.[a-z]+$/i, "") : question,
-        question,
-        schedule: document ? "weekly" : "daily",
+        title: document ? document.filename.replace(/\.[a-z]+$/i, "") : (messages[index - 1] as { text: string }).text.slice(0, 200),
+        question: requestOf(messages, index, t),
+        schedule: mode === "save" ? "none" : document ? "weekly" : "daily",
+        ...(answer.asked ? { asked: answer.asked } : {}),
         ...(document ? { document } : {}),
       }),
     });
@@ -484,7 +486,7 @@ export default function Chat({
           : {
               title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
               time: draft.time, timezone: draft.timezone, recipients: draft.schedule === "none" ? [] : draft.recipients,
-              hotel, language: locale,
+              ...(draft.asked ?? { hotel }), language: locale,
               ...(draft.document?.file_id ? { document: draft.document.file_id, conversation_id: conversationId } : {}),
             },
       ),
@@ -722,15 +724,12 @@ export default function Chat({
                     onFeedback={conversationId ? (v) => answerFeedback(m, v) : undefined}
                     onSave={
                       messages[i - 1]?.role === "user"
-                        ? () => {
-                            const question = (messages[i - 1] as { text: string }).text;
-                            setDialog({ mode: "save", report: null, draft: newDraft({ title: question, question, schedule: "none" }) });
-                          }
+                        ? () => keepAnswer("save", i)
                         : undefined
                     }
                     onSchedule={
                       messages[i - 1]?.role === "user" && conversationId
-                        ? (document) => scheduleAnswer((messages[i - 1] as { text: string }).text, document)
+                        ? (document) => keepAnswer("schedule", i, document)
                         : undefined
                     }
                     onOpenTasks={() => setTasksOpen(true)}

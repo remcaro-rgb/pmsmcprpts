@@ -1,3 +1,4 @@
+import asyncio
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -195,16 +196,46 @@ async def test_a_failed_run_is_tried_again_and_then_waits_for_its_next_time():
     task = store.create_report(ANN, "Daily", "q", None, "en", "daily", at="09:00", timezone="America/Bogota")
     now = datetime(2026, 12, 23, 14, 0, tzinfo=UTC)  # 09:00 in Bogota
     store.plan_report(ANN, task["id"], now - timedelta(hours=1))
-    for wait in (10, 10):  # two more tries, ten minutes apart
+    for _ in range(2):  # two more tries, ten minutes apart
         assert await reports.run_due(now) == 0
         assert store.report(ANN, task["id"])["last_status"] == "error"
-        assert await reports.run_due(now + timedelta(minutes=wait - 1)) == 0
-        now += timedelta(minutes=wait)
+        assert await reports.run_due(now + timedelta(minutes=10)) == 0  # ten since it failed, not since it was due
+        now += timedelta(minutes=11)
     assert await reports.run_due(now) == 0 and client.messages.script  # the third failure
     after = store.report(ANN, task["id"])
     assert datetime.fromtimestamp(after["next_run"], UTC) == datetime(2026, 12, 24, 14, 0, tzinfo=UTC) and sent == []
     assert await reports.run_due(datetime(2026, 12, 24, 14, 0, tzinfo=UTC)) == 1
     assert store.report(ANN, task["id"])["last_status"] == "ok" and len(sent) == 1
+
+
+async def test_a_task_runs_for_the_hotel_and_period_it_was_asked_about():
+    t, store, _, _ = tools()
+    client = FakeClient(text_reply("Fine."))
+    settings = Settings(mcp_url="unused", smtp_host="smtp.example")
+    reports = Reports(settings, store, ChatAgent(settings, client, toy_server()), messenger=t.messenger)
+    task = store.create_report(ANN, "Occupancy", "How is occupancy?", "lis", "en", "daily", period="last_month")
+    await reports.send(ANN, task)
+    system = client.messages.requests[0]["system"]
+    assert "The user has hotel LIS selected" in system and "key figures are showing last month" in system
+
+
+async def test_a_retry_waits_from_when_the_run_failed():
+    t, store, _, _ = tools()
+
+    class Slow:
+        async def run_turn(self, *args, **kwargs):
+            await asyncio.sleep(5)
+            yield {"event": "done", "data": {}}
+
+    reports = Reports(Settings(mcp_url="unused", smtp_host="smtp.example"), store, Slow(), messenger=t.messenger)
+    reports.TIMEOUT = 0.3
+    task = store.create_report(ANN, "Daily", "q", None, "en", "daily", at="09:00", timezone="America/Bogota")
+    now = datetime(2026, 12, 23, 14, 0, tzinfo=UTC)
+    store.plan_report(ANN, task["id"], now - timedelta(hours=1))
+    assert await reports.run_due(now) == 0
+    after = store.report(ANN, task["id"])
+    assert after["last_detail"] == "timeout"
+    assert after["next_run"] >= now.timestamp() + reports.TIMEOUT + reports.RETRY_AFTER
 
 
 async def test_pausing_and_resuming():

@@ -1,6 +1,7 @@
 // Saved reports and scheduled tasks (the agent's /api/reports): a question asked again on fresh
 // data, from the sidebar, or by itself every day, week or month with the answer sent by email.
 
+import type { Message } from "./chat";
 import { INTL_LOCALE, type Locale, type Messages } from "./i18n";
 
 export type Schedule = "none" | "daily" | "weekly" | "monthly";
@@ -46,6 +47,15 @@ export function recipientOf(text: string): Recipient | null {
   if (EMAIL.test(typed)) return { channel: "email", address: typed.toLowerCase() };
   const number = typed.replace(/[\s().-]/g, "").replace(/^00/, "+");
   return PHONE.test(number) ? { channel: "whatsapp", address: number } : null;
+}
+
+/** The request that gets the answer at `index` again on its own: its question and, for a follow-up
+ * ("break that down by channel"), the questions before it. */
+export function requestOf(messages: Message[], index: number, t: Messages): string {
+  const [question = "", ...before] = messages.slice(0, index).flatMap((m) => (m.role === "user" ? [m.text] : [])).reverse();
+  if (!before.length) return question;
+  const earlier = before.slice(0, 5).reverse().map((q) => `- ${q.length > 500 ? `${q.slice(0, 500)}…` : q}`);
+  return `${question}\n\n${t.taskEarlier}\n${earlier.join("\n")}`;
 }
 
 /** "Every Sunday at 9:00 PM", with the time as the rest of the site writes it. */

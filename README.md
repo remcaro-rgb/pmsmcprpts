@@ -458,7 +458,7 @@ Details:
 | `POST /api/feedback` | `{kind: "answer" \| "recommendation", ref, value: "up" \| "down" \| "done" \| null}` |
 | `GET`/`PUT /api/prefs` | The daily email: `{digest, language, hotel}`, and whether it's available |
 | `POST /api/digest/test` | Sends the signed-in user today's email now |
-| `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports and scheduled tasks: `{title, question, hotel, language, schedule: none \| daily \| weekly \| monthly, weekday, time, timezone, recipients: [{channel, address}]}`; to make a chat's document again, also `conversation_id` and `document` (its file_id). `PATCH` also takes `paused` |
+| `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports and scheduled tasks: `{title, question, hotel, period, language, schedule: none \| daily \| weekly \| monthly, weekday, time, timezone, recipients: [{channel, address}]}`; to make a chat's document again, also `conversation_id` and `document` (its file_id). `PATCH` also takes `paused` |
 | `POST /api/reports/{id}/send` | Runs a report or task and sends it now (202; it takes a minute) |
 | `GET /files/{file_id}` | Downloads a generated chart or document |
 
@@ -538,6 +538,8 @@ How they run:
 - Each task has its own time and time zone (the browser's when it was made; `PMS_DIGEST_TIME` and
   `PMS_TIMEZONE` otherwise). The agent looks for due tasks every minute and runs them as their owner,
   so they only see the owner's hotels.
+- A task made from an answer keeps the hotel and period it was asked about and, for a follow-up
+  question, the questions before it. They are in the request, where they can be edited.
 - A task made from a document keeps how it was made: the queries, charts and layout, and a copy of
   the attached template if it was filled from one. Each run makes it again with the same structure
   and current figures. A run that doesn't produce the document counts as failed.

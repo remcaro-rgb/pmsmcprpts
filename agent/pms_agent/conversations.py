@@ -96,6 +96,7 @@ REPORT_COLUMNS = {
     "document": "TEXT NOT NULL DEFAULT ''",      # JSON: how the document it makes again was made (tasks.py)
     "next_run": "REAL NOT NULL DEFAULT 0",       # epoch seconds; 0 when it isn't scheduled, or paused
     "attempts": "INTEGER NOT NULL DEFAULT 0",    # failed tries of the run that's due
+    "period": "TEXT NOT NULL DEFAULT ''",        # the website's period when it was asked (mtd...), for no dates
     "last_status": "TEXT NOT NULL DEFAULT ''",   # ok, partial or error
     "last_detail": "TEXT NOT NULL DEFAULT ''",   # who didn't get it, or why it failed
 }
@@ -324,7 +325,7 @@ class ConversationStore:
 
     REPORT_FIELDS = ("id", "title", "question", "hotel", "language", "schedule", "weekday", "time", "timezone",
                      "recipients", "paused", "document", "next_run", "attempts", "created", "last_run", "last_status",
-                     "last_detail")
+                     "last_detail", "period")
 
     def _report(self, row) -> dict[str, Any]:
         r = dict(zip(self.REPORT_FIELDS, row))
@@ -334,7 +335,7 @@ class ConversationStore:
         r["recipients"] = json.loads(r["recipients"] or "[]")
         r["paused"] = bool(r["paused"])
         r["document"] = json.loads(r["document"])["filename"] if r["document"] else None
-        for key in ("next_run", "last_run", "last_status", "last_detail"):
+        for key in ("next_run", "last_run", "last_status", "last_detail", "period"):
             r[key] = r[key] or None
         return r
 
@@ -355,7 +356,7 @@ class ConversationStore:
                       schedule: str = "none", weekday: int = 0, at: str = "",
                       recipients: "list[dict[str, str]] | None" = None, timezone: str = "",
                       document: "dict[str, Any] | None" = None,
-                      template: "tuple[str, bytes] | None" = None) -> dict[str, Any]:
+                      template: "tuple[str, bytes] | None" = None, period: str | None = None) -> dict[str, Any]:
         """`document`: how the document it repeats was made (tasks.document_recipe); `template`: the
         attached file that document was filled from (name, content), kept with the task."""
         report_id = f"rep_{secrets.token_hex(8)}"
@@ -363,9 +364,10 @@ class ConversationStore:
             self.db.execute("BEGIN")
             self.db.execute(
                 "INSERT INTO reports (id, owner, title, question, hotel, language, schedule, weekday, time, timezone,"
-                " recipients, document, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                " recipients, document, period, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (report_id, owner or "", _title(title), question, (hotel or "").upper(), language, schedule, weekday,
-                 at, timezone, json.dumps(recipients or []), json.dumps(document) if document else "", time.time()))
+                 at, timezone, json.dumps(recipients or []), json.dumps(document) if document else "",
+                 period or "", time.time()))
             if template:
                 self.db.execute("INSERT INTO report_files (report_id, filename, data) VALUES (?, ?, ?)",
                                 (report_id, *template))

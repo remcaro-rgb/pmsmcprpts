@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { messages } from "./i18n";
-import { recipientOf, runTime, scheduleText, taskOf, weekdayIndex, weekdayToday, zoneCity } from "./reports";
+import { recipientOf, requestOf, runTime, scheduleText, taskOf, weekdayIndex, weekdayToday, zoneCity } from "./reports";
 
 describe("scheduled tasks", () => {
   it("takes an email address or an international WhatsApp number", () => {
@@ -32,6 +32,17 @@ describe("scheduled tasks", () => {
     expect(zoneCity("America/Mexico_City")).toBe("Mexico City");
     expect(weekdayToday(new Date(2026, 11, 27))).toBe(6);
     expect(weekdayIndex("sunday")).toBe(6);
+  });
+
+  it("keeps the questions before a follow-up, so it makes sense on its own", () => {
+    const t = messages("en");
+    const ask = (id: string, text: string) => ({ role: "user" as const, id, text });
+    const answer = (id: string) => ({ role: "assistant" as const, id, parts: [], status: "done" as const });
+    const chat = [ask("1", "Occupancy last quarter?"), answer("2"), ask("3", "Break that down by channel"), answer("4"), ask("5", "Thanks"), answer("6")];
+    expect(requestOf(chat, 1, t)).toBe("Occupancy last quarter?");
+    expect(requestOf(chat, 3, t)).toBe(`Break that down by channel\n\n${t.taskEarlier}\n- Occupancy last quarter?`);
+    const long = [...Array.from({ length: 8 }, (_, i) => ask(`${i}`, "x".repeat(900))), answer("a")];
+    expect(requestOf(long, 8, t).length).toBeLessThan(8000);
   });
 
   it("finds the task in the assistant's tool result", () => {

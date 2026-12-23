@@ -15,6 +15,7 @@ export type ReportDraft = {
   timezone: string | null;
   recipients: Recipient[];
   document?: { file_id?: string; filename: string }; // the document a task makes again
+  asked?: { hotel: string | null; period: string }; // what the answer it comes from was about
 };
 
 /** How the window is used: keeping an answer's question as a report (emailing it is optional), or a
@@ -111,7 +112,7 @@ export default function ReportDialog({
         {mode === "save" ? (
           <div className="text-sm">
             <p className="text-stone-500">{t.reportQuestion}</p>
-            <p className="mt-1 rounded-lg bg-stone-100 px-3 py-2 dark:bg-stone-800">{value.question}</p>
+            <p className="mt-1 rounded-lg bg-stone-100 px-3 py-2 whitespace-pre-line dark:bg-stone-800">{value.question}</p>
           </div>
         ) : (
           <div className="space-y-1 text-sm">

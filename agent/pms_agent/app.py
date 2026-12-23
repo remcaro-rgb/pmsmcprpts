@@ -87,6 +87,7 @@ class NewReport(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     question: str = Field(min_length=1, max_length=8000)
     hotel: str | None = Field(default=None, pattern=HOTEL_CODE)
+    period: Period | None = None  # picked on the website when it was asked, for a question without dates
     language: Literal["en", "es"] = "en"
     schedule: Schedule = "none"
     weekday: int = Field(default=0, ge=0, le=6)
@@ -675,7 +676,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             except TaskError as e:
                 raise task_error(e, body.language) from None
         return store.create_report(user, body.title, body.question, body.hotel, body.language, body.schedule,
-                                   body.weekday, body.time or "", recipients, task_zone(body.timezone), document, template)
+                                   body.weekday, body.time or "", recipients, task_zone(body.timezone), document, template,
+                                   body.period)
 
     @app.patch("/api/reports/{report_id}")
     async def change_report(report_id: str, body: ReportChange,
@@ -783,6 +785,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
                 yield _sse("conversation", {"id": conv.id})
                 # Saved with the turn, so the attachments show again when the conversation is reopened.
                 events = [{"event": "files", "data": {"files": files}}] if files else []
+                if req.hotel or req.period:  # and what it was asked about, for the answer's own line
+                    events.append({"event": "asked", "data": {"hotel": req.hotel, "period": req.period}})
                 async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period,
                                                req.timezone):
                     events.append(ev)
