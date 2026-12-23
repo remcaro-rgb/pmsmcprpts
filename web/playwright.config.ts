@@ -105,6 +105,8 @@ function accountsServers(appDsn: string): { command: string; url?: string; port?
       url: `${agent}/api/health`,
       env: {
         PYTHONPATH: "../agent", PMS_MCP_URL: `${mcp}/mcp`, PMS_MCP_TOKEN: SERVICE_TOKEN, PMS_APP_DATABASE_URL: appDsn, PMS_ARTIFACTS_DIR: ARTIFACTS,
+        // The Admin page's AI model tab shows this key until another is saved.
+        ANTHROPIC_API_KEY: "sk-ant-e2e-server-key-0123456789-env1",
         // The Admin page's FNS import; nothing answers at FNS_BASE_URL, so "Check connection" fails.
         FNS_USER: "e2e-fns", FNS_PASSWORD: "e2e-fns-secret", FNS_SECRET_KEY: "e2e-secret-key-at-least-32-chars!", FNS_BASE_URL: "http://127.0.0.1:9",
         SMTP_HOST: "127.0.0.1", SMTP_PORT: String(SMTP_PORT), SMTP_SECURITY: "none", SMTP_FROM: "reports@accounts.test",

@@ -61,6 +61,14 @@ class FakeMessages:
     def __init__(self, script):
         self.script = list(script)
         self.requests = []
+        self.checks = []  # test questions (messages.create), answered unless `check_error` is set
+        self.check_error = None
+
+    async def create(self, **params):
+        self.checks.append(params)
+        if self.check_error:
+            raise self.check_error
+        return SimpleNamespace(content=[BetaTextBlock(type="text", text="OK")], stop_reason="end_turn")
 
     def stream(self, **params):
         self.requests.append(copy.deepcopy(params))

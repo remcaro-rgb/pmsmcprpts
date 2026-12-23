@@ -13,6 +13,7 @@ from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
+from .ai_settings import AiConfig, AiSettings
 from .config import Settings
 from .conversations import Conversation
 from .prompts import (HOTEL_PROMPT, LANGUAGE_PROMPTS, MESSAGES, PERIOD_PROMPT, PERIODS, SCHEDULED_PROMPT, SYSTEM_PROMPT,
@@ -64,7 +65,8 @@ def _error_message(e: BaseException) -> str:
         status = getattr(e, "status_code", None)
         return f"Claude API error (HTTP {status})." if status else "Claude API error. Please try again."
     if isinstance(e, TypeError) and "authentication" in str(e):
-        return "No Anthropic credentials configured: set ANTHROPIC_API_KEY for the agent service."
+        return ("No Anthropic credentials configured: set ANTHROPIC_API_KEY for the agent service, or an API key in "
+                "the Admin page.")
     return "An internal error occurred while processing the request."
 
 
@@ -102,12 +104,13 @@ def _ui_result(structured: Any) -> Any:
 
 class ChatAgent:
     def __init__(self, settings: Settings, client: anthropic.AsyncAnthropic, mcp_target: Any = None,
-                 local_tools: Any = None):
+                 ai: AiSettings | None = None, local_tools: Any = None):
         self.settings = settings
         # Tools that run here instead of on the MCP server (tasks.py): `definitions()` and
         # `async call(name, args, context)`, which raises ToolFailure.
         self.local_tools = local_tools
-        self.client = client
+        # The client, model and effort of each turn (an administrator can change them).
+        self.ai = ai or AiSettings(settings, client)
         # A URL, or an in-process MCPServer (tests).
         self.mcp_target = mcp_target or settings.mcp_url
 
@@ -118,20 +121,26 @@ class ChatAgent:
             target = streamable_http_client(target, http_client=http)
         return Client(target)
 
-    def _request(self, system: str, tools: list[dict], messages: list[dict]) -> dict[str, Any]:
+    def _request(self, ai: AiConfig, system: str, tools: list[dict], messages: list[dict]) -> dict[str, Any]:
         params: dict[str, Any] = {
-            "model": self.settings.model,
+            "model": ai.model,
             "max_tokens": self.settings.max_tokens,
             "system": system,
             "tools": tools,
             "messages": messages,
-            "thinking": {"type": "adaptive", "display": "summarized"},
-            "output_config": {"effort": self.settings.effort},
+            # Thinking blocks are only valid after the exact system prompt and tools they were made with,
+            # and both can change within a conversation (the hotel, period or language picked, a new
+            # version of the tools). Newer models refuse the whole request then; drop_block answers
+            # without those blocks instead.
+            "thinking": {"type": "adaptive", "display": "summarized",
+                         "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
+            "output_config": {"effort": ai.effort},
             "cache_control": {"type": "ephemeral"},
+            "betas": ["thinking-binding-controls-2026-08-01"],
         }
         # Haiku models have no server-side refusal fallback; the parameter would be rejected.
-        if self.settings.server_fallbacks and not self.settings.model.startswith("claude-haiku"):
-            params["betas"] = ["server-side-fallback-2026-07-01"]
+        if self.settings.server_fallbacks and not ai.model.startswith("claude-haiku"):
+            params["betas"].append("server-side-fallback-2026-07-01")
             params["fallbacks"] = "default"
         return params
 
@@ -181,6 +190,7 @@ class ChatAgent:
     async def _loop(self, conv: Conversation, mcp: Client, system: str, tools: list[dict],
                     text: dict[str, str], local: Any = None,
                     context: ToolContext | None = None) -> AsyncIterator[Event]:
+        ai = self.ai.current()  # the same for the whole turn
         json_retries = 0
         step = 0
         # Usage summed over every API request in the turn (the done event reports the turn).
@@ -188,7 +198,7 @@ class ChatAgent:
         requests = 0
         while step < self.settings.max_tool_steps:
             try:
-                async with self.client.beta.messages.stream(**self._request(system, tools, conv.messages)) as stream:
+                async with ai.client.beta.messages.stream(**self._request(ai, system, tools, conv.messages)) as stream:
                     async for ev in stream:
                         if ev.type == "text":
                             yield _event("text", text=ev.text)
@@ -224,7 +234,7 @@ class ChatAgent:
             tool_uses = [b for b in content if b["type"] == "tool_use"]
             if not tool_uses:
                 yield _event("done", stop_reason=message.stop_reason, usage=totals, requests=requests,
-                             model=getattr(message, "model", None) or self.settings.model)
+                             model=getattr(message, "model", None) or ai.model)
                 return
             if message.stop_reason == "max_tokens":
                 # A truncated tool input can parse as a valid partial object; don't run it.

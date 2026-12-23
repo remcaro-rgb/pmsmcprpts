@@ -85,6 +85,12 @@ CREATE TABLE IF NOT EXISTS prefs (
     last_sent TEXT NOT NULL DEFAULT '', -- the day the last daily email went out
     updated REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS settings (
+    name TEXT PRIMARY KEY,        -- what administrators change for everyone (ai_settings.py)
+    value TEXT NOT NULL,
+    updated REAL NOT NULL,
+    updated_by TEXT NOT NULL      -- the administrator's email
+);
 """
 
 # Columns of `reports` added since the first version (added to existing files when they're opened).
@@ -282,6 +288,25 @@ class ConversationStore:
                 (owner, int(current["digest"]), current["language"], current["hotel"] or "", current["last_sent"] or "",
                  time.time()))
         return current
+
+    def settings(self, prefix: str = "") -> dict[str, str]:
+        with self._lock:
+            rows = self.db.execute("SELECT name, value FROM settings WHERE substr(name, 1, ?) = ?",
+                                   (len(prefix), prefix)).fetchall()
+        return dict(rows)
+
+    def save_settings(self, values: dict[str, str | None], by: str) -> None:
+        """Saves these together; None removes one (back to the server's default)."""
+        with self._lock, self.db:
+            self.db.execute("BEGIN")
+            for name, value in values.items():
+                if value is None:
+                    self.db.execute("DELETE FROM settings WHERE name = ?", (name,))
+                else:
+                    self.db.execute(
+                        "INSERT INTO settings (name, value, updated, updated_by) VALUES (?, ?, ?, ?)"
+                        " ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated = excluded.updated,"
+                        " updated_by = excluded.updated_by", (name, value, time.time(), by))
 
     def subscribers(self) -> "list[tuple[str, dict[str, Any]]]":
         with self._lock:

@@ -25,6 +25,8 @@ from types import SimpleNamespace
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "agent"), str(ROOT / "mcp_server")]
 
+import anthropic  # noqa: E402
+import httpx2  # noqa: E402
 import uvicorn  # noqa: E402
 from anthropic.types.beta import BetaTextBlock, BetaThinkingBlock, BetaToolUseBlock  # noqa: E402
 
@@ -246,6 +248,16 @@ RECOMMENDATIONS_ES = {"recommendations": [
 
 
 class ScriptedMessages:
+    def __init__(self, api_key=""):
+        self.api_key = api_key
+
+    async def create(self, **params):
+        """The test question asked before AI settings are saved: a key with "refused" in it fails."""
+        if "refused" in self.api_key:
+            request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+            raise anthropic.AuthenticationError("invalid x-api-key", response=httpx2.Response(401, request=request), body=None)
+        return SimpleNamespace(content=[], stop_reason="end_turn")
+
     def stream(self, **params):
         messages = params["messages"]
         question = next(m["content"] for m in reversed(messages)
@@ -290,16 +302,21 @@ class ScriptedMessages:
         return tool_stream("get_kpis", Q3, "Last quarter relative to the business date is Q3 2026.")
 
 
+def scripted_client(api_key=""):
+    messages = ScriptedMessages(api_key)
+    return SimpleNamespace(messages=messages, beta=SimpleNamespace(messages=messages))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=8101)
     args = p.parse_args()
-    client = SimpleNamespace(beta=SimpleNamespace(messages=ScriptedMessages()))
+    client = scripted_client()
     artifacts = os.environ.get("PMS_ARTIFACTS_DIR", "/tmp/pms-artifacts-e2e")
     settings = Settings(cors_origins=[], artifacts_dir=artifacts, conversations_db=":memory:")
     if os.environ.get("PMS_MCP_URL"):
         # A separate MCP server (PMS_MCP_URL, PMS_MCP_TOKEN), e.g. with the user directory on.
-        app = create_app(settings, client)
+        app = create_app(settings, client, make_client=scripted_client)
     else:
         app = create_app(settings, client, build_server(os.environ["PMS_DATABASE_URL"], artifacts_dir=artifacts))
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")

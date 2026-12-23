@@ -331,3 +331,56 @@ test("tasks are made, changed and paused by hand, and an answer has its own quic
   await page.getByRole("dialog", { name: /Delete the task “Next 7 days”/ }).getByRole("button", { name: "Delete" }).click();
   await expect(dialog.getByTestId("task")).toHaveCount(0);
 });
+
+test("administrators choose the API key, model and effort", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  await page.goto("/admin?tab=ai");
+  const panel = page.getByTestId("ai-panel");
+  const key = panel.getByLabel("Anthropic API key");
+  const save = panel.getByRole("button", { name: "Save" });
+
+  // What the server uses today is selected; the key is masked until the eye is pressed.
+  await expect(panel.getByRole("radio")).toHaveCount(5);
+  await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
+  await expect(panel.getByRole("slider", { name: "Effort" })).toHaveAttribute("aria-valuetext", "medium");
+  await expect(key).toHaveValue("sk-ant-••••••••env1");
+  await panel.getByRole("button", { name: "Show API key" }).click();
+  await expect(key).toHaveValue("sk-ant-e2e-server-key-0123456789-env1");
+  await panel.getByRole("button", { name: "Hide API key" }).click();
+  await expect(key).toHaveValue("sk-ant-••••••••env1");
+  await expect(save).toBeDisabled();
+
+  // A key Anthropic refuses changes nothing.
+  await panel.getByRole("button", { name: "Change key" }).click();
+  await key.fill("sk-ant-refused-key-0123456789-bad1");
+  await expect(key).toHaveAttribute("type", "password");
+  await panel.getByRole("button", { name: "Show API key" }).click();
+  await expect(key).toHaveAttribute("type", "text");
+  await save.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Anthropic refused the API key. Nothing was changed." })).toBeVisible();
+
+  // One model at a time; the slider moves with the arrow keys.
+  await key.fill("sk-ant-e2e-saved-key-0123456789-new1");
+  await panel.getByText("Haiku 5.5", { exact: true }).click();
+  await panel.getByText("Opus 5.6", { exact: true }).click();
+  await expect(panel.getByRole("radio", { checked: true })).toHaveCount(1);
+  await panel.getByRole("slider", { name: "Effort" }).press("ArrowRight");
+  await save.click();
+  await expect(page.getByRole("status").filter({ hasText: "Saved. The next questions use these settings." })).toBeVisible();
+
+  // Kept after a reload.
+  await page.reload();
+  await expect(panel.getByRole("radio", { name: "Opus 5.6" })).toBeChecked();
+  await expect(panel.getByRole("slider", { name: "Effort" })).toHaveAttribute("aria-valuetext", "high");
+  await expect(key).toHaveValue("sk-ant-••••••••new1");
+  await expect(panel).toContainText("Saved here, encrypted.");
+
+  // Back to the server's settings.
+  await panel.getByRole("button", { name: "Use the server's key" }).click();
+  await panel.getByText("Sonnet 5.5").click();
+  await panel.getByRole("slider", { name: "Effort" }).press("ArrowLeft");
+  await save.click();
+  await expect(key).toHaveValue("sk-ant-••••••••env1");
+  await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
+});
