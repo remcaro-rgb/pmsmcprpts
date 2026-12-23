@@ -1,7 +1,7 @@
 // Sends a file attached in the chat to the agent, which keeps it for 24 hours and returns its id.
 // The request body is the file itself; its name is in ?filename=.
 
-import { AGENT_URL, agentHeaders } from "@/lib/agent";
+import { AGENT_URL, agentHeaders, signedOut } from "@/lib/agent";
 import { USER_HEADER } from "@/lib/auth";
 import { messages, requestLocale } from "@/lib/i18n";
 import { SlidingWindowLimiter, clientKey } from "@/lib/ratelimit";
@@ -32,13 +32,14 @@ export async function POST(req: Request): Promise<Response> {
     const query = new URLSearchParams({ filename, language: locale });
     upstream = await fetch(`${AGENT_URL}/api/uploads?${query}`, {
       method: "POST",
-      headers: agentHeaders(user, { "content-type": "application/octet-stream" }),
+      headers: agentHeaders(req.headers, { "content-type": "application/octet-stream" }),
       body,
       signal: AbortSignal.timeout(60_000),
     });
   } catch {
     return Response.json({ detail: t.serviceUnreachable }, { status: 502 });
   }
+  if (upstream.status === 401) return signedOut(req);
   return new Response(upstream.body, {
     status: upstream.status,
     headers: { "content-type": upstream.headers.get("content-type") ?? "application/json", "cache-control": "no-store" },

@@ -1,17 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Account, Hotel } from "@/lib/agent";
+import type { Account, Delivery, Hotel } from "@/lib/agent";
 import AiPanel from "./AiPanel";
 import { ConfirmDialog } from "./ConfirmDialog";
+import Copy from "./Copy";
 import FnsLog from "./FnsLog";
 import FnsPanel from "./FnsPanel";
 import { useI18n } from "./I18n";
 import { GoliattMark } from "./Logo";
+import MailPanel from "./MailPanel";
+import Modal from "./Modal";
 
-const MIN_PASSWORD = 10; // as the agent requires
 const MAX_ID = 2_147_483_647;
-const TABS = ["users", "hotels", "fns", "log", "ai"] as const;
+const TABS = ["users", "hotels", "fns", "log", "ai", "mail"] as const;
 type Tab = (typeof TABS)[number];
 
 type Form = {
@@ -20,14 +22,13 @@ type Form = {
   phone: string;
   uniqueid: string;
   notes: string;
-  password: string;
   is_admin: boolean;
   active: boolean;
   hotel_ids: number[];
 };
 
 const EMPTY: Form = {
-  name: "", email: "", phone: "", uniqueid: "", notes: "", password: "", is_admin: false, active: true, hotel_ids: [],
+  name: "", email: "", phone: "", uniqueid: "", notes: "", is_admin: false, active: true, hotel_ids: [],
 };
 
 const input =
@@ -36,9 +37,10 @@ const button = "rounded-lg border border-stone-200 px-3 py-1.5 text-sm hover:bg-
 const primary = "rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50";
 
 export default function AdminPanel({ me }: { me: Account }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [tab, setTab] = useState<Tab>("users");
   const [deleting, setDeleting] = useState<Account | null>(null);
+  const [handover, setHandover] = useState<{ name: string; delivery: Delivery } | null>(null);
 
   // The open tab is kept in the address (?tab=…), so reloading or sharing the link keeps it.
   useEffect(() => {
@@ -55,6 +57,7 @@ export default function AdminPanel({ me }: { me: Account }) {
     if (focus) document.getElementById(`tab-${key}`)?.focus();
   }
   const [users, setUsers] = useState<Account[]>([]);
+  const [passwords, setPasswords] = useState(true); // false when they sign in with an identity provider
   const [hotels, setHotels] = useState<Hotel[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -98,13 +101,29 @@ export default function AdminPanel({ me }: { me: Account }) {
 
   const load = useCallback(async () => {
     const [u, h] = await Promise.all([api("users"), api("hotels")]);
-    if (u) setUsers(u.users);
+    if (u) {
+      setUsers(u.users);
+      setPasswords(u.passwords);
+    }
     if (h) setHotels(h.hotels);
   }, [api]);
 
   useEffect(() => {
     load();
   }, [load]);
+
+  /** After a change to a user: says whether they were emailed, or shows what to hand over. */
+  async function savedUser(saved: Account & { delivery: Delivery | null }, done: string) {
+    const { delivery } = saved;
+    setNotice(delivery?.sent ? `${done} ${t.emailedTo(delivery.to)}` : done);
+    if (delivery && !delivery.sent) setHandover({ name: saved.name, delivery });
+    await load();
+  }
+  const status = (u: Account) =>
+    [
+      !u.active ? t.inactive : u.temporary_until ? t.notSignedInYet : t.active,
+      u.two_factor ? "2FA" : "",
+    ].filter(Boolean).join(" · ");
 
   const codes = (ids: number[]) =>
     hotels.filter((h) => ids.includes(h.id)).map((h) => h.code).join(", ") || t.noHotelsAssigned;
@@ -135,18 +154,19 @@ export default function AdminPanel({ me }: { me: Account }) {
             }}
             className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm -outline-offset-2 ${tab === key ? "border-accent font-medium" : "border-transparent text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"}`}
           >
-            {{ users: t.usersTab, hotels: t.hotelsTab, fns: t.fnsTab, log: t.logTab, ai: t.aiTab }[key]}
+            {{ users: t.usersTab, hotels: t.hotelsTab, fns: t.fnsTab, log: t.logTab, ai: t.aiTab, mail: t.mailTab }[key]}
           </button>
         ))}
       </div>
 
+      {/* In sight also when the button pressed is far down the page. */}
       {error && (
-        <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+        <p role="alert" className="sticky top-2 z-10 mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
         </p>
       )}
       {notice && !error && (
-        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+        <p role="status" className="sticky top-2 z-10 mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
           {notice}
         </p>
       )}
@@ -156,6 +176,8 @@ export default function AdminPanel({ me }: { me: Account }) {
         <FnsLog api={api} />
       ) : tab === "ai" ? (
         <AiPanel api={api} onNotice={setNotice} />
+      ) : tab === "mail" ? (
+        <MailPanel api={api} email={me.email} onNotice={setNotice} />
       ) : tab === "fns" ? (
         <FnsPanel api={api} onNotice={setNotice} />
       ) : tab === "users" ? (
@@ -167,14 +189,19 @@ export default function AdminPanel({ me }: { me: Account }) {
             hotels={hotels}
             onCancel={() => setEditing(null)}
             onSubmit={async (form) => {
-              const body: Partial<Form> = { ...form };
-              if (editing !== "new" && !form.password) delete body.password;
+              const body = { ...form, language: locale };
               const saved = editing === "new" ? await api("users", "POST", body) : await api(`users/${editing.id}`, "PATCH", body);
-              if (saved) {
-                setEditing(null);
-                setNotice(t.saved);
-                await load();
-              }
+              if (!saved) return;
+              setEditing(null);
+              await savedUser(saved, editing === "new" ? t.userCreated : t.saved);
+            }}
+            passwords={passwords}
+            onReset={async (what) => {
+              if (editing === "new") return;
+              const saved = await api(`users/${editing.id}/reset-${what}`, "POST", { language: locale });
+              if (!saved) return;
+              setEditing(saved); // the form stays open, with what they were changing
+              await savedUser(saved, what === "password" ? t.passwordWasReset(saved.name) : t.twoFactorWasReset(saved.name));
             }}
             onDelete={
               editing !== "new" && editing.id !== me.id
@@ -199,7 +226,7 @@ export default function AdminPanel({ me }: { me: Account }) {
                     </button>
                   </div>
                   <p className="mt-1.5 text-xs text-stone-600 dark:text-stone-400">
-                    {u.is_admin ? t.roleAdmin : t.roleUser} · {u.active ? t.active : t.inactive} · {u.is_admin ? t.allHotels : codes(u.hotel_ids)}
+                    {u.is_admin ? t.roleAdmin : t.roleUser} · {status(u)} · {u.is_admin ? t.allHotels : codes(u.hotel_ids)}
                     {u.uniqueid ? ` · ${u.uniqueid}` : ""}
                   </p>
                 </li>
@@ -226,7 +253,7 @@ export default function AdminPanel({ me }: { me: Account }) {
                       <td className="py-2 pr-3">{u.uniqueid ?? ""}</td>
                       <td className="py-2 pr-3">{u.is_admin ? t.roleAdmin : t.roleUser}</td>
                       <td className="py-2 pr-3">{u.is_admin ? t.allHotels : codes(u.hotel_ids)}</td>
-                      <td className="py-2 pr-3">{u.active ? t.active : t.inactive}</td>
+                      <td className="py-2 pr-3">{status(u)}</td>
                       <td className="py-2 text-right">
                         <button className={button} aria-label={`${t.edit} ${u.name}`} onClick={() => { setNotice(null); setEditing(u); }}>
                           {t.edit}
@@ -253,6 +280,7 @@ export default function AdminPanel({ me }: { me: Account }) {
         />
       )}
       </div>
+      {handover && <Handover {...handover} onClose={() => setHandover(null)} />}
       {deleting && (
         <ConfirmDialog
           text={t.confirmDeleteUser(deleting.name)}
@@ -270,19 +298,51 @@ export default function AdminPanel({ me }: { me: Account }) {
   );
 }
 
+/** The email couldn't be sent: why, and the temporary password to give them, this once. */
+function Handover({ name, delivery, onClose }: { name: string; delivery: Delivery; onClose: () => void }) {
+  const { t } = useI18n();
+  const password = delivery.temporary_password;
+  return (
+    <Modal label={t.notEmailedTitle(name)} onClose={onClose} className="items-end justify-center pb-[calc(0.75rem+env(safe-area-inset-bottom))] sm:items-center">
+      <div className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 text-sm shadow-2xl dark:bg-stone-900">
+        <h2 className="text-base font-semibold">{t.notEmailedTitle(name)}</h2>
+        <p>{delivery.problem}</p>
+        {password ? (
+          <>
+            <p>{t.handOver}</p>
+            <p className="flex flex-wrap items-center gap-2">
+              <code data-testid="temporary-password" className="rounded bg-stone-100 px-3 py-1.5 font-mono text-base dark:bg-stone-800">{password}</code>
+              <Copy text={password} />
+            </p>
+          </>
+        ) : (
+          <p>{t.tellThem}</p>
+        )}
+        <div className="flex justify-end">
+          <button autoFocus onClick={onClose} className={primary}>{t.close}</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
 function UserForm({
   user,
   me,
   hotels,
+  passwords,
   onCancel,
   onSubmit,
+  onReset,
   onDelete,
 }: {
   user: Account | null;
   me: Account;
   hotels: Hotel[];
+  passwords: boolean;
   onCancel: () => void;
   onSubmit: (form: Form) => Promise<void>;
+  onReset: (what: "password" | "two-factor") => Promise<void>;
   onDelete?: () => void;
 }) {
   const { t } = useI18n();
@@ -290,7 +350,7 @@ function UserForm({
     user
       ? {
           name: user.name, email: user.email, phone: user.phone ?? "", uniqueid: user.uniqueid ?? "",
-          notes: user.notes ?? "", password: "", is_admin: user.is_admin, active: user.active, hotel_ids: user.hotel_ids,
+          notes: user.notes ?? "", is_admin: user.is_admin, active: user.active, hotel_ids: user.hotel_ids,
         }
       : EMPTY,
   );
@@ -298,6 +358,7 @@ function UserForm({
   const [errors, setErrors] = useState<Partial<Record<keyof Form, string>>>({});
   const [dirty, setDirty] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [resetting, setResetting] = useState<"password" | "two-factor" | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
   const self = user?.id === me.id;
   const set = <K extends keyof Form>(key: K, value: Form[K]) => {
@@ -320,8 +381,6 @@ function UserForm({
     if (!form.name.trim()) found.name = t.fieldRequired;
     if (!form.email.trim()) found.email = t.fieldRequired;
     else if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim())) found.email = t.emailInvalid;
-    if (!user && !form.password) found.password = t.fieldRequired;
-    else if (form.password && form.password.length < MIN_PASSWORD) found.password = t.passwordTooShort(MIN_PASSWORD);
     return found;
   }
 
@@ -380,23 +439,7 @@ function UserForm({
         <span className="font-medium">{t.fieldNotes}</span>
         <textarea name="notes" value={form.notes} onChange={(e) => set("notes", e.target.value)} rows={3} maxLength={2000} className={input} />
       </label>
-      <label className="block text-sm">
-        <span className="font-medium">{user ? t.newPasswordLabel : t.fieldPassword}</span>
-        <input
-          name="password"
-          type="password"
-          autoComplete="new-password"
-          value={form.password}
-          onChange={(e) => set("password", e.target.value)}
-          required={!user}
-          minLength={MIN_PASSWORD}
-          maxLength={200}
-          className={`${input} ${errors.password ? "border-red-600 dark:border-red-500" : ""}`}
-          {...invalidProps("password", "password-hint")}
-        />
-        {fieldError("password")}
-        <span id="password-hint" className="mt-1 block text-xs text-stone-500">{t.passwordHint(MIN_PASSWORD)}</span>
-      </label>
+      {!user && <p className="rounded-lg bg-stone-100 px-3 py-2 text-sm dark:bg-stone-900">{!form.active ? t.inactiveHint : passwords ? t.welcomeHint : t.welcomeHintProvider}</p>}
 
       <fieldset className="text-sm">
         <legend className="font-medium">{t.roleLabel}</legend>
@@ -440,8 +483,21 @@ function UserForm({
         )}
       </fieldset>
 
+      {user && !self && passwords && user.active && (
+        <fieldset className="text-sm">
+          <legend className="font-medium">{t.signInSection}</legend>
+          <p className="mt-1 text-xs text-stone-600 dark:text-stone-400">{user.two_factor ? t.twoFactorTurnedOn : t.twoFactorTurnedOff}</p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button type="button" disabled={busy} onClick={() => setResetting("password")} className={button}>{t.resetPassword}</button>
+            {user.two_factor && (
+              <button type="button" disabled={busy} onClick={() => setResetting("two-factor")} className={button}>{t.resetTwoFactor}</button>
+            )}
+          </div>
+        </fieldset>
+      )}
+
       <div className="flex flex-wrap gap-2">
-        <button type="submit" disabled={busy} className={primary}>{t.save}</button>
+        <button type="submit" disabled={busy} className={primary}>{busy ? t.savingPassword : user || !form.active ? t.save : t.createUser}</button>
         <button type="button" onClick={() => (dirty ? setLeaving(true) : onCancel())} className={button}>{t.cancel}</button>
         {onDelete && (
           <button
@@ -453,6 +509,18 @@ function UserForm({
           </button>
         )}
       </div>
+      {resetting && user && (
+        <ConfirmDialog
+          text={resetting === "password" ? t.confirmResetPassword(user.name) : t.confirmResetTwoFactor(user.name)}
+          confirmLabel={resetting === "password" ? t.resetPassword : t.resetTwoFactor}
+          onClose={() => setResetting(null)}
+          onConfirm={async () => {
+            setBusy(true);
+            await onReset(resetting);
+            setBusy(false);
+          }}
+        />
+      )}
       {leaving && (
         <ConfirmDialog text={t.discardChanges} confirmLabel={t.discard} onClose={() => setLeaving(false)} onConfirm={onCancel} />
       )}

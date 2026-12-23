@@ -330,7 +330,7 @@ async def test_admin_api():
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as http:
         try:
             await http.post("/api/admin/users", headers=as_admin, json={
-                "name": "Ann", "email": f"ann-{tag}@agent.test", "password": "ann-password-1"})
+                "name": "Ann", "email": f"ann-{tag}@agent.test"})
             as_ann = {"x-pms-user": f"ann-{tag}@agent.test"}
             r = await http.post("/api/chat", headers=as_ann, json={"message": "Hi", "hotel": "LIS"})
             assert "Hello from the env." in r.text

@@ -1,7 +1,7 @@
 // Proxies chat requests to the agent service and streams its server-sent events back,
 // so the browser only talks to this origin.
 
-import { AGENT_URL, agentHeaders } from "@/lib/agent";
+import { AGENT_URL, agentHeaders, signedOut } from "@/lib/agent";
 import { USER_HEADER } from "@/lib/auth";
 import { messages, requestLocale } from "@/lib/i18n";
 import { SlidingWindowLimiter, clientKey, parseLimit } from "@/lib/ratelimit";
@@ -36,7 +36,7 @@ export async function POST(req: Request): Promise<Response> {
   try {
     upstream = await fetch(`${AGENT_URL}/api/chat`, {
       method: "POST",
-      headers: agentHeaders(user, { "content-type": "application/json" }),
+      headers: agentHeaders(req.headers, { "content-type": "application/json" }),
       body,
       // Aborting the browser request closes the agent stream, which discards the turn.
       signal: req.signal,
@@ -44,6 +44,7 @@ export async function POST(req: Request): Promise<Response> {
   } catch {
     return Response.json({ detail: t.serviceUnreachable }, { status: 502 });
   }
+  if (upstream.status === 401) return signedOut(req);
   return new Response(upstream.body, {
     status: upstream.status,
     headers: {

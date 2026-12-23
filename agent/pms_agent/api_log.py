@@ -53,7 +53,7 @@ PREVIEW_CHARS = 300  # of the request and the reply, in the list; the whole text
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS api_calls (
     id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,           -- chat, task, recommendations, test or check
+    kind TEXT NOT NULL,           -- chat, task, recommendations, email_design, test or check
     owner TEXT NOT NULL,          -- the user's email
     hotel TEXT NOT NULL,          -- code of the hotel picked, or '' for all of them
     model TEXT NOT NULL,          -- the one that answered, else the one asked

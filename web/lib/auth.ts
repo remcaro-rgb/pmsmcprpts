@@ -8,7 +8,9 @@ import { EncryptJWT, jwtDecrypt } from "jose";
 
 export const SESSION_COOKIE = "pms_session";
 export const LOGIN_COOKIE = "pms_login";
+export const STEP_COOKIE = "pms_step";
 export const USER_HEADER = "x-pms-user";
+export const SESSION_HEADER = "x-pms-session";
 const SESSION_HOURS = 12;
 const LOGIN_MINUTES = 10;
 
@@ -121,7 +123,8 @@ export async function unseal<T>(secret: string, purpose: string, token: string |
 export const sessionTtl = SESSION_HOURS * 3600;
 export const loginTtl = LOGIN_MINUTES * 60;
 
-export type Session = { email: string };
+/** `v` (password mode) names the account's session the agent gave: a new password ends it. */
+export type Session = { email: string; v?: string };
 export type PendingLogin = { state: string; nonce: string; verifier: string; returnTo: string };
 
 /** Only same-site relative paths, so the login can't bounce users to another site. */

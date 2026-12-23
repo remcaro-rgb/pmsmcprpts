@@ -283,6 +283,12 @@ class ConversationStore:
         digest, language, hotel, last_sent = row or (0, "en", "", "")
         return {"digest": bool(digest), "language": language, "hotel": hotel or None, "last_sent": last_sent or None}
 
+    def language(self, owner: str) -> str | None:
+        """The one the user saved with their preferences, if they did."""
+        with self._lock:
+            row = self.db.execute("SELECT language FROM prefs WHERE owner = ?", (owner,)).fetchone()
+        return row[0] if row else None
+
     def set_prefs(self, owner: str, **changes: Any) -> dict[str, Any]:
         """Changes some of digest, language, hotel and last_sent."""
         current = self.prefs(owner)

@@ -63,18 +63,41 @@ class User:
     has_password: bool
     hotel_ids: list[int]
     created_at: datetime
+    temporary_until: datetime | None  # the password is a temporary one, to change on sign-in, until then
+    two_factor: bool
+    session_version: int  # goes up with each new password
+
+    @property
+    def session(self) -> str:
+        """Kept in the sessions the website opens: one with another value ended with a new password."""
+        return f"{self.id}.{self.session_version}"
 
     def public(self) -> dict[str, Any]:
-        return {**asdict(self), "created_at": self.created_at.isoformat()}
+        shown = {k: v for k, v in asdict(self).items() if k != "session_version"}
+        return {**shown, "created_at": self.created_at.isoformat(),
+                "temporary_until": self.temporary_until.isoformat() if self.temporary_until else None}
 
 
 USER_SQL = """
 SELECT u.id, u.uniqueid, u.name, u.email, u.phone, u.notes, u.is_admin, u.active,
-       u.password_hash IS NOT NULL AS has_password, u.created_at,
-       coalesce(array_agg(uh.hotel_id ORDER BY uh.hotel_id) FILTER (WHERE uh.hotel_id IS NOT NULL), '{}')
+       u.password_hash IS NOT NULL AS has_password, u.created_at, {security},
+       coalesce(array_agg(uh.hotel_id ORDER BY uh.hotel_id) FILTER (WHERE uh.hotel_id IS NOT NULL), '{{}}')
          AS hotel_ids
-FROM app.users u LEFT JOIN app.user_hotels uh ON uh.user_id = u.id
+FROM app.users u LEFT JOIN app.user_hotels uh ON uh.user_id = u.id {join}
+WHERE {where} GROUP BY u.id{group}
 """
+SECURITY = {
+    "security": "s.temporary_until, s.totp_secret IS NOT NULL AS two_factor, coalesce(s.session_version, 0) AS session_version",
+    "join": "LEFT JOIN app.user_security s ON s.user_id = u.id", "group": ", s.user_id"}
+# A database whose 05_users.sh is from before temporary passwords and 2FA: people still sign in.
+NO_SECURITY = {"security": "NULL::timestamptz AS temporary_until, false AS two_factor, 0 AS session_version",
+               "join": "", "group": ""}
+NEW_PASSWORD = """
+INSERT INTO app.user_security AS s (user_id, temporary_until, session_version) VALUES (%s, %s, 1)
+ON CONFLICT (user_id) DO UPDATE SET temporary_until = excluded.temporary_until, session_version = s.session_version + 1
+"""
+OLD_DATABASE = ("The database needs an update first. On the server, run: "
+                "docker compose exec -T db bash < db/init/05_users.sh")
 
 # Unique constraints -> the field the administrator has to change.
 UNIQUE_FIELDS = {"users_email_key": "email", "users_uniqueid_key": "uniqueid",
@@ -96,6 +119,7 @@ class UserDirectory:
                                          kwargs={"row_factory": dict_row})
         self._opened = False
         self._open_lock: asyncio.Lock | None = None
+        self._up_to_date = False
 
     async def _ensure_pool(self) -> AsyncConnectionPool:
         if not self._opened:
@@ -122,8 +146,23 @@ class UserDirectory:
     def _user(row: dict) -> User:
         return User(**row)
 
+    async def _has_security(self, conn) -> bool:
+        if not self._up_to_date:
+            row = await (await conn.execute("SELECT to_regclass('app.user_security') IS NOT NULL AS found")).fetchone()
+            self._up_to_date = row["found"]
+        return self._up_to_date
+
+    async def up_to_date(self) -> bool:
+        """Whether the database has what temporary passwords, password resets and 2FA need."""
+        async with self._connect() as conn:
+            return await self._has_security(conn)
+
+    async def _select(self, conn, where: str, params: tuple = ()):
+        parts = SECURITY if await self._has_security(conn) else NO_SECURITY
+        return await conn.execute(USER_SQL.format(where=where, **parts), params)
+
     async def _one(self, conn, where: str, params: tuple) -> User | None:
-        row = await (await conn.execute(f"{USER_SQL} WHERE {where} GROUP BY u.id", params)).fetchone()
+        row = await (await self._select(conn, where, params)).fetchone()
         return self._user(row) if row else None
 
     async def get_by_email(self, email: str) -> User | None:
@@ -142,6 +181,11 @@ class UserDirectory:
                 "SELECT id FROM app.users WHERE email = lower(%s) OR uniqueid = %s", (login, login))).fetchone()
             return int(row["id"]) if row else None
 
+    async def has_password(self, user_id: int, password: str) -> bool:
+        async with self._connect() as conn:
+            row = await (await conn.execute("SELECT password_hash FROM app.users WHERE id = %s", (user_id,))).fetchone()
+        return await asyncio.to_thread(check_password, password, row["password_hash"] if row else None)
+
     async def verify(self, login: str, password: str) -> User | None:
         """The active user with this email or unique ID and password, else None."""
         login = login.strip()
@@ -157,31 +201,53 @@ class UserDirectory:
 
     async def list_users(self) -> list[User]:
         async with self._connect() as conn:
-            rows = await (await conn.execute(f"{USER_SQL} GROUP BY u.id ORDER BY lower(u.name), u.id")).fetchall()
-            return [self._user(r) for r in rows]
+            rows = await (await self._select(conn, "true")).fetchall()
+            return sorted((self._user(r) for r in rows), key=lambda u: (u.name.lower(), u.id))
 
-    async def create(self, data: dict[str, Any]) -> User:
+    async def create(self, data: dict[str, Any], password: str | None = None,
+                     temporary_until: datetime | None = None) -> User:
+        """Without a password they can only sign in with the identity provider (WEB_AUTH=oidc)."""
         data = {k: _clean(v) for k, v in data.items()}
-        password = data.pop("password", None)
         hotel_ids = data.pop("hotel_ids", None) or []
-        if not password:
-            raise UserError("Set a password.")
         values = {k: data.get(k) for k in USER_FIELDS if data.get(k) is not None}
         values["email"] = (values.get("email") or "").lower()
-        values["password_hash"] = await asyncio.to_thread(hash_password, password)
+        values["password_hash"] = await asyncio.to_thread(hash_password, password) if password else None
         async with self._connect() as conn:
+            if temporary_until and not await self._has_security(conn):
+                raise UserError(OLD_DATABASE, 409)
             async with self._errors(), conn.transaction():
                 cols = ", ".join(values)
                 row = await (await conn.execute(
                     f"INSERT INTO app.users ({cols}) VALUES ({', '.join(['%s'] * len(values))}) RETURNING id",
                     tuple(values.values()))).fetchone()
                 await self._set_hotels(conn, row["id"], hotel_ids)
+                if temporary_until:
+                    await conn.execute("INSERT INTO app.user_security (user_id, temporary_until) VALUES (%s, %s)",
+                                       (row["id"], temporary_until))
             return await self._one(conn, "u.id = %s", (row["id"],))
+
+    async def set_password(self, user_id: int, password: str, temporary_until: datetime | None = None,
+                           session: str | None = None) -> User | None:
+        """A new password, theirs or a temporary one. It ends their open sessions and any link they
+        asked for to choose one. None if there's no such account, or its `session` is no longer that one."""
+        password_hash = await asyncio.to_thread(hash_password, password)
+        async with self._connect() as conn:
+            if not await self._has_security(conn):
+                raise UserError(OLD_DATABASE, 409)
+            async with conn.transaction():
+                await conn.execute("SELECT 1 FROM app.users WHERE id = %s FOR UPDATE", (user_id,))
+                current = await self._one(conn, "u.id = %s", (user_id,))
+                if current is None or session not in (None, current.session):
+                    return None
+                await conn.execute("UPDATE app.users SET password_hash = %s, updated_at = now() WHERE id = %s",
+                                   (password_hash, user_id))
+                await conn.execute(NEW_PASSWORD, (user_id, temporary_until))
+                await conn.execute("DELETE FROM app.password_resets WHERE user_id = %s", (user_id,))
+            return await self._one(conn, "u.id = %s", (user_id,))
 
     async def update(self, user_id: int, data: dict[str, Any], acting_admin: str) -> User:
         """Change only the fields given. Keeps at least one active administrator."""
         data = {k: _clean(v) for k, v in data.items()}
-        password = data.pop("password", None)
         hotel_ids = data.pop("hotel_ids", None)
         values = {k: data[k] for k in USER_FIELDS if k in data}
         if "email" in values:
@@ -193,8 +259,6 @@ class UserDirectory:
         for flag in ("is_admin", "active"):
             if flag in values and values[flag] is None:
                 values.pop(flag)
-        if password:
-            values["password_hash"] = await asyncio.to_thread(hash_password, password)
         async with self._connect() as conn:
             async with self._errors(), conn.transaction():
                 current = await self._one(conn, "u.id = %s", (user_id,))
@@ -212,6 +276,9 @@ class UserDirectory:
                                        (*values.values(), user_id))
                 if hotel_ids is not None:
                     await self._set_hotels(conn, user_id, hotel_ids)
+                if values.get("email", current.email) != current.email and await self._has_security(conn):
+                    # A link sent to the address they no longer have.
+                    await conn.execute("DELETE FROM app.password_resets WHERE user_id = %s", (user_id,))
             return await self._one(conn, "u.id = %s", (user_id,))
 
     async def delete(self, user_id: int, acting_admin: str) -> None:
@@ -251,11 +318,13 @@ class UserDirectory:
         pw_hash = await asyncio.to_thread(hash_password, password)
         async with self._connect() as conn:
             async with self._errors(), conn.transaction():
-                await conn.execute(
+                row = await (await conn.execute(
                     "INSERT INTO app.users (name, email, password_hash, is_admin, active) VALUES (%s, %s, %s, true, true) "
                     "ON CONFLICT (email) DO UPDATE SET name = excluded.name, password_hash = excluded.password_hash, "
-                    "is_admin = true, active = true, updated_at = now()",
-                    (name.strip(), email, pw_hash))
+                    "is_admin = true, active = true, updated_at = now() RETURNING id",
+                    (name.strip(), email, pw_hash))).fetchone()
+                if await self._has_security(conn):
+                    await conn.execute(NEW_PASSWORD, (row["id"], None))
             return await self._one(conn, "u.email = %s", (email,))
 
     @staticmethod

@@ -32,9 +32,11 @@ class Settings:
     # The user directory (db/init/05_users.sh), as the pms_app role. When set, the website's users
     # sign in with these accounts, administrators manage them, and chat requires an active user.
     app_database_url: str | None = field(default_factory=lambda: os.environ.get("PMS_APP_DATABASE_URL") or None)
+    # How the website signs people in: "password", or "oidc" for accounts without a password here.
+    web_auth: str = field(default_factory=lambda: (os.environ.get("WEB_AUTH") or "").strip().strip("\"'").strip().lower())
     # Hotels imported from FNSrooms (fns_hotels.py, the Admin page's FNS import): the FNS account of
     # the hotels without their own, and the key their own accounts' passwords are encrypted with
-    # (the same in the fns-sync service). That key also encrypts the Claude API key saved there.
+    # (the same in the fns-sync service). That key also encrypts the Claude and Resend API keys saved there.
     fns_user: str = field(default_factory=lambda: os.environ.get("FNS_USER") or "")
     fns_password: str = field(default_factory=lambda: os.environ.get("FNS_PASSWORD") or "", repr=False)
     fns_secret_key: str = field(default_factory=lambda: os.environ.get("FNS_SECRET_KEY") or "", repr=False)
@@ -43,8 +45,9 @@ class Settings:
     api_log_days: int = field(default_factory=lambda: int(os.environ.get("PMS_API_LOG_DAYS") or "365"))
     # When the day's recommendations are made again (the hotels' time zone).
     timezone: str = field(default_factory=lambda: os.environ.get("PMS_TIMEZONE", "UTC"))
-    # The daily email (digest.py): sent through this SMTP server at PMS_DIGEST_TIME (PMS_TIMEZONE)
-    # to the users who turn it on. Off without SMTP_HOST.
+    # The daily email (digest.py) goes out at PMS_DIGEST_TIME (PMS_TIMEZONE) to the users who turn it
+    # on. It and the scheduled tasks are sent through this SMTP server, until an administrator sets
+    # up Resend in the Admin page (mailer.py). Off without either.
     smtp_host: str | None = field(default_factory=lambda: os.environ.get("SMTP_HOST") or None)
     smtp_port: int = field(default_factory=lambda: int(os.environ.get("SMTP_PORT") or "587"))
     smtp_user: str | None = field(default_factory=lambda: os.environ.get("SMTP_USER") or None)

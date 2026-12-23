@@ -381,6 +381,30 @@ def google(request: httpx2.Request) -> httpx2.Response:
                            headers={"content-disposition": "attachment; filename=\"Budget 2026.xlsx\""})
 
 
+def redesigned(message: str, spanish: bool) -> dict:
+    """What set_email_design gets: the design in the message, with a dark blue header in the middle."""
+    design = json.loads(message.split("<current_design>")[1].split("</current_design>")[0])
+    for block in design["blocks"]:
+        if block["type"] in ("logo", "title"):
+            block.update(align="center", background="#0B2545")
+    return {"design": design, "note": "El encabezado ahora es azul oscuro, con el logo en el centro." if spanish
+            else "The header is dark blue now, with the logo in the center."}
+
+
+def resend(request: httpx2.Request) -> httpx2.Response:
+    """Resend, for the Admin page's notification settings: a key with "refused" in it fails, only
+    accounts.test is verified, and the emails end up as <n>.json in E2E_MAIL_FOLDER."""
+    if "refused" in request.headers["authorization"]:
+        return httpx2.Response(401, json={"statusCode": 401, "name": "validation_error", "message": "API key is invalid"})
+    if request.url.path == "/domains":
+        return httpx2.Response(200, json={"data": [{"name": "accounts.test", "status": "verified"}]})
+    folder = Path(os.environ["E2E_MAIL_FOLDER"])
+    name = f"{len(list(folder.glob('*.json'))) + 1}.json"
+    (folder / "email.part").write_bytes(request.content)
+    (folder / "email.part").rename(folder / name)  # whole, or not there yet
+    return httpx2.Response(200, json={"id": name})
+
+
 class ScriptedMessages:
     def __init__(self, api_key=""):
         self.api_key = api_key
@@ -424,6 +448,8 @@ class ScriptedMessages:
             model, effort = params["model"], params["output_config"]["effort"]
             return text_stream(f"Confirmado: modelo {model} con esfuerzo {effort}." if spanish
                                else f"Confirmed: model {model} at {effort} effort.")
+        if any(t["name"] == "set_email_design" for t in params["tools"]):
+            return tool_stream("set_email_design", redesigned(messages[0]["content"], spanish), "Changing the header.")
         if any(t["name"] == "give_recommendations" for t in params["tools"]):
             return tool_stream("give_recommendations", RECOMMENDATIONS_ES if spanish else RECOMMENDATIONS,
                                "Picking today's recommendations.")
@@ -470,7 +496,8 @@ def main():
     settings = Settings(cors_origins=[], artifacts_dir=artifacts, conversations_db=":memory:")
     if os.environ.get("PMS_MCP_URL"):
         # A separate MCP server (PMS_MCP_URL, PMS_MCP_TOKEN), e.g. with the user directory on.
-        app = create_app(settings, client, google_transport=httpx2.MockTransport(google), make_client=scripted_client)
+        app = create_app(settings, client, google_transport=httpx2.MockTransport(google), make_client=scripted_client,
+                         resend_transport=httpx2.MockTransport(resend))
     else:
         app = create_app(settings, client, build_server(os.environ["PMS_DATABASE_URL"], artifacts_dir=artifacts),
                          google_transport=httpx2.MockTransport(google))

@@ -1,4 +1,4 @@
-"""Sending a message to a person on a channel: email (SMTP) or WhatsApp.
+"""Sending a message to a person on a channel: email (mailer.py) or WhatsApp.
 
 Scheduled reports go through `Messenger.send`. WhatsApp has no real provider yet: the default,
 "simulated", only logs what it would send and keeps it in `outbox`. To send for real, write a class
@@ -6,13 +6,12 @@ with `async send(to, text, files)` (to: +E.164 number; files: (filename, mime, b
 PROVIDERS and set PMS_WHATSAPP_PROVIDER to its name; nothing else changes.
 """
 
-import asyncio
 import logging
 import re
 from typing import Any, Protocol
 
 from .config import Settings
-from .digest import send_email
+from .mailer import Mailer
 
 log = logging.getLogger(__name__)
 
@@ -59,11 +58,11 @@ PROVIDERS = {"simulated": SimulatedWhatsApp}
 
 
 class Messenger:
-    """Sends through each channel: `email_sender` replaces send_email (tests)."""
+    """Sends through each channel."""
 
-    def __init__(self, settings: Settings, email_sender=None, whatsapp: WhatsAppProvider | None = None):
+    def __init__(self, settings: Settings, mailer: Mailer | None = None, whatsapp: WhatsAppProvider | None = None):
         self.settings = settings
-        self.email_sender = email_sender
+        self.mailer = mailer or Mailer(settings)
         if whatsapp is None:
             if settings.whatsapp_provider not in PROVIDERS:
                 raise ValueError(f"Unknown PMS_WHATSAPP_PROVIDER {settings.whatsapp_provider!r}; "
@@ -72,7 +71,7 @@ class Messenger:
         self.whatsapp = whatsapp
 
     def available(self, channel: str) -> bool:
-        return bool(self.settings.smtp_host) if channel == "email" else channel == "whatsapp"
+        return self.mailer.available if channel == "email" else channel == "whatsapp"
 
     @property
     def simulated(self) -> bool:
@@ -82,7 +81,7 @@ class Messenger:
     async def send(self, channel: str, to: str, subject: str, text: str, html: str,
                    files: "list[tuple[str, str, bytes]]") -> None:
         if channel == "email":
-            await asyncio.to_thread(self.email_sender or send_email, self.settings, to, subject, text, html, files)
+            await self.mailer.send(to, subject, text, html, files)
         elif channel == "whatsapp":
             await self.whatsapp.send(to, text, files)
         else:
