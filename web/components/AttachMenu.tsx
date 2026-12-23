@@ -8,9 +8,11 @@ import { useI18n } from "./I18n";
 export default function AttachMenu({
   onUpload,
   onGoogle,
+  onProblem,
 }: {
   onUpload: () => void;
   onGoogle: (url: string) => Promise<string | null>; // why it can't be attached, or null when it is
+  onProblem: (message: string) => void; // the same, when the panel was closed meanwhile
 }) {
   const { t } = useI18n();
   const id = useId();
@@ -20,6 +22,8 @@ export default function AttachMenu({
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const isOpen = useRef(open);
+  isOpen.current = open;
 
   useEffect(() => {
     if (!open) return;
@@ -40,11 +44,11 @@ export default function AttachMenu({
     setError(null);
     const problem = await onGoogle(url.trim());
     setAdding(false);
-    setError(problem);
-    if (!problem) {
-      setUrl("");
-      close();
-    }
+    if (!problem) setUrl("");
+    if (!isOpen.current) {
+      if (problem) onProblem(problem);
+    } else if (problem) setError(problem);
+    else close();
   }
 
   return (

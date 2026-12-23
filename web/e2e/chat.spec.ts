@@ -577,6 +577,31 @@ test("pictures and Google files can be attached from the paperclip", async ({ pa
   await expect(page.getByTestId("assistant-message")).toContainText("I can see your picture.");
 });
 
+test("a message waits for the Google file being added to it", async ({ page }) => {
+  await open(page);
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route("**/api/uploads/google", async (route) => {
+    await held;
+    await route.continue();
+  });
+  const pending = page.getByTestId("pending-file");
+  const send = page.getByRole("button", { name: "Send" });
+  await page.getByRole("button", { name: "Attach a file" }).click();
+  const link = page.getByLabel("Google Docs, Sheets or Slides link");
+  await link.fill("https://docs.google.com/spreadsheets/d/private-file-0123456789/edit");
+  await link.press("Enter");
+  await expect(pending).toContainText("Google file");
+  await page.getByLabel("Message").click(); // the panel closes
+  await expect(link).toHaveCount(0);
+  await page.getByLabel("Message").fill("What does it say?");
+  await expect(send).toBeDisabled();
+  answer();
+  await expect(page.getByRole("status")).toContainText("private");
+  await expect(pending).toHaveCount(0);
+  await expect(send).toBeEnabled();
+});
+
 test("a Google link in a message is attached to it", async ({ page }) => {
   await open(page);
   await page.getByLabel("Message").fill("Fill this template https://docs.google.com/spreadsheets/d/shared-file-0123456789/edit");

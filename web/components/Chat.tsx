@@ -303,17 +303,26 @@ export default function Chat({
   /** Attaches a copy of a Google file, from its link. Returns why it can't be, or null. */
   async function attachGoogle(url: string): Promise<string | null> {
     if (pending.length >= MAX_FILES_PER_MESSAGE) return t.uploadTooMany(MAX_FILES_PER_MESSAGE);
+    // In the list from the start, like an upload: the message waits for it, and it takes its place.
+    const key = crypto.randomUUID();
+    const drop = () => setPending((p) => p.filter((f) => f.key !== key));
+    setPending((p) => [...p, { key, name: t.googleCopy, size: 0 }]);
     try {
       const r = await fetch("/api/uploads/google", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ url }),
       });
-      if (!r.ok) return httpErrorMessage(r.status, await r.text(), { ...t, requestFailed: () => t.uploadFailed });
+      if (!r.ok) {
+        const problem = httpErrorMessage(r.status, await r.text(), { ...t, requestFailed: () => t.uploadFailed });
+        drop();
+        return problem;
+      }
       const file: Attachment = await r.json();
-      setPending((p) => [...p, { key: file.file_id, name: file.filename, size: file.size, file }]);
+      setPending((p) => p.map((f) => (f.key === key ? { key, name: file.filename, size: file.size, file } : f)));
       return null;
     } catch {
+      drop();
       return t.uploadFailed;
     }
   }
@@ -763,7 +772,7 @@ export default function Chat({
                 e.target.value = ""; // the same file can be picked again
               }}
             />
-            <AttachMenu onUpload={() => fileInputRef.current?.click()} onGoogle={attachGoogle} />
+            <AttachMenu onUpload={() => fileInputRef.current?.click()} onGoogle={attachGoogle} onProblem={flash} />
             <textarea
               ref={inputRef}
               value={input}
