@@ -3,16 +3,16 @@
 import { useState } from "react";
 import { change, longDate, mediumDate, money, pct, pp, stamp, trend, type HotelOverview, type Period } from "@/lib/home";
 import type { StarterCategory } from "@/lib/i18n";
-import { Sparkline } from "./Icons";
 import { useI18n } from "./I18n";
 import Recommendations from "./Recommendations";
+import StatTile, { type Tone } from "./StatTile";
 
 type Tile = {
   key: string;
   label: string;
   value: string;
   sub: string | null;
-  tone: "up" | "down" | "flat";
+  tone: Tone;
   series?: (number | null)[];
   ask: string;
   wide?: boolean; // two columns on tablets and up, last on phones (so the rest pair up)
@@ -56,7 +56,6 @@ function KpiGrid({ hotel, stale, onAsk }: { hotel: HotelOverview; stale: boolean
       tone: "flat", series: hotel.series.occupancy_next_30, ask: t.kpiAsk.next30(h),
     },
   ];
-  const badge = { up: "bg-green-50 text-green-700 dark:bg-green-950 dark:text-green-400", down: "bg-red-50 text-red-700 dark:bg-red-950 dark:text-red-400", flat: "bg-stone-100 text-stone-600 dark:bg-stone-800 dark:text-stone-300" };
   return (
     <ul
       className={`grid grid-cols-2 gap-2 transition-opacity sm:grid-cols-4 sm:gap-2.5 ${stale ? "opacity-60" : ""}`}
@@ -66,20 +65,7 @@ function KpiGrid({ hotel, stale, onAsk }: { hotel: HotelOverview; stale: boolean
     >
       {tiles.map((k) => (
         <li key={k.key} className={k.wide ? "order-last col-span-2 sm:order-none" : undefined}>
-          <button
-            onClick={() => onAsk(k.ask)}
-            title={k.ask}
-            className="flex h-full w-full flex-col items-start gap-0.5 rounded-2xl border border-stone-200 bg-white px-3 py-2.5 text-left hover:border-blue-300 dark:border-stone-800 dark:bg-stone-900 dark:hover:border-blue-800"
-          >
-            <span className="w-full truncate text-xs font-medium text-stone-500">{k.label}</span>
-            <span className="whitespace-nowrap text-lg font-bold tracking-tight tabular-nums sm:text-xl">{k.value}</span>
-            {k.sub && <span className={`rounded-md px-1.5 py-0.5 text-xs font-semibold ${badge[k.tone]}`}>{k.sub}</span>}
-            {k.series && (
-              <span className="hidden w-full sm:block">
-                <Sparkline values={k.series} tone={k.tone === "flat" ? "flat" : k.tone} />
-              </span>
-            )}
-          </button>
+          <StatTile label={k.label} value={k.value} note={k.sub} tone={k.tone} series={k.series} title={k.ask} onSelect={() => onAsk(k.ask)} />
         </li>
       ))}
     </ul>

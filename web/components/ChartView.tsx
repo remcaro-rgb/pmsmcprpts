@@ -2,6 +2,7 @@
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { fileUrl, type ChartPayload, type FileInfo, type LegacyChart } from "@/lib/chat";
+import FiguresTable from "./FiguresTable";
 import Modal from "./Modal";
 import { useI18n } from "./I18n";
 import { Icon } from "./Icons";
@@ -62,38 +63,6 @@ function VegaChart({ chart, onError }: { chart: ChartPayload; onError: () => voi
   }, [chart, dark, onError]);
 
   return <div ref={ref} className="w-full [&_svg]:max-w-full" data-testid="chart-canvas" role="figure" aria-label={chart.title} />;
-}
-
-function DataTable({ table }: { table: ChartPayload["table"] }) {
-  return (
-    <div className="max-h-72 overflow-auto border-t border-black/5 dark:border-white/5">
-      <table className="w-full text-sm">
-        <thead className="sticky top-0 bg-stone-100 dark:bg-stone-900">
-          <tr>
-            {table.columns.map((c, i) => (
-              <th
-                key={i}
-                className={`px-3 py-1.5 font-medium text-stone-600 dark:text-stone-300 ${table.numeric[i] ? "text-right" : "text-left"}`}
-              >
-                {c}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="tabular-nums">
-          {table.rows.map((row, r) => (
-            <tr key={r} className="border-t border-black/5 dark:border-white/5">
-              {row.map((cell, i) => (
-                <td key={i} className={`whitespace-nowrap px-3 py-1 ${table.numeric[i] ? "text-right" : ""}`}>
-                  {cell}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
-  );
 }
 
 function ChartView({ chart, file }: { chart: ChartPayload | LegacyChart; file: FileInfo | null }) {
@@ -192,12 +161,12 @@ function ChartView({ chart, file }: { chart: ChartPayload | LegacyChart; file: F
               </button>
             </div>
             <VegaChart chart={vega} onError={onError} />
-            <DataTable table={vega.table} />
+            <FiguresTable table={vega.table} className="border-t border-black/5 dark:border-white/5" />
           </div>
         </Modal>
       )}
 
-      {vega && showData && <DataTable table={vega.table} />}
+      {vega && showData && <FiguresTable table={vega.table} className="border-t border-black/5 dark:border-white/5" />}
     </figure>
   );
 }

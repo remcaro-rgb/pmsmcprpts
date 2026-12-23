@@ -1,9 +1,10 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { memo, useEffect, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { answerText, chartOf, fileOf, splitSuggestions, type AssistantMessage, type FileInfo, type ToolPart, type Usage } from "@/lib/chat";
+import { answerText, chartOf, fileOf, isShown, splitSuggestions, type AssistantMessage, type FileInfo, type ToolPart, type Usage } from "@/lib/chat";
 import type { Messages } from "@/lib/i18n";
 import { taskOf } from "@/lib/reports";
 import ArtifactCard from "./ArtifactCard";
@@ -13,6 +14,9 @@ import { Icon } from "./Icons";
 import Chevron from "./Chevron";
 import TaskCard from "./TaskCard";
 import ToolCard from "./ToolCard";
+
+// CopilotKit, which draws the interfaces, is loaded with the first one.
+const GeneratedSurface = dynamic(() => import("./GeneratedSurface"), { ssr: false });
 
 // Charts and files arrive through tool results; images written into the answer text are invented
 // paths (or outside URLs), so they are dropped.
@@ -180,7 +184,7 @@ function AssistantMessageView({
   const streaming = message.status === "streaming";
   const last = message.parts[message.parts.length - 1];
   const tools = message.parts.filter((p): p is ToolPart => p.kind === "tool");
-  const hasSteps = message.parts.some((p) => p.kind !== "text");
+  const hasSteps = message.parts.some((p) => p.kind === "thinking" || p.kind === "tool");
   let suggestions: string[] = [];
   let document: FileInfo | undefined; // the last one this answer made
   let scheduled = false; // it's about a task already
@@ -189,6 +193,13 @@ function AssistantMessageView({
   // tool calls) are folded away below.
   const content = message.parts.map((part, i) => {
     if (part.kind === "thinking") return null;
+    if (part.kind === "interface") {
+      return isShown(part, message) ? (
+        <div key={part.id} data-testid="interface">
+          <GeneratedSurface content={part.content} onAsk={onAsk} />
+        </div>
+      ) : null;
+    }
     if (part.kind === "tool") {
       const chart = part.status === "done" ? chartOf(part.result) : null;
       const file = part.status === "done" ? fileOf(part.result) : null;

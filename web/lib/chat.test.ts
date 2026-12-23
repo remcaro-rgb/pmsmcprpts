@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, chartOf, groupConversations, splitSuggestions, httpErrorMessage, isTableResult, messagesFromSaved, shortDate, type AssistantMessage } from "./chat";
+import { answerText, applyEvent, chartOf, groupConversations, isShown, splitSuggestions, httpErrorMessage, isTableResult, messagesFromSaved, shortDate, type AssistantMessage } from "./chat";
 
 const empty = (): AssistantMessage => ({ role: "assistant", id: "a1", parts: [], status: "streaming" });
 
@@ -41,6 +41,33 @@ describe("applyEvent", () => {
   it("records refusals and errors", () => {
     expect(run([["refusal", { message: "Declined." }]])).toMatchObject({ status: "refused", error: "Declined." });
     expect(run([["error", { message: "Boom" }]])).toMatchObject({ status: "error", error: "Boom" });
+  });
+});
+
+describe("interfaces", () => {
+  const ui = (surfaceId: string, status: string, operations: number) => ["ui", {
+    id: `genui:${surfaceId}`, activityType: "generative-ui-surface",
+    content: { surfaceId, target: "chat", catalogId: "goliatt/genui@1", operations: Array(operations).fill({ version: "1.0" }), status, rejected: [] },
+  }] as [string, unknown];
+  const shown = (m: AssistantMessage) => m.parts.flatMap((p) => (p.kind === "interface" && isShown(p, m) ? [p.id] : []));
+
+  it("grow in place, each event with all of it", () => {
+    const m = run([ui("a", "streaming", 1), ui("a", "streaming", 2), ["text", { text: "Up." }], ui("a", "ready", 3)]);
+    expect(m.parts.map((p) => p.kind)).toEqual(["interface", "text"]);
+    expect(m.parts[0]).toMatchObject({ id: "genui:a", content: { status: "ready" } });
+    expect(answerText(m)).toBe("Up.");
+  });
+
+  it("show while they are written, and not when they failed or were cut off", () => {
+    expect(shown(run([ui("a", "streaming", 1)]))).toEqual([]);
+    const writing = run([ui("a", "error", 0), ui("b", "streaming", 2)]);
+    expect(shown(writing)).toEqual(["genui:b"]);
+    expect(shown({ ...writing, status: "stopped" })).toEqual([]);
+    expect(shown({ ...applyEvent(writing, { event: ui("b", "ready", 3)[0], data: ui("b", "ready", 3)[1] }), status: "done" })).toEqual(["genui:b"]);
+  });
+
+  it("of a kind this version doesn't know are left out", () => {
+    expect(run([["ui", { id: "x", activityType: "other", content: {} }]]).parts).toEqual([]);
   });
 });
 

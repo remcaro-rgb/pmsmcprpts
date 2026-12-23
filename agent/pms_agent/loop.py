@@ -13,11 +13,12 @@ from mcp.client import Client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
+from . import genui
 from .ai_settings import AiConfig, AiSettings
 from .config import Settings
 from .conversations import Conversation
-from .prompts import (HOTEL_PROMPT, LANGUAGE_PROMPTS, MESSAGES, PERIOD_PROMPT, PERIODS, SCHEDULED_PROMPT, SYSTEM_PROMPT,
-                      TASKS_PROMPT)
+from .prompts import (HOTEL_PROMPT, INTERFACE_PROMPT, LANGUAGE_PROMPTS, MESSAGES, PERIOD_PROMPT, PERIODS,
+                      SCHEDULED_PROMPT, SYSTEM_PROMPT, TASKS_PROMPT)
 
 log = logging.getLogger(__name__)
 
@@ -152,7 +153,8 @@ class ChatAgent:
                        scheduled: bool = False) -> AsyncIterator[Event]:
         """Run one user turn, yielding UI events. The caller must hold conv.lock.
 
-        `scheduled`: a scheduled task running by itself, which can't schedule or change others.
+        `scheduled`: a scheduled task running by itself, which can't schedule or change others, and
+        whose answer is a message, with no interface to draw.
 
         History is only kept when the turn completes; on refusal, error or disconnect it is
         rolled back to where the turn started (only the tail is removed, never earlier turns).
@@ -169,7 +171,9 @@ class ChatAgent:
                     local = self.local_tools if user and not scheduled else None
                     if local:
                         tools += local.definitions()
-                    system = (SYSTEM_PROMPT + LANGUAGE_PROMPTS[language]
+                    if not scheduled:
+                        tools.append({**genui.TOOL, "eager_input_streaming": True})
+                    system = (SYSTEM_PROMPT + ("" if scheduled else INTERFACE_PROMPT) + LANGUAGE_PROMPTS[language]
                               + ("\n" + mcp.instructions if mcp.instructions else "")
                               + (HOTEL_PROMPT.format(hotel=hotel.upper()) if hotel else "")
                               + (PERIOD_PROMPT.format(period=PERIODS.get(period, period)) if period else "")
@@ -200,6 +204,7 @@ class ChatAgent:
         requests = 0
         while step < self.settings.max_tool_steps:
             try:
+                drawing, drawn = None, 0  # the interface being written, and how much of it was sent
                 async with ai.client.beta.messages.stream(**self._request(ai, system, tools, conv.messages)) as stream:
                     async for ev in stream:
                         if ev.type == "text":
@@ -208,6 +213,13 @@ class ChatAgent:
                             yield _event("thinking", text=ev.thinking)
                         elif ev.type == "content_block_start" and ev.content_block.type == "tool_use":
                             yield _event("tool_start", id=ev.content_block.id, name=ev.content_block.name)
+                            drawing, drawn = (ev.content_block.id if ev.content_block.name == genui.NAME else None), 0
+                        elif ev.type == "input_json" and drawing:
+                            # Each component shows as soon as it's written.
+                            event = genui.surface_event(drawing, ev.snapshot, "streaming")
+                            if (size := len(event["data"]["content"]["operations"])) > drawn:
+                                drawn = size
+                                yield event
                     message = await stream.get_final_message()
                 json_retries = 0
                 requests += 1
@@ -244,11 +256,14 @@ class ChatAgent:
                 return
 
             for b in tool_uses:
-                yield _event("tool_call", id=b["id"], name=b["name"], input=b["input"])
+                # An interface's input is what its `ui` event draws.
+                yield _event("tool_call", id=b["id"], name=b["name"], input={} if b["name"] == genui.NAME else b["input"])
             results = await asyncio.gather(*(self._call_tool(mcp, b, local, context) for b in tool_uses))
             for b, (result, ui) in zip(tool_uses, results):
-                yield _event("tool_result", id=b["id"], name=b["name"], is_error=result.get("is_error", False),
-                             result=ui)
+                failed = result.get("is_error", False)
+                if b["name"] == genui.NAME:
+                    yield genui.surface_event(b["id"], b["input"], "error" if failed else "ready")
+                yield _event("tool_result", id=b["id"], name=b["name"], is_error=failed, result=ui)
             # All results for one assistant turn go back in a single user message.
             conv.messages.append({"role": "user", "content": [r for r, _ in results]})
             step += 1
@@ -263,6 +278,10 @@ class ChatAgent:
         if not isinstance(args, dict):
             text = json.dumps({"INVALID_JSON": json.dumps(args)})
             return {"type": "tool_result", "tool_use_id": block["id"], "is_error": True, "content": text}, text
+        if block["name"] == genui.NAME:
+            text, error = genui.call(args)
+            tool_result = {"type": "tool_result", "tool_use_id": block["id"], "content": text}
+            return ({**tool_result, "is_error": True} if error else tool_result), text
         if local and block["name"] in {t["name"] for t in local.definitions()}:
             try:
                 value = await local.call(block["name"], args, context)

@@ -22,8 +22,8 @@ const ARTIFACTS = "/tmp/pms-artifacts-accounts-e2e"; // files its MCP server mak
 const SERVICE_TOKEN = "e2e-service-token-0123456789abcdef0123";
 export const ACCOUNTS_ADMIN = { email: "admin@accounts.test", password: "admin-password-e2e" };
 // Chat messages the test site takes per client in 10 minutes: room for every chat test's messages
-// (chat.spec.ts sends about 20), with the last test going over it on purpose.
-export const CHAT_LIMIT = 30;
+// (chat.spec.ts sends about 30), with the last test going over it on purpose.
+export const CHAT_LIMIT = 40;
 
 export default defineConfig({
   testDir: "e2e",

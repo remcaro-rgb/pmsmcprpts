@@ -9,6 +9,7 @@ PMS_APP_DATABASE_URL turns on user accounts, as in the real agent.
 The stand-in picks a plan from keywords in the question, runs its tool steps (each step's input
 is built from earlier real results), then answers. Keywords: "refuse" -> refusal, "slow" -> a
 slowly streamed answer (to test Stop), "chart", "excel", "deck", "report" -> document flows,
+"dashboard", "compare dates" -> an interface drawn in the chat, "broken" -> one with a mistake first,
 "template", "picture" -> read the attached file, "channel" -> run_sql on v_channel_mix, "every day"
 or "every Sunday" -> schedule_task (with the last document made in the conversation, if any), anything
 else -> get_kpis for last quarter.
@@ -30,6 +31,7 @@ import anthropic  # noqa: E402
 import httpx2  # noqa: E402
 import uvicorn  # noqa: E402
 from anthropic.types.beta import BetaTextBlock, BetaThinkingBlock, BetaToolUseBlock  # noqa: E402
+from jiter import from_json  # noqa: E402
 
 from pms_agent.app import create_app  # noqa: E402
 from pms_agent.config import Settings  # noqa: E402
@@ -77,6 +79,14 @@ def text_stream(text, delay=0.02, size=12):
                           [SimpleNamespace(type="text", text=p) for p in pieces], delay)
 
 
+def written(tool_input, size=120):
+    """The events of a tool's input arriving in pieces, as the SDK's stream gives them."""
+    text = json.dumps(tool_input)
+    for end in range(size, len(text), size):
+        yield SimpleNamespace(type="input_json", partial_json=text[end - size:end],
+                              snapshot=from_json(text[:end].encode(), partial_mode=True))
+
+
 def tool_stream(name, tool_input, thinking):
     tool_id = f"toolu_{abs(hash((name, json.dumps(tool_input)))) % 10**8}"
     content = [BetaThinkingBlock(type="thinking", thinking=thinking, signature="sig"),
@@ -84,6 +94,8 @@ def tool_stream(name, tool_input, thinking):
     events = [SimpleNamespace(type="thinking", thinking=thinking),
               SimpleNamespace(type="content_block_start",
                               content_block=SimpleNamespace(type="tool_use", id=tool_id, name=name))]
+    if name == "show_interface":
+        return ScriptedStream(content, "tool_use", [*events, *written(tool_input)], 0.03)
     return ScriptedStream(content, "tool_use", events, 0.05)
 
 
@@ -119,11 +131,78 @@ def answer_from(result: dict, spanish: bool = False) -> str:
             "result):\n\n" + "\n".join(lines) + SUGGESTIONS)
 
 
+def by_name(result: dict) -> list[dict]:
+    return [dict(zip([c["name"] for c in result["columns"]], row)) for row in result["rows"]]
+
+
+def ask(name: str, message: str, **context) -> dict:
+    return {"event": {"name": name, "userMessage": message, **({"context": context} if context else {})}}
+
+
+def dashboard(r) -> dict:
+    """What show_interface gets for a dashboard: the last twelve months, then the last quarter by hotel."""
+    months, hotels = by_name(r[0]), by_name(r[1])
+    first, last = months[0], months[-1]
+    change = (last["occupancy"] - first["occupancy"]) * 100
+    return {"components": [
+        {"id": "root", "component": "Column", "gap": 3, "children": ["title", "dates", "tiles", "trend", "hotels", "next", "more"]},
+        {"id": "title", "component": "Title", "text": "Performance of all hotels"},
+        {"id": "dates", "component": "Caption", "text": "1 October 2025 to 30 September 2026"},
+        {"id": "tiles", "component": "Grid", "columns": 3, "gap": 2, "children": ["occupancy", "adr", "revpar"]},
+        {"id": "occupancy", "component": "StatTile", "label": "Occupancy · last month", "value": f"{last['occupancy'] * 100:.1f}%",
+         "note": f"{change:+.1f} pp vs first month", "tone": "up" if change > 0 else "down",
+         "series": [m["occupancy"] for m in months], "onSelect": ask("channels", "Which channels bring the most bookings?")},
+        {"id": "adr", "component": "StatTile", "label": "ADR · last month", "value": f"€{last['adr']:,.0f}", "series": [m["adr"] for m in months]},
+        {"id": "revpar", "component": "StatTile", "label": "RevPAR · last month", "value": f"€{last['revpar']:,.0f}", "series": [m["revpar"] for m in months]},
+        {"id": "trend", "component": "Chart", "chartType": "line", "title": "Occupancy by month", "xKey": "month", "format": "percent",
+         "series": [{"key": "occupancy", "label": "Occupancy"}],
+         "data": [{"month": str(m["period"])[:10], "occupancy": m["occupancy"]} for m in months]},
+        {"id": "hotels", "component": "DataTable", "title": "Last quarter by hotel", "currency": "EUR",
+         "columns": [{"key": "hotel", "label": "Hotel"}, {"key": "occupancy", "label": "Occupancy", "format": "percent"},
+                     {"key": "adr", "label": "ADR", "format": "money"}, {"key": "revenue", "label": "Room revenue", "format": "money"}],
+         "rows": [{"hotel": h["hotel_code"], "occupancy": h["occupancy"], "adr": h["adr"], "revenue": h["room_revenue"]} for h in hotels]},
+        {"id": "next", "component": "RecommendationCard", "title": "Look at the quietest hotel first",
+         "detail": "It has the most rooms left to sell.", "impact": "Occupancy", "kind": "money",
+         "onAsk": ask("quietest", "Which hotel has the lowest occupancy?")},
+        {"id": "more", "component": "Row", "gap": 2, "children": ["cancellations"]},
+        {"id": "cancellations", "component": "Button", "label": "See cancellations by channel",
+         "onClick": ask("cancellations", "Which booking channels have the highest cancellation rates this year?")},
+    ]}
+
+
+COMPARE_FORM = {
+    "data": {"hotel": "LIS", "measure": "occupancy", "from": "2026-07-01"},
+    "components": [
+        {"id": "root", "component": "Card", "children": ["form"]},
+        {"id": "form", "component": "Form", "label": "Comparison", "gap": 3, "children": ["title", "hotel", "from", "measure", "note", "send"],
+         "onSubmit": ask("compare", "Compare these dates with last year", Hotel={"@path": "/hotel"}, From={"@path": "/from"},
+                         Measure={"@path": "/measure"}, Note={"@path": "/note"})},
+        {"id": "title", "component": "Title", "text": "What should I compare?"},
+        {"id": "hotel", "component": "HotelPicker", "label": "Hotel", "value": {"@path": "/hotel"},
+         "hotels": [{"code": "LIS", "name": "Lisbon"}, {"code": "BCN", "name": "Barcelona"}]},
+        {"id": "from", "component": "DateTimeInput", "label": "From", "value": {"@path": "/from"}},
+        {"id": "measure", "component": "SegmentedControl", "label": "Measure", "value": {"@path": "/measure"},
+         "options": [{"value": "occupancy", "label": "Occupancy"}, {"value": "adr", "label": "ADR"}]},
+        {"id": "note", "component": "TextField", "label": "Note", "value": {"@path": "/note"}},
+        {"id": "send", "component": "Button", "label": "Compare", "submit": True, "variant": "primary"},
+    ],
+}
+BROKEN = {"components": [{"id": "root", "component": "Column", "children": ["globe"]}, {"id": "globe", "component": "Globe"}]}
+FIXED = {"components": [{"id": "root", "component": "Column", "children": ["tile"]},
+                        {"id": "tile", "component": "StatTile", "label": "Hotels", "value": "3"}]}
+
 MONTHLY = {"start": "2025-10-01", "end": "2026-09-30", "granularity": "month"}
 Q3 = {"start": "2026-07-01", "end": "2026-09-30", "granularity": "quarter"}
 
 # Each plan: tool steps (functions of earlier results -> (tool, input)), then a closing text.
 PLANS = {
+    "dashboard": ([
+        lambda r: ("get_kpis", {**MONTHLY, "by_hotel": False}),
+        lambda r: ("get_kpis", Q3),
+        lambda r: ("show_interface", dashboard(r)),
+    ], "Occupancy and rates moved together over the last twelve months." + SUGGESTIONS),
+    "compare dates": ([lambda r: ("show_interface", COMPARE_FORM)], "Tell me what to compare."),
+    "broken": ([lambda r: ("show_interface", FIXED)], "The group has three hotels."),
     "trend": ([
         lambda r: ("get_kpis", {**MONTHLY, "by_hotel": False}),
         lambda r: ("make_chart", {"dataset_id": r[0]["dataset_id"], "chart_type": "bar", "x": "period",
@@ -180,8 +259,11 @@ ATTACHED: dict[str, str] = {}  # the file attached to the question being answere
 
 # Spanish versions for when the system prompt asks for Latin American Spanish: keywords that pick
 # each plan, closing texts, and the titles the plans give their documents.
-KEYWORDS_ES = {"template": "plantilla", "picture": "imagen", "trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
+KEYWORDS_ES = {"dashboard": "tablero", "compare dates": "comparar fechas", "broken": "con error", "template": "plantilla", "picture": "imagen", "trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
 CLOSINGS_ES = {
+    "dashboard": "La ocupación y las tarifas se movieron juntas en los últimos doce meses.",
+    "compare dates": "Dime qué comparar.",
+    "broken": "El grupo tiene tres hoteles.",
     "template": "Llené tu plantilla con las cifras del T3 2026 de los tres hoteles.",
     "picture": "Puedo ver tu imagen.",
     "trend": "Ocupación mensual con su línea de tendencia y el ADR en el eje derecho.",
@@ -209,7 +291,8 @@ def to_spanish(value):
 
 def result_json(content):
     """The JSON of a tool result, which comes with pictures when the tool read an image."""
-    return json.loads(content if isinstance(content, str) else content[0]["text"])
+    text = content if isinstance(content, str) else content[0]["text"]
+    return json.loads(text) if text.startswith("{") else text
 
 
 def turn_results(messages):
@@ -285,6 +368,10 @@ class ScriptedMessages:
         if attached:
             ATTACHED["file_id"] = attached.group(1)
         last = messages[-1]
+        if "broken" in question and isinstance(last["content"], str):  # the mistake comes back as an error
+            return tool_stream("show_interface", BROKEN, "Drawing it.")
+        if "broken" in question and last["content"][0].get("is_error"):
+            return tool_stream("show_interface", FIXED, "Fixing it.")
         if isinstance(last["content"], list) and any(b.get("is_error") for b in last["content"]):
             return text_stream("The tool failed: " + last["content"][0]["content"])
         results = turn_results(messages)
