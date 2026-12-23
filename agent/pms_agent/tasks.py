@@ -238,7 +238,8 @@ class TaskTools:
             except ValueError as e:
                 raise TaskError(str(e), "task_recipient", address=address) from None
             if check and not self.messenger.available(channel):
-                raise TaskError("Email isn't set up on this server (SMTP), so tasks can't be sent by email.", "no_digest")
+                raise TaskError("Email isn't set up on this server (an administrator does it in the Admin page, under "
+                                "Notification settings), so tasks can't be sent by email.", "no_digest")
             entry = {"channel": channel, "address": address}
             if entry not in out:
                 out.append(entry)

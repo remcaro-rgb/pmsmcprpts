@@ -17,12 +17,14 @@ type Prefs = { digest: boolean; digest_available: boolean; digest_time: string }
 export default function UserMenu({
   name,
   user,
+  hasPassword,
   isAdmin,
   hotel,
   theme: initialTheme,
 }: {
   name: string | null;
   user: string | null; // signed-in email; null when sign-in is off
+  hasPassword: boolean; // they sign in with one here, not with an identity provider
   isAdmin: boolean;
   hotel: string | null; // the hotel picked in the header, for the daily email
   theme: Theme;
@@ -136,6 +138,11 @@ export default function UserMenu({
               <button onClick={sendTest} className={`${item} text-blue-700 dark:text-blue-300`}>{t.sendTest}</button>
               {note && <p className="px-3 pb-1 text-xs text-stone-500" role="status">{note}</p>}
             </div>
+          )}
+          {hasPassword && (
+            <a href="/account" className={item}>
+              {t.accountTitle}
+            </a>
           )}
           {isAdmin && (
             <a href="/admin" className={item}>

@@ -6,6 +6,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import {
   SESSION_COOKIE,
+  SESSION_HEADER,
   USER_HEADER,
   authConfig,
   isAllowed,
@@ -27,6 +28,7 @@ export async function proxy(req: NextRequest): Promise<Response> {
   // Never trust internal identity or service-token headers sent by the browser.
   const headers = new Headers(req.headers);
   headers.delete(USER_HEADER);
+  headers.delete(SESSION_HEADER);
   headers.delete(AGENT_TOKEN_HEADER);
 
   let auth: AuthConfig | null;
@@ -61,15 +63,17 @@ export async function proxy(req: NextRequest): Promise<Response> {
     ? await unseal<Session>(auth.secret, ACCESS_PURPOSE, bearer)
     : await unseal<Session>(auth.secret, "session", req.cookies.get(SESSION_COOKIE)?.value);
   // Re-check the allowlist so removing someone takes effect without waiting for their cookie to expire.
-  if (!session?.email || !isAllowed(auth, session.email)) {
+  const passwords = auth.mode === "password";
+  if (!session?.email || !isAllowed(auth, session.email) || (passwords && !session.v)) {
     if (pathname.startsWith("/api/")) {
       return Response.json({ detail: messages(requestLocale(req)).signInToContinue }, { status: 401 });
     }
-    const login = new URL(auth.mode === "password" ? "/login" : "/auth/login", siteOrigin(auth, req));
+    const login = new URL(passwords ? "/login" : "/auth/login", siteOrigin(auth, req));
     login.searchParams.set("returnTo", pathname + search);
     return NextResponse.redirect(login);
   }
   headers.set(USER_HEADER, session.email);
+  if (passwords) headers.set(SESSION_HEADER, session.v!); // the agent refuses it once a new password ended it
   return NextResponse.next({ request: { headers } });
 }
 

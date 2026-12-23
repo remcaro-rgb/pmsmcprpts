@@ -490,6 +490,10 @@ Details:
 | `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports and scheduled tasks: `{title, question, hotel, period, language, schedule: none \| daily \| weekly \| monthly, weekday, time, timezone, recipients: [{channel, address}]}`; to make a chat's document again, also `conversation_id` and `document` (its file_id). `PATCH` also takes `paused` |
 | `GET`/`PATCH /api/admin/ai` | Administrators: the model, effort and API key in use (masked), and the choices; `{model?, effort?, api_key?}` changes them (`api_key: ""` goes back to the `.env`'s) |
 | `POST /api/admin/ai/key` | Administrators: the API key in use, in full (logged) |
+| `GET`/`PATCH /api/admin/mail` | Administrators: how emails are sent (Resend's key masked) and their design; `{api_key?, from_name?, from_address?}` changes the first (`api_key: ""` removes it) |
+| `PATCH /api/admin/mail/design` | Administrators: saves the design of the emails: `{design}` |
+| `POST /api/admin/mail/preview`, `/test` | Administrators: an example email in a design, as HTML or sent: `{design, kind: daily \| task, language, to?}` |
+| `POST /api/admin/mail/redesign` | Administrators: a design changed by Claude, not saved: `{design, instruction, language}` gives `{design, note}` |
 | `POST /api/admin/ai/test` | Administrators: asks Claude a short question with the settings in use, or with the `{model?, effort?, api_key?}` sent, which aren't saved: `{ok, model, answered_by, effort, reply, error, seconds, tokens, cost}` |
 | `GET /api/admin/ai/calls`, `GET /api/admin/ai/calls/{id}` | Administrators: the [log of API calls](#api-call-log), a page at a time (`page`, `size`, `sort`, `desc` and a filter for each column), and one call with its whole question and answer |
 | `POST /api/reports/{id}/send` | Runs a report or task and sends it now (202; it takes a minute) |
@@ -580,8 +584,8 @@ makes it a scheduled task.
 ### Scheduled tasks ("Programar tareas")
 
 A task asks the assistant for something every day, every week on one weekday, or on the 1st of every
-month, and sends the answer with its charts and files attached. Tasks need sign-in and email (the
-SMTP settings below). There are three ways to make one:
+month, and sends the answer with its charts and files attached. Tasks need sign-in and email
+([Notification settings](#notification-settings) or the SMTP settings below). There are three ways to make one:
 
 - **In the chat:** "Envía a mi correo todos los días un informe de la ocupación de los 7 días
   siguientes", or, after the assistant made a presentation, "Envíame esta presentación actualizada
@@ -612,8 +616,9 @@ message. To send for real, add a class with `async send(to, text, files)` to `PR
 
 ### Daily email
 
-With an SMTP server set in `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,
-`SMTP_FROM`, `SMTP_SECURITY`), signed-in users can turn on "Daily email" in the account menu. Every
+With Resend set up in the Admin page ([Notification settings](#notification-settings)) or an SMTP
+server in `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`,
+`SMTP_SECURITY`), signed-in users can turn on "Daily email" in the account menu. Every
 morning at `PMS_DIGEST_TIME` (default 07:00, in `PMS_TIMEZONE`) each of them gets their hotel's key
 figures, alerts (occupancy 5 points or more below last year, ADR 5% or revenue 10% below) and the
 day's recommendations, with a button back to the site (`WEB_PUBLIC_URL`). "Send me one now" in the
@@ -771,8 +776,8 @@ The model's queries run as `pms_readonly`, which can't read the accounts (schema
 who it is acting for.
 
 Each account has a name, email, phone, notes, unique ID (optional, your organisation's ID; it can be
-used to sign in instead of the email) and password (10+ characters, stored as a scrypt hash), plus
-whether it is an administrator and active. Hotels have an Alojamiento ID and a PMS ID, also edited
+used to sign in instead of the email) and password (10+ characters, chosen by its owner and stored as
+a scrypt hash), plus whether it is an administrator and active. Hotels have an Alojamiento ID and a PMS ID, also edited
 in the Admin page.
 
 1. In `.env` (each secret from `openssl rand -hex 32`):
@@ -785,8 +790,10 @@ in the Admin page.
    PMS_APP_DATABASE_URL=postgresql://pms_app:<PMS_APP_PASSWORD>@db:5432/pms
    ```
 
-2. `docker compose up -d --build`. A database created before accounts existed needs the script
-   once (it adds the tables, the hotel IDs and the `pms_app` login, and is safe to re-run):
+2. `docker compose up -d --build`. A database created before accounts existed, or before temporary
+   passwords and 2FA, needs the script once (it adds the tables, the hotel IDs and the `pms_app` login,
+   and is safe to re-run; `scripts/deploy_ubuntu.sh` does it). Until then people sign in as before, and
+   the Admin page asks for it when a user is created:
 
    ```bash
    docker compose exec -T db bash < db/init/05_users.sh
@@ -800,12 +807,36 @@ in the Admin page.
    ```bash
    docker compose exec agent python -m pms_agent.admin create-admin --email you@example.com --name "Your Name"
    docker compose exec agent python -m pms_agent.admin list
+   docker compose exec agent python -m pms_agent.admin disable-2fa --email you@example.com   # phone and codes lost
    ```
 
 4. Sign in at http://localhost:5050 and open **Admin** in the header to add users, tick their
    hotels, deactivate or delete them, and set the hotels' IDs.
 
-Sign-in failures are limited (10 per login and 20 per browser address per 15 minutes). Admin
+**Passwords and 2FA** (with `WEB_AUTH=password`). The emails need [Notification
+settings](#notification-settings) or SMTP, and `WEB_PUBLIC_URL`, where their buttons go:
+
+- **A new user** gets a welcome email with a temporary password (random, good for 7 days). Signing in
+  with it asks for one of their own first. Nobody types a password in the Admin page. If the email can't
+  be sent, the administrator sees the temporary password once, to hand it over.
+- **"Forgot your password?"** emails a link that works once, for one hour. The page says the same
+  whether the account exists or not, and an account gets at most 3 links an hour.
+- **Account security**, in the account menu, changes the password and turns two-step verification (2FA)
+  on and off: the 6-digit codes (TOTP) of Google Authenticator, Microsoft Authenticator, 1Password and
+  others. Turning it on gives 10 recovery codes, each good for one sign-in, which can also turn 2FA off
+  when the phone is lost. It needs `FNS_SECRET_KEY`, which encrypts the app's key; if that changes, only
+  recovery codes work.
+- **Administrators** can reset a user's password (a new temporary one, by email) and turn off their 2FA,
+  under **Edit**. Not their own: that takes their password and codes, or the commands above.
+- Every change to a password or to 2FA is emailed to the account's owner. A new password ends the
+  account's other sessions at once.
+
+The code is in `agent/pms_agent/security.py` (temporary passwords, links, 2FA), `accounts.py` (what is
+done and who is told), `account_mails.py` (the emails) and `web/lib/sign-in.ts` (the steps of the
+sign-in).
+
+Sign-in failures are limited (10 per login and 20 per browser address per 15 minutes, and 5 codes per
+account). Admin
 rights and the active flag are checked against the database on every request, so changes apply at
 once, even to people already signed in. Administrators can't remove their own admin access or
 delete themselves, and there is always at least one active administrator. Accounts also work with
@@ -884,9 +915,10 @@ daily recommendations and the scheduled reports.
 #### API call log
 
 Below the settings, **API call log** lists every question sent to Claude: from the chat, the scheduled
-tasks, the daily recommendations, the tests and the check made when settings are saved. Its columns
-(user, hotel, request, failed, reply, date and time of the request and of the answer, duration, tokens
-and estimated cost) can all be sorted and filtered, and a line opens to the whole question and answer.
+tasks, the daily recommendations, the email designs, the tests and the check made when settings are
+saved. Its columns (user, hotel, request, failed, reply, model and effort, date and time of the request
+and of the answer, duration, tokens and estimated cost) can all be sorted and filtered, and a line opens
+to the whole question and answer.
 
 - A line is one question. Answering it can take several requests to Anthropic, one per round of tools:
   their tokens and cost are added up, and the open line says how many there were.
@@ -899,6 +931,39 @@ and estimated cost) can all be sorted and filtered, and a line opens to the whol
   the conversation. Lines are deleted after a year (`PMS_API_LOG_DAYS`), checked every day and before the log
   is read.
 - It needs user accounts, and has only the calls made since it was installed.
+
+### Notification settings
+
+**Admin → Notification settings** ("Configuración de Notificaciones") sets how the emails are sent
+and how they look: the daily email, the scheduled tasks and those about accounts (welcome, password,
+2FA), from the next one on, without a restart.
+
+**Sending.** Paste an API key from [resend.com/api-keys](https://resend.com/api-keys) and enter the
+sender's name and address, whose domain must be verified at
+[resend.com/domains](https://resend.com/domains). From then on emails go out through Resend; without
+a key, through the `.env`'s SMTP server, if there is one.
+
+- The key is tried with Resend before it is saved, and a wrong one changes nothing. A key that can
+  only send works too, but then the page can't tell whether the domain is verified.
+- It is stored encrypted with `FNS_SECRET_KEY`, like the Anthropic key, and never shown again.
+- **Send test** sends an example email, with the template as it is on the page, to any address.
+- Each email is tried up to three times; the retries can't send it twice (they carry the same
+  idempotency key).
+
+**Template.** One design for every email, with a live preview of each of the nine kinds on a computer
+and a phone. It is a list of blocks (logo, title, texts, content, button, lines, footer) with their
+alignment, size and background, plus the colors, font and corners. The Goliatt logo, the content and
+why the email was sent can't be taken out. Text colors are worked out from each background so they
+can be read, and the logo turns white on dark ones. Emails about accounts keep their own button ("Sign
+in", "Choose a new password") and always have its address in the text.
+
+**Design with AI** changes the template as asked ("a dark blue header with the logo in the center"),
+with the key and model of the chat. Claude hands back a design, never HTML, and nothing is saved until
+**Save template**.
+
+The code is in `agent/pms_agent/mailer.py` (sending), `mail_design.py` (the template), `mail_ai.py`
+and `mail_samples.py` (the example emails). `mail_logos/` has PNG copies of `web/components/Logo.tsx`,
+since Gmail doesn't show SVG; they travel inside each email.
 
 ### Develop
 
@@ -953,7 +1018,8 @@ The browser tests start a second copy of the site with sign-in on, against a tes
 provider (`web/e2e/fake_oidc.py`) that signs in as whatever email is typed. With
 `PMS_TEST_APP_DATABASE_URL` set, a third copy runs with user accounts: an administrator creates a
 user for one hotel, and that user's answers include only that hotel. That copy sends its email to a
-test mail server (`web/e2e/fake_smtp.py`), which is how the scheduled task test gets its attachment.
+test mail server (`web/e2e/fake_smtp.py`), which is how the scheduled task test gets its attachment,
+or to a stand-in for Resend once an administrator sets it up.
 
 The browser tests start the stand-in agent and the production build, then check a starter
 question end to end (tool card, SQL, result table, Markdown answer), follow-up questions in one

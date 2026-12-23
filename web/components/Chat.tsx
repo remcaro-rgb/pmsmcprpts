@@ -60,11 +60,13 @@ const OVERVIEW_KEY = (user: string | null, period: string) => `pms_overview:${us
 export default function Chat({
   user = null,
   name = null,
+  hasPassword = false,
   isAdmin = false,
   theme = "light",
 }: {
   user?: string | null;
   name?: string | null; // the account's name, for the greeting
+  hasPassword?: boolean;
   isAdmin?: boolean;
   theme?: Theme;
 }) {
@@ -709,7 +711,7 @@ export default function Chat({
           >
             <Icon name="edit" />
           </button>
-          <UserMenu name={name} user={user} isAdmin={isAdmin} hotel={hotel} theme={theme} />
+          <UserMenu name={name} user={user} hasPassword={hasPassword} isAdmin={isAdmin} hotel={hotel} theme={theme} />
         </header>
 
         <main

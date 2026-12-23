@@ -61,6 +61,22 @@ CREATE TABLE IF NOT EXISTS app.user_hotels (
     hotel_id integer NOT NULL REFERENCES pms.hotels ON DELETE CASCADE,
     PRIMARY KEY (user_id, hotel_id)
 );
+-- How each account signs in, besides its password. No row: a password of their own, no 2FA.
+CREATE TABLE IF NOT EXISTS app.user_security (
+    user_id         integer PRIMARY KEY REFERENCES app.users ON DELETE CASCADE,
+    temporary_until timestamptz,                   -- set: the password is a temporary one, to change on sign-in
+    session_version integer NOT NULL DEFAULT 0,    -- goes up with each new password, which ends the open sessions
+    totp_secret     text,                          -- 2FA is on; encrypted with FNS_SECRET_KEY
+    totp_pending    text,                          -- being set up: not confirmed with a code yet
+    totp_step       bigint NOT NULL DEFAULT 0,     -- the last code used, so none works twice
+    recovery_codes  text[] NOT NULL DEFAULT '{}'   -- SHA-256 of the ones left
+);
+-- Links to choose a new password ("I forgot my password"): only their SHA-256, deleted once used.
+CREATE TABLE IF NOT EXISTS app.password_resets (
+    token_hash text PRIMARY KEY,
+    user_id    integer NOT NULL REFERENCES app.users ON DELETE CASCADE,
+    expires_at timestamptz NOT NULL
+);
 
 -- The agent's login for user administration. BYPASSRLS so it can list every hotel; it only runs
 -- fixed queries, never SQL written by the model.
@@ -73,7 +89,7 @@ END $$;
 ALTER ROLE pms_app PASSWORD :'app_password';
 GRANT CONNECT ON DATABASE :"DBNAME" TO pms_app;
 GRANT USAGE ON SCHEMA app, pms TO pms_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON app.users, app.user_hotels TO pms_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON app.users, app.user_hotels, app.user_security, app.password_resets TO pms_app;
 GRANT USAGE ON SEQUENCE app.users_id_seq TO pms_app;
 GRANT SELECT ON pms.hotels TO pms_app;
 GRANT UPDATE (alojamiento_id, pms_id) ON pms.hotels TO pms_app;

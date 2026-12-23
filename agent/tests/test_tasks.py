@@ -13,6 +13,7 @@ from pms_agent.app import create_app
 from pms_agent.config import Settings
 from pms_agent.conversations import Conversation, ConversationStore
 from pms_agent.loop import ChatAgent, ToolContext, ToolFailure
+from pms_agent.mailer import Mailer
 from pms_agent.messages import Messenger, SimulatedWhatsApp, normalize_address, whatsapp_text
 from pms_agent.reports import Reports
 from pms_agent.scheduler import next_occurrence, valid_zone
@@ -44,7 +45,7 @@ def tools(smtp=True, phone="+573001234567"):
     store = ConversationStore(":memory:")
     wa = SimulatedWhatsApp()
     sent = []
-    messenger = Messenger(settings, email_sender=lambda *a: sent.append(a), whatsapp=wa)
+    messenger = Messenger(settings, Mailer(settings, smtp=lambda *a: sent.append(a)), whatsapp=wa)
 
     async def contacts(email):
         return phone
@@ -133,7 +134,7 @@ async def test_a_failed_recipient_does_not_stop_the_others():
     def broken(*a):
         raise OSError("smtp down")
 
-    t.messenger.email_sender = broken
+    t.messenger.mailer.smtp = broken
     reports = Reports(settings, store, ChatAgent(settings, FakeClient(text_reply("ok"), text_reply("ok")), toy_server()),
                       messenger=t.messenger)
     report = store.create_report(ANN, "R", "q", None, "en", "daily", recipients=[

@@ -2,7 +2,6 @@ import { headers } from "next/headers";
 import AdminPanel from "@/components/AdminPanel";
 import { I18nProvider } from "@/components/I18n";
 import { currentAccount } from "@/lib/agent";
-import { USER_HEADER } from "@/lib/auth";
 import { messages } from "@/lib/i18n";
 import { serverLocale } from "@/lib/request-prefs";
 
@@ -15,7 +14,7 @@ export async function generateMetadata() {
 /** Users and hotels, for administrators. The agent checks again on every change. */
 export default async function Admin() {
   const locale = await serverLocale();
-  const account = await currentAccount((await headers()).get(USER_HEADER));
+  const account = await currentAccount(await headers(), "/admin");
   if (!account?.is_admin) {
     const t = messages(locale);
     return (

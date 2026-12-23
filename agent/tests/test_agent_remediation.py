@@ -14,6 +14,7 @@ from pms_agent.app import create_app
 from pms_agent.config import Settings
 from pms_agent.conversations import ConversationStore
 from pms_agent.digest import Digest
+from pms_agent.mailer import Mailer
 from pms_agent.recommend import Overviews
 from pms_agent.reports import Reports
 from test_loop import toy_server
@@ -100,7 +101,7 @@ async def test_scheduled_digest_and_reports_skip_inactive_users():
 
     settings = Settings(mcp_url="unused", conversations_db=":memory:", smtp_host="smtp.example")
     digest = Digest(settings, store, FakeOverviews(), FakeDaily(),
-                    sender=lambda _s, to, *_a: sent_digests.append(to), is_active=is_active)
+                    mailer=Mailer(settings, smtp=lambda _s, to, *_a: sent_digests.append(to)), is_active=is_active)
     assert await digest.send_all() == 1
     assert sent_digests == ["active@hotel.example"]
 

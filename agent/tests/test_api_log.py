@@ -143,6 +143,7 @@ def filled() -> ApiLog:
     """Five calls: Sonnet by default, one a minute from 12:00 UTC on 1 December 2026."""
     calls = ApiLog(ConversationStore(":memory:"), days=36500)
     noon = 1_796_126_400.0
+    efforts = ["medium", "xhigh", "low", "medium", "max"]
     for i, (user, hotel, request, reply, error, seconds, tokens, model) in enumerate([
         ("ann@h.test", "LIS", "¿Cuál es la ocupación?", "82%", "", 4.0, 1_000, "claude-sonnet-5-6"),
         ("bob@h.test", "", "Revenue by channel", "", "HTTP 529: Overloaded", 1.5, 0, "claude-sonnet-5-6"),
@@ -150,7 +151,7 @@ def filled() -> ApiLog:
         ("bob@h.test", "LIS", "Écrire un rapport", "Voilà", "", 8.0, 2_000, "claude-opus-5-6"),
         ("cat@h.test", "LIS", "Zero price", "?", "", 2.0, 9_000, "unknown-model"),
     ]):
-        call = calls.start(AiConfig(None, model, "medium"), "chat", user, hotel, request)
+        call = calls.start(AiConfig(None, model, efforts[i]), "chat", user, hotel, request)
         call.requests, call.started, call.finished = 1, noon + 60 * i, None
         call._count(SimpleNamespace(model=model, usage=SimpleNamespace(input_tokens=tokens)))
         call.finish(reply, error)
@@ -169,6 +170,7 @@ def test_every_column_is_sorted_both_ways():
         "user": [1, 3, 2, 4, 5], "hotel": [2, 3, 1, 4, 5],
         "request": [3, 4, 2, 5, 1],  # arrivals, Écrire, Revenue, Zero, ¿Cuál
         "reply": [1, 5, 2, 3, 4],  # 82%, ?, the error (HTTP 529), Ten., Voilà
+        "model": [4, 3, 1, 2, 5],  # Opus; Sonnet at low, medium and xhigh; the other
         "failed": [1, 3, 4, 5, 2], "started": [1, 2, 3, 4, 5], "finished": [1, 2, 3, 4, 5],
         "seconds": [2, 5, 1, 4, 3], "tokens": [2, 1, 4, 5, 3], "cost": [2, 1, 4, 3, 5],
     }
@@ -185,6 +187,8 @@ def test_every_column_is_sorted_both_ways():
     ({"hotel": "LIS"}, [5, 4, 1]), ({"hotel": ""}, [2]),
     ({"request": " OCUPACION "}, [1]), ({"request": "ecrire"}, [4]), ({"request": "100%"}, []),
     ({"reply": "voila"}, [4]), ({"reply": "overloaded"}, [2]),
+    ({"model": "claude-sonnet-5-6"}, [3, 2, 1]), ({"effort": "medium"}, [4, 1]),
+    ({"model": "claude-sonnet-5-6", "effort": "medium"}, [1]),
     ({"failed": True}, [2]), ({"failed": False, "user": "bob@h.test"}, [4]),
     ({"started_from": "2026-12-01T12:02:00Z"}, [5, 4, 3]), ({"started_to": "2026-12-01T12:02:00Z"}, [2, 1]),
     ({"started_from": "2026-12-01T07:02:00-05:00", "started_to": "2026-12-01T12:03:00"}, [3]),
@@ -205,6 +209,8 @@ def test_pages():
     # What everything that matches cost, not only this page; and the choices of the filters.
     assert first["cost"] == pytest.approx(0.002 + 0.1 + 0.008)
     assert first["users"] == ["ann@h.test", "bob@h.test", "cat@h.test"] and first["hotels"] == ["BCN", "LIS"]
+    assert first["models"] == ["claude-opus-5-6", "claude-sonnet-5-6", "unknown-model"]
+    assert first["efforts"] == ["low", "medium", "xhigh", "max"]
 
 
 def aged(calls: ApiLog, *days: int) -> None:
@@ -324,7 +330,7 @@ async def test_admin_api():
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as http:
         try:
             await http.post("/api/admin/users", headers=as_admin, json={
-                "name": "Ann", "email": f"ann-{tag}@agent.test", "password": "ann-password-1"})
+                "name": "Ann", "email": f"ann-{tag}@agent.test"})
             as_ann = {"x-pms-user": f"ann-{tag}@agent.test"}
             r = await http.post("/api/chat", headers=as_ann, json={"message": "Hi", "hotel": "LIS"})
             assert "Hello from the env." in r.text

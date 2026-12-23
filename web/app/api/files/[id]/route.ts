@@ -1,7 +1,6 @@
 // Proxies downloads of generated files (charts, spreadsheets, decks, reports) from the agent.
 
 import { AGENT_URL, agentHeaders } from "@/lib/agent";
-import { USER_HEADER } from "@/lib/auth";
 import { messages, requestLocale } from "@/lib/i18n";
 
 export const dynamic = "force-dynamic";
@@ -14,9 +13,8 @@ export async function GET(req: Request, ctx: { params: Promise<{ id: string }> }
   if (!/^[0-9a-f]{32}$/.test(id)) return new Response(t.fileNotFound, { status: 404 });
   let upstream: Response;
   try {
-    const user = req.headers.get(USER_HEADER);
     upstream = await fetch(`${AGENT_URL}/files/${id}`, {
-      headers: agentHeaders(user),
+      headers: agentHeaders(req.headers),
       signal: AbortSignal.timeout(30_000),
     });
   } catch {

@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { ACCOUNTS_ADMIN, MAIL_FOLDER } from "../playwright.config";
@@ -14,6 +15,59 @@ async function signIn(page: Page, login: string, password: string) {
   await page.getByLabel("Email or ID").fill(login);
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+/** The emails sent to someone, newest last, as text: subject, then the plain version. */
+function mailsTo(email: string): string[] {
+  return readdirSync(MAIL_FOLDER)
+    .filter((f) => f.endsWith(".eml"))
+    .sort((a, b) => parseInt(a) - parseInt(b))
+    .map((f) => readFileSync(`${MAIL_FOLDER}/${f}`, "utf8"))
+    .filter((m) => m.includes(`To: ${email}`))
+    .map((m) => {
+      const [, encoding, body] = /Content-Type: text\/plain[^]*?Content-Transfer-Encoding: (\S+)[^]*?\r?\n\r?\n([^]*?)\r?\n--/.exec(m)!;
+      const plain =
+        encoding === "base64" ? Buffer.from(body, "base64").toString()
+        : encoding === "quoted-printable" ? Buffer.from(body.replace(/=\r?\n/g, "").replace(/=([0-9A-F]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16))), "latin1").toString()
+        : body;
+      return `${/^Subject: (.*)$/m.exec(m)![1]}\n${plain}`;
+    });
+}
+
+/** Waits for the next email to someone, after the `seen` ones. */
+async function nextMail(email: string, seen: number): Promise<string> {
+  await expect.poll(() => mailsTo(email).length, { timeout: 15_000 }).toBe(seen + 1);
+  return mailsTo(email)[seen];
+}
+
+const temporaryIn = (mail: string) => /\b\w{4}-\w{4}-\w{4}\b/.exec(mail)![0];
+
+/** A user the administrator, signed in, creates in the Admin page. */
+async function createUser(page: Page, name: string, email: string, more: () => Promise<void> = async () => {}) {
+  await page.goto("/admin");
+  await page.getByRole("button", { name: "New user" }).click();
+  await expect(page.getByLabel(/password/i)).toHaveCount(0); // the server makes it
+  await page.getByLabel("Name").fill(name);
+  await page.getByLabel("Email").fill(email);
+  await more();
+  await page.getByRole("button", { name: "Create and send the welcome email" }).click();
+  await expect(page.getByRole("status").filter({ hasText: `User created. We emailed ${email}.` })).toBeVisible();
+}
+
+async function choosePassword(page: Page, password: string) {
+  await expect(page.getByRole("heading", { name: "Choose your password" })).toBeVisible();
+  await page.getByLabel("New password").fill(password);
+  await page.getByRole("button", { name: "Save password" }).click();
+}
+
+/** The authenticator app's code: now's, or a later one (each works once). */
+function appCode(key: string, later = 0): string {
+  const bits = [...key.replace(/\s/g, "")].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+  const secret = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000) + later));
+  const mac = createHmac("sha1", secret).update(step).digest();
+  return String((mac.readUInt32BE(mac[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
 async function askForKpis(page: Page) {
@@ -50,17 +104,14 @@ test("administrators manage users, and users see only their hotels", async ({ pa
   await expect(page).toHaveURL(/tab=hotels/);
   await page.keyboard.press("ArrowLeft");
   await expect(page.getByRole("tab", { name: "Users" })).toHaveAttribute("aria-selected", "true");
-  await page.getByRole("button", { name: "New user" }).click();
-  await page.getByLabel("Name").fill(user.name);
-  await page.getByLabel("Email").fill(user.email);
-  await page.getByLabel("Phone").fill("+351 912 345 678");
-  await page.getByLabel("Unique ID").fill(`EMP-${Date.now()}`);
-  await page.getByLabel("Notes").fill("Front office, Lisbon");
-  await page.getByLabel("Password").fill(user.password);
-  await page.getByRole("checkbox", { name: /^LIS/ }).check();
-  await page.getByRole("button", { name: "Save" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "Saved." })).toBeVisible();
+  await createUser(page, user.name, user.email, async () => {
+    await page.getByLabel("Phone").fill("+351 912 345 678");
+    await page.getByLabel("Unique ID").fill(`EMP-${Date.now()}`);
+    await page.getByLabel("Notes").fill("Front office, Lisbon");
+    await page.getByRole("checkbox", { name: /^LIS/ }).check();
+  });
   await expect(page.getByRole("row", { name: new RegExp(user.email) })).toContainText("LIS");
+  await expect(page.getByRole("row", { name: new RegExp(user.email) })).toContainText("Hasn't signed in yet");
 
   // Hotel IDs must be whole numbers above 0.
   await page.getByRole("tab", { name: "Hotels" }).click();
@@ -72,8 +123,19 @@ test("administrators manage users, and users see only their hotels", async ({ pa
 
   await page.context().clearCookies();
 
-  // The user sees Lisbon only, and has no administration.
-  await signIn(page, user.email, user.password);
+  // The user signs in with the temporary password of the welcome email, and chooses another.
+  const welcome = await nextMail(user.email, 0);
+  expect(welcome).toContain("http://localhost:3102/login");
+  const temporary = temporaryIn(welcome);
+  await signIn(page, user.email, temporary);
+  await choosePassword(page, temporary);
+  await expect(page.getByRole("alert").filter({ hasText: "different from the temporary one" })).toBeVisible();
+  await page.goto("/"); // not signed in until they do
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await page.goto("/login/new-password");
+  await choosePassword(page, user.password);
+
+  // They see Lisbon only, and have no administration.
   const mine = await askForKpis(page);
   await expect(mine).not.toContainText("tokens in");
   await expect(mine.getByRole("cell", { name: "LIS", exact: true })).toBeVisible();
@@ -332,6 +394,189 @@ test("tasks are made, changed and paused by hand, and an answer has its own quic
   await expect(dialog.getByTestId("task")).toHaveCount(0);
 });
 
+test.describe("account security", () => {
+  test.use({ extraHTTPHeaders: { "x-forwarded-for": "198.51.100.7" } }); // the sign-ins here have their own limit
+
+  test("a forgotten password is changed with a link that works once", async ({ page, browser }) => {
+    const email = `forgot-${Date.now()}@accounts.test`;
+    await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+    await expect(page.getByTestId("kpis")).toBeVisible();
+    await createUser(page, "Fay Forgets", email);
+    const temporary = temporaryIn(await nextMail(email, 0));
+    await page.context().clearCookies();
+    await signIn(page, email, temporary);
+    await choosePassword(page, "first-password-1");
+    await expect(page.getByLabel("Message")).toBeVisible();
+
+    // From another device: the same answer whether there is such an account or not.
+    const phone = await browser.newPage({ extraHTTPHeaders: { "x-forwarded-for": "198.51.100.8" } });
+    for (const login of ["nobody@accounts.test", email.toUpperCase()]) {
+      await phone.goto("/login");
+      await phone.getByRole("link", { name: "Forgot your password?" }).click();
+      await phone.getByLabel("Email or ID").fill(login);
+      await phone.getByRole("button", { name: "Send the link" }).click();
+      await expect(phone.getByRole("heading", { name: "Check your email" })).toBeVisible();
+    }
+    const link = /http\S+\/login\/reset\?token=\S+/.exec(await nextMail(email, 1))![0];
+    await phone.goto(link);
+    await expect(phone.getByText(email)).toBeVisible();
+    // The browser asks for enough characters before sending.
+    await phone.getByLabel("New password").fill("short");
+    await phone.getByRole("button", { name: "Save password" }).click();
+    await expect(phone).toHaveURL(link);
+    await choosePassword(phone, "second-password-2");
+    await expect(phone.getByRole("status").filter({ hasText: "Your new password is saved." })).toBeVisible();
+    expect(await nextMail(email, 2)).toContain("password"); // so they know, if it wasn't them
+    await phone.goto(link);
+    await expect(phone.getByRole("heading", { name: "This link no longer works" })).toBeVisible();
+
+    // The session with the password before ended.
+    await page.goto("/admin");
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await signIn(page, email, "first-password-1");
+    await expect(page.getByRole("alert").filter({ hasText: "Wrong email or password." })).toBeVisible();
+    await signIn(page, email, "second-password-2");
+    await expect(page.getByLabel("Message")).toBeVisible();
+    await phone.close();
+  });
+
+  test("2FA is turned on, asked for, and turned off with a recovery code or by an administrator", async ({ page, browser }) => {
+    test.setTimeout(60_000);
+    const email = `two-${Date.now()}@accounts.test`;
+    const password = "two-factor-password";
+    const admin = await browser.newPage({ extraHTTPHeaders: { "x-forwarded-for": "198.51.100.9" } });
+    await signIn(admin, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+    await expect(admin.getByTestId("kpis")).toBeVisible();
+    await createUser(admin, "Tia Factor", email);
+    await signIn(page, email, temporaryIn(await nextMail(email, 0)));
+    await choosePassword(page, password);
+    await page.getByRole("button", { name: "Account menu" }).click();
+    await page.getByRole("link", { name: "Account security" }).click();
+
+    async function turnOn(): Promise<{ key: string; recovery: string[] }> {
+      await page.getByRole("button", { name: "Turn on" }).click();
+      await page.getByLabel("Your password, to confirm it's you").fill(password);
+      await page.getByRole("button", { name: "Continue" }).click();
+      await expect(page.getByAltText("QR code for the authenticator app")).toBeVisible();
+      const key = (await page.getByTestId("totp-key").textContent())!;
+      const code = page.getByLabel("Enter the 6 digits that the app shows");
+      await code.fill("000000");
+      await page.getByRole("button", { name: "Turn on" }).click();
+      await expect(page.getByRole("alert").filter({ hasText: "code" })).toBeVisible();
+      await code.fill(appCode(key));
+      await page.getByRole("button", { name: "Turn on" }).click();
+      const list = page.getByTestId("recovery-codes").getByRole("listitem");
+      await expect(list).toHaveCount(10);
+      const recovery = await list.allTextContents();
+      await page.getByRole("button", { name: "I saved them" }).click();
+      await expect(page.getByText("10 recovery codes left.")).toBeVisible();
+      return { key, recovery };
+    }
+    const first = await turnOn();
+    await nextMail(email, 1);
+
+    // Signing in asks for the code of the app; one that was used doesn't work again.
+    await page.context().clearCookies();
+    await signIn(page, email, password);
+    const code = page.getByLabel("Verification code");
+    await code.fill("000000");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "That code isn't right" })).toBeVisible();
+    await page.goto("/admin");
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible(); // not in yet
+    await page.goto("/login/code");
+    await code.fill(appCode(first.key, 1));
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByLabel("Message")).toBeVisible();
+
+    // Without the phone: a recovery code, which also turns it off to set up a new phone.
+    await page.context().clearCookies();
+    await signIn(page, email, password);
+    await page.getByRole("link", { name: "I can't use the app" }).click();
+    await page.getByLabel("Recovery code").fill(first.recovery[0].toUpperCase());
+    await page.getByRole("checkbox", { name: "I no longer have that phone" }).check();
+    await page.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Two-step verification is off, as you asked." })).toBeVisible();
+    expect(await nextMail(email, 2)).toMatch(/off/i);
+    await turnOn();
+    await nextMail(email, 3);
+
+    // The administrator turns it off, and resets the password; each is emailed, and ends the session.
+    await admin.goto("/admin");
+    const row = admin.getByRole("row", { name: new RegExp(email) });
+    await expect(row).toContainText("2FA");
+    await row.getByRole("button", { name: "Edit Tia Factor" }).click();
+    await admin.getByRole("button", { name: "Turn off 2FA" }).click();
+    await admin.getByRole("dialog").getByRole("button", { name: "Turn off 2FA" }).click();
+    await expect(admin.getByRole("status").filter({ hasText: `Tia Factor's two-step verification is off. We emailed ${email}.` })).toBeVisible();
+    await expect(admin.getByRole("button", { name: "Turn off 2FA" })).toHaveCount(0);
+    await nextMail(email, 4);
+    await admin.getByRole("button", { name: "Reset password" }).click();
+    await admin.getByRole("dialog").getByRole("button", { name: "Reset password" }).click();
+    await expect(admin.getByRole("status").filter({ hasText: `Tia Factor's password was reset. We emailed ${email}.` })).toBeVisible();
+    const temporary = temporaryIn(await nextMail(email, 5));
+    await page.goto("/");
+    await signIn(page, email, temporary);
+    await choosePassword(page, "third-password-3");
+    await expect(page.getByLabel("Message")).toBeVisible();
+
+    // Administrators do their own in the account page.
+    await admin.getByRole("button", { name: "Cancel" }).click();
+    await expect(row).toContainText("Hasn't signed in yet");
+    await admin.getByRole("button", { name: "Edit E2E Admin" }).click();
+    await expect(admin.getByRole("button", { name: "Reset password" })).toHaveCount(0);
+    await admin.close();
+  });
+
+  test("a password is changed in the account page, and one that couldn't be emailed is handed over", async ({ page, browser }) => {
+    const email = `change-${Date.now()}@accounts.test`;
+    await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+    await expect(page.getByTestId("kpis")).toBeVisible();
+    // The email fails: the administrator gets the password once.
+    await page.route("**/api/admin/users", async (route) => {
+      if (route.request().method() !== "POST") return route.fallback();
+      const response = await route.fetch();
+      const body = await response.json();
+      const temporary = temporaryIn(await nextMail(email, 0));
+      return route.fulfill({ response, json: { ...body, delivery: { sent: false, to: email, problem: "The mail server didn't answer.", temporary_password: temporary } } });
+    });
+    await page.goto("/admin");
+    await page.getByRole("button", { name: "New user" }).click();
+    await page.getByLabel("Name").fill("Cam Change");
+    await page.getByLabel("Email").fill(email);
+    await page.getByRole("button", { name: "Create and send the welcome email" }).click();
+    const dialog = page.getByRole("dialog", { name: "The change is saved, but Cam Change wasn't emailed" });
+    await expect(dialog).toContainText("The mail server didn't answer.");
+    const temporary = (await dialog.getByTestId("temporary-password").textContent())!;
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(page.getByRole("row", { name: new RegExp(email) })).toContainText("Hasn't signed in yet");
+
+    await page.context().clearCookies();
+    await signIn(page, email, temporary);
+    await choosePassword(page, "change-password-1");
+    await expect(page.getByLabel("Message")).toBeVisible();
+    const other = await browser.newPage({ extraHTTPHeaders: { "x-forwarded-for": "198.51.100.10" } });
+    await signIn(other, email, "change-password-1");
+    await expect(other.getByLabel("Message")).toBeVisible();
+
+    await page.goto("/account");
+    const current = page.getByLabel("Current password");
+    await current.fill("not-the-password");
+    await page.getByLabel("New password").fill("change-password-2");
+    await page.getByRole("button", { name: "Save password" }).click();
+    await expect(page.getByRole("alert").filter({ hasText: "password" })).toBeVisible();
+    await current.fill("change-password-1");
+    await page.getByRole("button", { name: "Save password" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Password changed." })).toBeVisible();
+    // This session goes on; the other one ended.
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Account security" })).toBeVisible();
+    await other.reload();
+    await expect(other.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await other.close();
+  });
+});
+
 test("administrators choose the API key, model and effort", async ({ page }) => {
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   await expect(page.getByTestId("kpis")).toBeVisible();
@@ -419,6 +664,97 @@ test("the mobile app signs in, asks and signs out", async ({ playwright, baseURL
   await http.dispose();
 });
 
+test("administrators set up Resend, design the emails by hand and with AI, and send a test", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  await page.goto("/admin?tab=mail");
+  await expect(page.getByRole("tab", { name: "Notification settings" })).toHaveAttribute("aria-selected", "true");
+  const panel = page.getByTestId("mail-panel");
+  const status = panel.getByTestId("mail-status");
+  const key = panel.getByLabel("Resend API key");
+  const address = panel.getByLabel("Sender's address");
+  const save = panel.getByRole("button", { name: "Save", exact: true });
+  const saved = page.getByRole("status").filter({ hasText: "Saved." });
+  await expect(status).toContainText("the server's SMTP settings, from reports@accounts.test");
+
+  // A key Resend refuses changes nothing, and a test asks to save first.
+  await key.fill("re_refused_0123456789");
+  await expect(key).toHaveAttribute("type", "password");
+  await panel.getByLabel("Sender's name").fill("Goliatt");
+  await address.fill("hello@elsewhere.test");
+  await save.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Resend refused the API key. Nothing was changed." })).toBeVisible();
+  await panel.getByRole("button", { name: "Send test" }).click();
+  await expect(panel.getByText("Save your changes above first")).toBeVisible();
+
+  // The address needs a verified domain.
+  await key.fill("re_e2e_0123456789_new1");
+  await save.click();
+  await expect(saved).toBeVisible();
+  await expect(panel.getByText("Resend can't send from this address yet")).toBeVisible();
+  await address.fill("reports@accounts.test");
+  await save.click();
+  await expect(status).toHaveText("Emails go out through Resend, from Goliatt <reports@accounts.test>.");
+  await expect(panel.getByText("Resend can't send from this address yet")).toHaveCount(0);
+  await expect(key).toHaveValue("re_••••••••new1");
+
+  // The preview follows the template, as AI changes it...
+  const email = panel.frameLocator("[data-testid=mail-preview]");
+  const logo = email.getByAltText("goliatt");
+  await expect(email.getByText("Hotel Demo").first()).toBeVisible();
+  await expect(panel.getByText("Not saved yet")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Dark blue header with the logo in the center" }).click();
+  await panel.getByRole("button", { name: "Design", exact: true }).click();
+  await expect(panel.getByText("The header is dark blue now")).toBeVisible();
+  await expect(email.locator("td[bgcolor='#0B2545']", { has: logo })).toContainText("Hotel Demo");
+  await expect(panel.getByText("Not saved yet")).toBeVisible();
+
+  // ...and by hand: a text above the footer, moved with the keyboard.
+  await panel.getByRole("button", { name: "Text", exact: true }).click();
+  await panel.getByLabel("Text", { exact: false }).last().fill("**Questions?** Write to us.");
+  await expect(email.getByText("Questions? Write to us.")).toBeVisible();
+  const up = panel.getByRole("button", { name: "Move up: Text" });
+  await up.focus();
+  await page.keyboard.press("Enter");
+  await expect(up).toBeFocused();
+  const blocks = panel.getByTestId("mail-blocks").getByRole("listitem");
+  await expect(blocks.nth(3)).toContainText("Text");
+  await expect(blocks.nth(4)).toContainText("Button");
+  await expect(panel.getByRole("button", { name: "Remove: Logo" })).toHaveCount(0);
+  const kind = panel.getByLabel("Email", { exact: true });
+  await expect(kind.getByRole("option")).toHaveCount(9);
+  await kind.selectOption("Account: welcome");
+  await expect(email.getByText("Temporary password").first()).toBeVisible();
+  await expect(email.getByText("Questions? Write to us.")).toBeVisible();
+  await kind.selectOption("Scheduled task");
+  await expect(email.getByText("Occupancy of the next 7 days").first()).toBeVisible();
+
+  // The test is the email of the preview, though the template isn't saved.
+  await expect(panel.getByLabel("Send a test email to")).toHaveValue(ACCOUNTS_ADMIN.email);
+  await panel.getByRole("button", { name: "Send test" }).click();
+  await expect(panel.getByText(`Sent to ${ACCOUNTS_ADMIN.email}.`)).toBeVisible();
+  const sent = JSON.parse(readFileSync(`${MAIL_FOLDER}/1.json`, "utf8"));
+  expect(sent).toMatchObject({ from: "Goliatt <reports@accounts.test>", to: [ACCOUNTS_ADMIN.email] });
+  expect(sent.subject).toContain("[Test] ");
+  expect(sent.html).toContain("<b>Questions?</b> Write to us.");
+  expect(sent.html).toContain("#0B2545");
+  expect(sent.attachments[0].content_id).toBe("goliatt-both-white");
+
+  // Kept once saved.
+  await panel.getByRole("button", { name: "Save template" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Template saved." })).toBeVisible();
+  await page.reload();
+  await expect(email.getByText("Questions? Write to us.")).toBeVisible();
+
+  // Back to how it was.
+  await panel.getByRole("button", { name: "Back to the original" }).click();
+  await panel.getByRole("button", { name: "Save template" }).click();
+  await expect(email.getByText("Questions? Write to us.")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Remove", exact: true }).click();
+  await save.click();
+  await expect(status).toContainText("the server's SMTP settings");
+});
+
 test("administrators test the AI settings and look up every call to Claude in the log", async ({ page }) => {
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   await expect(page.getByTestId("kpis")).toBeVisible();
@@ -442,6 +778,7 @@ test("administrators test the AI settings and look up every call to Claude in th
   await expect(result).toContainText("Opus 5.6 claude-opus-5-6");
   await expect(result).toContainText("Confirmed: model claude-opus-5-6 at high effort.");
   await expect(calls.first()).toContainText("Confirmed: model claude-opus-5-6 at high effort.");
+  await expect(calls.first().getByRole("cell", { name: "Opus 5.6 high" })).toBeVisible();
   await panel.getByRole("button", { name: "Discard" }).click();
   await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
 
@@ -465,6 +802,13 @@ test("administrators test the AI settings and look up every call to Claude in th
   await log.getByRole("combobox", { name: "User" }).selectOption(ACCOUNTS_ADMIN.email);
   await log.getByRole("spinbutton", { name: "Tokens, minimum" }).fill("13560");
   await expect(log.getByRole("button", { name: "Filters (3)" })).toBeVisible();
+
+  // The model and the effort have a filter each, and count as the one column they are.
+  await log.getByRole("combobox", { name: "Model" }).selectOption("Opus 5.6");
+  await expect(log).toContainText("No calls match these filters.");
+  await log.getByRole("combobox", { name: "Model" }).selectOption("Sonnet 5.5");
+  await log.getByRole("combobox", { name: "Effort" }).selectOption("medium");
+  await expect(log.getByRole("button", { name: "Filters (4)" })).toBeVisible();
 
   // The question took two requests, added up; opening it shows them and the whole answer.
   await expect(calls).toHaveCount(1);

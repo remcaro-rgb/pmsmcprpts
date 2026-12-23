@@ -15,7 +15,8 @@ const APP_DSN = process.env.PMS_TEST_APP_DATABASE_URL;
 const ACCOUNTS_MCP_PORT = 8103;
 const ACCOUNTS_AGENT_PORT = 8104;
 const ACCOUNTS_WEB_PORT = 3102;
-// Emails the accounts instance sends (scheduled tasks) end up as files here (e2e/fake_smtp.py).
+// Emails the accounts instance sends end up as files here: <n>.eml by SMTP (e2e/fake_smtp.py), <n>.json
+// through the stand-in for Resend (e2e/fake_agent.py).
 const SMTP_PORT = 8105;
 export const MAIL_FOLDER = "/tmp/pms-mail-e2e";
 const ARTIFACTS = "/tmp/pms-artifacts-accounts-e2e"; // files its MCP server makes and its agent sends
@@ -109,7 +110,9 @@ function accountsServers(appDsn: string): { command: string; url?: string; port?
         ANTHROPIC_API_KEY: "sk-ant-e2e-server-key-0123456789-env1",
         // The Admin page's FNS import; nothing answers at FNS_BASE_URL, so "Check connection" fails.
         FNS_USER: "e2e-fns", FNS_PASSWORD: "e2e-fns-secret", FNS_SECRET_KEY: "e2e-secret-key-at-least-32-chars!", FNS_BASE_URL: "http://127.0.0.1:9",
+        PMS_SITE_URL: `http://localhost:${ACCOUNTS_WEB_PORT}`, // in the emails
         SMTP_HOST: "127.0.0.1", SMTP_PORT: String(SMTP_PORT), SMTP_SECURITY: "none", SMTP_FROM: "reports@accounts.test",
+        E2E_MAIL_FOLDER: MAIL_FOLDER,
       },
       reuseExistingServer: !process.env.CI,
     },
@@ -120,6 +123,7 @@ function accountsServers(appDsn: string): { command: string; url?: string; port?
         AGENT_URL: agent, PORT: String(ACCOUNTS_WEB_PORT), HOSTNAME: "127.0.0.1",
         WEB_AUTH: "password",
         WEB_SESSION_SECRET: "test-session-secret-0123456789abcdef",
+        TRUST_PROXY: "true", // so tests can come from different addresses: each has a limit of sign-ins
       },
       reuseExistingServer: !process.env.CI,
     },
