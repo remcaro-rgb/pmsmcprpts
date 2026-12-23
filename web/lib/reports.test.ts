@@ -41,6 +41,10 @@ describe("scheduled tasks", () => {
     const chat = [ask("1", "Occupancy last quarter?"), answer("2"), ask("3", "Break that down by channel"), answer("4"), ask("5", "Thanks"), answer("6")];
     expect(requestOf(chat, 1, t)).toBe("Occupancy last quarter?");
     expect(requestOf(chat, 3, t)).toBe(`Break that down by channel\n\n${t.taskEarlier}\n- Occupancy last quarter?`);
+    const link = "https://docs.google.com/spreadsheets/d/budget-0123456789";
+    const google = { file_id: "f", filename: "Budget.xlsx", ext: "xlsx", size: 9, link };
+    expect(requestOf([{ ...ask("1", "Compare with it"), files: [google] }, answer("2")], 1, t)).toBe(`Compare with it\n${link}`);
+    expect(requestOf([{ ...ask("1", `Compare with ${link}/edit`), files: [google] }, answer("2")], 1, t)).toBe(`Compare with ${link}/edit`);
     const long = [...Array.from({ length: 8 }, (_, i) => ask(`${i}`, "x".repeat(900))), answer("a")];
     expect(requestOf(long, 8, t).length).toBeLessThan(8000);
   });

@@ -17,10 +17,11 @@ import { INTL_LOCALE } from "@/lib/i18n";
 import { browserTimezone, requestOf, runTime, TASK_TOOLS, weekdayToday, type Report, type ReportList } from "@/lib/reports";
 import { readSse } from "@/lib/sse";
 import type { Theme } from "@/lib/theme";
-import { MAX_FILES_PER_MESSAGE, UPLOAD_ACCEPT, uploadProblem, type Attachment } from "@/lib/uploads";
+import { MAX_FILES_PER_MESSAGE, UPLOAD_ACCEPT, pastedFiles, uploadProblem, type Attachment } from "@/lib/uploads";
 import AlertsBell from "./AlertsBell";
 import { formatSize } from "./ArtifactCard";
 import AssistantMessageView from "./AssistantMessageView";
+import AttachMenu from "./AttachMenu";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import ReportDialog, { type ReportDraft, type ReportMode } from "./ReportDialog";
 import Home from "./Home";
@@ -302,6 +303,33 @@ export default function Chat({
     }
   }
 
+  /** Attaches a copy of a Google file, from its link. Returns why it can't be, or null. */
+  async function attachGoogle(url: string): Promise<string | null> {
+    if (pending.length >= MAX_FILES_PER_MESSAGE) return t.uploadTooMany(MAX_FILES_PER_MESSAGE);
+    // In the list from the start, like an upload: the message waits for it, and it takes its place.
+    const key = crypto.randomUUID();
+    const drop = () => setPending((p) => p.filter((f) => f.key !== key));
+    setPending((p) => [...p, { key, name: t.googleCopy, size: 0 }]);
+    try {
+      const r = await fetch("/api/uploads/google", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ url }),
+      });
+      if (!r.ok) {
+        const problem = httpErrorMessage(r.status, await r.text(), { ...t, requestFailed: () => t.uploadFailed });
+        drop();
+        return problem;
+      }
+      const file: Attachment = await r.json();
+      setPending((p) => p.map((f) => (f.key === key ? { key, name: file.filename, size: file.size, file } : f)));
+      return null;
+    } catch {
+      drop();
+      return t.uploadFailed;
+    }
+  }
+
   const uploading = pending.some((f) => !f.file);
   const canSend = !uploading && (!!input.trim() || pending.length > 0);
 
@@ -320,6 +348,7 @@ export default function Chat({
     if (!text || busy) return;
     stopDictation(); // no more words into the box once the message is on its way
     const assistantId = crypto.randomUUID();
+    const questionId = crypto.randomUUID();
     // Saved turns are numbered from 0; failed turns aren't saved.
     const turn = fresh ? 0 : messages.filter((m) => m.role === "assistant" && m.status === "done").length;
     const askConversation = fresh ? null : conversationId;
@@ -330,7 +359,7 @@ export default function Chat({
     }
     setMessages((m) => [
       ...(fresh ? [] : again ? m.slice(0, -2) : m),
-      { role: "user", id: crypto.randomUUID(), text, ...(files.length ? { files } : {}) },
+      { role: "user", id: questionId, text, ...(files.length ? { files } : {}) },
       { role: "assistant", id: assistantId, parts: [], status: "streaming", turn, feedback: null, asked: { hotel: forHotel ?? hotel, period } },
     ]);
     setInput("");
@@ -388,6 +417,10 @@ export default function Chat({
               const id = (ev.data as { id: string }).id;
               setConversationId(id);
               showInAddressBar(id);
+            } else if (ev.event === "files") {
+              // The message links to Google files: copies of them are now attached to it.
+              const attached = (ev.data as { files: Attachment[] }).files;
+              setMessages((ms) => ms.map((m) => (m.id === questionId && m.role === "user" ? { ...m, files: attached } : m)));
             } else {
               update((m) => applyEvent(m, ev));
               if (ev.event === "tool_result" && TASK_TOOLS.includes((ev.data as { name?: string }).name ?? "")) loadReports();
@@ -733,7 +766,7 @@ export default function Chat({
                         : undefined
                     }
                     onOpenTasks={() => setTasksOpen(true)}
-                    hadFiles={!!(messages[i - 1] as { files?: unknown[] } | undefined)?.files?.length}
+                    hadFiles={!!(messages[i - 1] as { files?: Attachment[] } | undefined)?.files?.some((f) => !f.link)}
                   />
                 ),
               )}
@@ -806,15 +839,7 @@ export default function Chat({
                 e.target.value = ""; // the same file can be picked again
               }}
             />
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              aria-label={t.attach}
-              title={`${t.attach} · ${t.attachHint}`}
-              className="flex size-11 shrink-0 items-center justify-center rounded-xl text-stone-500 hover:bg-stone-100 sm:size-9 dark:hover:bg-stone-800"
-            >
-              <Icon name="clip" className="size-5" />
-            </button>
+            <AttachMenu onUpload={() => fileInputRef.current?.click()} onGoogle={attachGoogle} onProblem={flash} />
             <textarea
               ref={inputRef}
               value={input}
@@ -826,9 +851,10 @@ export default function Chat({
                 }
               }}
               onPaste={(e) => {
-                if (!e.clipboardData.files.length) return;
+                const files = pastedFiles(e.clipboardData);
+                if (!files.length) return;
                 e.preventDefault();
-                attach(e.clipboardData.files);
+                attach(files);
               }}
               rows={1}
               placeholder={dragging ? t.dropHere : listening ? t.listening : placeholder}

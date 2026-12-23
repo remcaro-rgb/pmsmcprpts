@@ -14,10 +14,12 @@ from zoneinfo import ZoneInfo
 
 from .config import Settings
 from .conversations import Conversation, ConversationStore
+from .google_files import GoogleFiles
 from .loop import ChatAgent
 from .messages import Messenger, whatsapp_text
+from .prompts import MESSAGES
 from .tasks import recipe_note
-from .uploads import UploadStore
+from .uploads import UploadStore, attachment_note
 
 log = logging.getLogger(__name__)
 
@@ -92,16 +94,22 @@ class RunError(RuntimeError):
 
 
 async def run_report(agent: ChatAgent, settings: Settings, owner: str | None, report: dict[str, Any],
-                     note: str = "") -> tuple[str, list[tuple[str, str, bytes]]]:
+                     note: str = "", google: GoogleFiles | None = None) -> tuple[str, list[tuple[str, str, bytes]]]:
     """Asks the report's question on today's data, as its owner: the answer's text and its files.
-    `note` follows the question (how the document it repeats was made)."""
+    `note` follows the question (how the document it repeats was made). Google files linked in the
+    question are read again each time."""
     conv = Conversation(f"report_{report['id']}", owner)
+    question = report["question"]
+    if google:
+        copies, unopened = await google.attach(owner, question, [])
+        reasons = MESSAGES[report["language"]]
+        question += attachment_note(copies, [(link, reasons[code]) for link, code in unopened])
     texts: list[str] = []
     files: dict[str, tuple[str, str, bytes]] = {}
     embedded = ""  # what the documents were made from
     error = None
     async with conv.lock:
-        async for ev in agent.run_turn(conv, report["question"] + note, owner, report["language"], report["hotel"],
+        async for ev in agent.run_turn(conv, question + note, owner, report["language"], report["hotel"],
                                        report["period"], scheduled=True):
             data = ev["data"]
             if ev["event"] == "text":
@@ -157,13 +165,15 @@ class Reports:
     RETRY_AFTER = 600.0
 
     def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, sender=None,
-                 messenger: Messenger | None = None, is_active=None, uploads: UploadStore | None = None):
+                 messenger: Messenger | None = None, is_active=None, uploads: UploadStore | None = None,
+                 google: GoogleFiles | None = None):
         self.settings = settings
         self.store = store
         self.agent = agent
         self.messenger = messenger or Messenger(settings, email_sender=sender)  # sender replaces send_email (tests)
         self.is_active = is_active  # async email -> bool, skips deactivated accounts
         self.uploads = uploads or UploadStore(settings.artifacts_dir)
+        self.google = google  # opens the Google files a question links to
         self.running: dict[str, asyncio.Task[bool]] = {}  # scheduled runs under way, by report id
         self.slots = asyncio.Semaphore(self.CONCURRENCY)
 
@@ -190,7 +200,7 @@ class Reports:
             # The template goes back among the user's attached files, where the tools read it.
             attached = await asyncio.to_thread(self.uploads.save, owner, *template) if template else None
             note = recipe_note(document, attached)
-        answer, files = await run_report(self.agent, self.settings, owner, report, note)
+        answer, files = await run_report(self.agent, self.settings, owner, report, note, self.google)
         if document and not any(name.rsplit(".", 1)[-1] == document["filename"].rsplit(".", 1)[-1] for name, _, _ in files):
             raise RunError("document", f"{document['filename']} wasn't made.")
         today = (now or datetime.now(UTC)).astimezone(ZoneInfo(report["timezone"])).date().isoformat()

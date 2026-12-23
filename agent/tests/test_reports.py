@@ -73,6 +73,25 @@ async def test_due_reports_run_and_are_emailed_once():
     assert "hotel FRA selected" in client.messages.requests[0]["system"]
 
 
+async def test_google_files_in_a_report_are_read_again_each_time(tmp_path):
+    from pms_agent.google_files import GoogleFiles
+    from pms_agent.uploads import UploadStore
+    from test_google_files import SHEET, google
+
+    client = FakeClient(text_reply("Done."), text_reply("Done."))
+    settings = Settings(mcp_url="unused", smtp_host="smtp.example")
+    served = []
+    store = ConversationStore(":memory:")
+    reports = Reports(settings, store, ChatAgent(settings, client, toy_server()), sender=lambda *a: None,
+                      google=GoogleFiles(UploadStore(tmp_path), google(served)))
+    report = store.create_report("ann@hotel.example", "Budget", f"Compare with {SHEET}/edit#gid=0", None, "en", "daily")
+    for _ in range(2):
+        await reports.send("ann@hotel.example", report)
+    asked = [r["messages"][0]["content"] for r in client.messages.requests]
+    assert all(f"xlsx, 1 KB, a copy of {SHEET})" in a for a in asked) and asked[0] != asked[1]
+    assert len(list((tmp_path / "uploads").glob("*.json"))) == 2
+
+
 def test_markdown_html_and_render():
     assert strip_suggestions("Done.\n\n```suggestions\n- x\n```") == "Done."
     html = markdown_html("# Title\nLine\n\n- one\n- **two**\n\n| a | b |\n|---|---|\n| 1 | <2> |")

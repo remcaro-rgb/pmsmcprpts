@@ -114,3 +114,10 @@ jobs:
           docker compose --profile fns config -q
       - name: Build images
         run: docker compose --profile fns build
+      # The tests that need LibreOffice run here (the job above skips them), with the version, user
+      # and limits that users get. PMS_REQUIRE_OFFICE: without LibreOffice they fail.
+      - name: Attached files open in the MCP image
+        run: |
+          docker compose run --rm --no-deps -T -e HOME=/tmp -v "$PWD/mcp_server/tests:/tests:ro" mcp sh -c '
+            python -m venv --system-site-packages /tmp/venv && /tmp/venv/bin/pip install -q pytest==9.1.1 &&
+            PMS_REQUIRE_OFFICE=1 /tmp/venv/bin/python -m pytest -q -p no:cacheprovider /tests/test_uploads.py'

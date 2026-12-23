@@ -9,8 +9,9 @@ PMS_APP_DATABASE_URL turns on user accounts, as in the real agent.
 The stand-in picks a plan from keywords in the question, runs its tool steps (each step's input
 is built from earlier real results), then answers. Keywords: "refuse" -> refusal, "slow" -> a
 slowly streamed answer (to test Stop), "chart", "excel", "deck", "report" -> document flows,
-"channel" -> run_sql on v_channel_mix, "every day" or "every Sunday" -> schedule_task (with the last
-document made in the conversation, if any), anything else -> get_kpis for last quarter.
+"template", "picture" -> read the attached file, "channel" -> run_sql on v_channel_mix, "every day"
+or "every Sunday" -> schedule_task (with the last document made in the conversation, if any), anything
+else -> get_kpis for last quarter.
 """
 
 import argparse
@@ -161,6 +162,9 @@ PLANS = {
             {"cell": "B1", "text": "Q3 2026"},
             {"cell": "A4", "dataset_id": r[1]["dataset_id"], "columns": ["hotel_code", "occupancy", "adr"]}]}),
     ], "I filled in your template with Q3 2026 figures for the three hotels."),
+    "picture": ([
+        lambda r: ("read_uploaded_file", {"file_id": ATTACHED["file_id"]}),
+    ], "I can see your picture."),
     "report": ([
         lambda r: ("get_kpis", MONTHLY),
         lambda r: ("make_chart", {"dataset_id": r[0]["dataset_id"], "x": "period", "y": "occupancy",
@@ -176,9 +180,10 @@ ATTACHED: dict[str, str] = {}  # the file attached to the question being answere
 
 # Spanish versions for when the system prompt asks for Latin American Spanish: keywords that pick
 # each plan, closing texts, and the titles the plans give their documents.
-KEYWORDS_ES = {"template": "plantilla", "trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
+KEYWORDS_ES = {"template": "plantilla", "picture": "imagen", "trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
 CLOSINGS_ES = {
     "template": "Llené tu plantilla con las cifras del T3 2026 de los tres hoteles.",
+    "picture": "Puedo ver tu imagen.",
     "trend": "Ocupación mensual con su línea de tendencia y el ADR en el eje derecho.",
     "chart": "Esta es la ocupación mensual por hotel de los últimos 12 meses. Los tres hoteles tuvieron su pico en verano.",
     "excel": "Puse los KPI mensuales por hotel en una hoja de cálculo.",
@@ -202,6 +207,11 @@ def to_spanish(value):
     return TITLES_ES.get(value, value) if isinstance(value, str) else value
 
 
+def result_json(content):
+    """The JSON of a tool result, which comes with pictures when the tool read an image."""
+    return json.loads(content if isinstance(content, str) else content[0]["text"])
+
+
 def turn_results(messages):
     """Model-facing JSON of every tool result since the last question."""
     results = []
@@ -209,7 +219,7 @@ def turn_results(messages):
         if m["role"] == "user" and isinstance(m["content"], str):
             break
         if m["role"] == "user":
-            results[:0] = [json.loads(b["content"]) for b in m["content"] if not b.get("is_error")]
+            results[:0] = [result_json(b["content"]) for b in m["content"] if not b.get("is_error")]
     return results
 
 
@@ -245,6 +255,15 @@ RECOMMENDATIONS_ES = {"recommendations": [
     {"title": "Llenar entre semana en marzo", "detail": "De martes a jueves están al 52%.", "hotel": "",
      "impact": "−12 pp vs 2025", "kind": "risk", "question": "Muestra la ocupación entre semana en marzo"},
 ]}
+
+
+def google(request: httpx2.Request) -> httpx2.Response:
+    """Stands in for docs.google.com: every file is e2e/fixtures/layout.xlsx, and those with "private"
+    in their id ask to sign in."""
+    if "private" in request.url.path:
+        return httpx2.Response(302, headers={"location": "https://accounts.google.com/signin"})
+    return httpx2.Response(200, content=(Path(__file__).parent / "fixtures" / "layout.xlsx").read_bytes(),
+                           headers={"content-disposition": "attachment; filename=\"Budget 2026.xlsx\""})
 
 
 class ScriptedMessages:
@@ -316,9 +335,10 @@ def main():
     settings = Settings(cors_origins=[], artifacts_dir=artifacts, conversations_db=":memory:")
     if os.environ.get("PMS_MCP_URL"):
         # A separate MCP server (PMS_MCP_URL, PMS_MCP_TOKEN), e.g. with the user directory on.
-        app = create_app(settings, client, make_client=scripted_client)
+        app = create_app(settings, client, google_transport=httpx2.MockTransport(google), make_client=scripted_client)
     else:
-        app = create_app(settings, client, build_server(os.environ["PMS_DATABASE_URL"], artifacts_dir=artifacts))
+        app = create_app(settings, client, build_server(os.environ["PMS_DATABASE_URL"], artifacts_dir=artifacts),
+                         google_transport=httpx2.MockTransport(google))
     uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
 
 

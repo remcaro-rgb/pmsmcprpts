@@ -171,7 +171,7 @@ function AssistantMessageView({
   onSave?: () => void; // saves the question behind this answer as a report
   onSchedule?: (document?: FileInfo) => void; // schedules it, or a document it made, as a task
   onOpenTasks?: () => void;
-  hadFiles?: boolean; // files came with the question; a task won't have them, only a document it makes again
+  hadFiles?: boolean; // files came with the question that a task won't have, unless it's a document it makes again
   onAgain?: () => void; // asks the question behind this answer once more
   askedFor?: string; // the hotel and period it was asked for
   showUsage?: boolean; // the token count is for administrators

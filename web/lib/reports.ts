@@ -3,6 +3,7 @@
 
 import type { Message } from "./chat";
 import { INTL_LOCALE, type Locale, type Messages } from "./i18n";
+import type { Attachment } from "./uploads";
 
 export type Schedule = "none" | "daily" | "weekly" | "monthly";
 
@@ -52,9 +53,14 @@ export function recipientOf(text: string): Recipient | null {
 /** The request that gets the answer at `index` again on its own: its question and, for a follow-up
  * ("break that down by channel"), the questions before it. */
 export function requestOf(messages: Message[], index: number, t: Messages): string {
-  const [question = "", ...before] = messages.slice(0, index).flatMap((m) => (m.role === "user" ? [m.text] : [])).reverse();
+  const asked = messages.slice(0, index).flatMap((m) => (m.role === "user" ? [m] : [])).reverse();
+  // Google files are read again from their links, also the ones attached with the paperclip.
+  const withLinks = (text: string, files: Attachment[] = []) =>
+    [text, ...files.flatMap((f) => (f.link && !text.includes(f.link) ? [f.link] : []))].join("\n");
+  const question = asked[0] ? withLinks(asked[0].text, asked[0].files) : "";
+  const before = asked.slice(1);
   if (!before.length) return question;
-  const earlier = before.slice(0, 5).reverse().map((q) => `- ${q.length > 500 ? `${q.slice(0, 500)}…` : q}`);
+  const earlier = before.slice(0, 5).reverse().map((m) => `- ${withLinks(m.text.length > 500 ? `${m.text.slice(0, 500)}…` : m.text, m.files)}`);
   return `${question}\n\n${t.taskEarlier}\n${earlier.join("\n")}`;
 }
 

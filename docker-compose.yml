@@ -88,7 +88,7 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    mem_limit: 1g
+    mem_limit: 2g  # converting an attached document runs LibreOffice here
     pids_limit: 128
     logging: *default-logging
     depends_on:
@@ -308,5 +308,5 @@ volumes:
   mcpdata:
   caddy_data:
   # Generated charts and documents: written by mcp, served for download by agent. Files attached
-  # in the chat (uploads/): written by agent, read by mcp.
+  # in the chat (uploads/): written by agent, read (and converted copies added) by mcp.
   artifacts:
