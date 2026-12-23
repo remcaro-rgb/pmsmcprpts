@@ -14,7 +14,8 @@ trap 'kill $(jobs -p) 2>/dev/null' EXIT
 wait_for() { for _ in $(seq 60); do curl -s -o /dev/null "$1" && return; sleep 1; done; echo "No answer from $1" >&2; exit 1; }
 
 python3 e2e/fake_smtp.py --port 8115 --folder /tmp/pms-mail-mobile &
-PMS_USER_DIRECTORY=true PMS_MCP_SERVICE_TOKEN=$TOKEN PMS_RATE_LIMIT=off \
+# A simulator on the same machine leaves the database little time.
+PMS_STATEMENT_TIMEOUT_MS=60000 PMS_USER_DIRECTORY=true PMS_MCP_SERVICE_TOKEN=$TOKEN PMS_RATE_LIMIT=off \
   python3 -m pms_mcp --transport streamable-http --port 8113 &
 wait_for http://127.0.0.1:8113/mcp
 

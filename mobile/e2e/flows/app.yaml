@@ -40,7 +40,7 @@ appId: co.goliatt.app
 # Home: the website's figures, in its formats.
 - extendedWaitUntil:
     visible: "Occupancy today.*"
-    timeout: 30000
+    timeout: 90000
 - takeScreenshot: 04-home
 - tapOn:
     id: "period"
@@ -48,7 +48,7 @@ appId: co.goliatt.app
 - tapOn: "Last month"
 - extendedWaitUntil:
     visible: "ADR · last month.*"
-    timeout: 20000
+    timeout: 60000
 - scrollUntilVisible:
     element: "Cut OTA cancellations"
     timeout: 60000
