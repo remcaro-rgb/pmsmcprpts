@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import Any, Iterable
 from zoneinfo import ZoneInfo
 
+from .api_log import Call, reason
 from .conversations import ConversationStore
 from .loop import ChatAgent, echo_content, tool_definitions
 from .prompts import LANGUAGE_PROMPTS, RECOMMEND_ASK, RECOMMEND_PROMPT, SYSTEM_PROMPT
@@ -82,16 +83,25 @@ async def recommend(agent: ChatAgent, user: str | None, language: str,
                     hotel: str | None = None) -> list[dict[str, str]]:
     """Ask Claude for today's recommendations, as the signed-in user (the database limits the hotels);
     with `hotel` (a code), for that hotel only."""
-    ai = agent.ai.current()
+    ask = RECOMMEND_ASK[language] + (f" (hotel {hotel})" if hotel else "")
+    call = agent.calls.start(agent.ai.current(), "recommendations", user, hotel, ask)
+    try:
+        items = await _recommend(agent, call, user, language)
+    except BaseException as e:  # also when it's cancelled for taking too long
+        call.finish(error=reason(e, language))
+        raise
+    call.finish("\n\n".join(f"{i['title']}\n{i['detail']}" for i in items))
+    return items
+
+
+async def _recommend(agent: ChatAgent, call: Call, user: str | None, language: str) -> list[dict[str, str]]:
     async with agent._mcp(user) as mcp:
         tools = [t for t in tool_definitions((await mcp.list_tools()).tools) if t["name"] in DATA_TOOLS]
         system = (SYSTEM_PROMPT + LANGUAGE_PROMPTS[language]
                   + ("\n" + mcp.instructions if mcp.instructions else "") + RECOMMEND_PROMPT)
-        ask = RECOMMEND_ASK[language] + (f" (hotel {hotel})" if hotel else "")
-        messages: list[dict[str, Any]] = [{"role": "user", "content": ask}]
+        messages: list[dict[str, Any]] = [{"role": "user", "content": call.request}]
         for _ in range(agent.settings.max_tool_steps):
-            async with ai.client.beta.messages.stream(
-                    **agent._request(ai, system, [*tools, SUBMIT_TOOL], messages)) as stream:
+            async with call.stream(**agent._request(call.ai, system, [*tools, SUBMIT_TOOL], messages)) as stream:
                 message = await stream.get_final_message()
             if message.stop_reason == "refusal":
                 raise RecommendationError("The model declined.")

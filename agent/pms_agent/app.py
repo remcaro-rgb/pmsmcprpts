@@ -11,7 +11,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from datetime import time as dt_time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import anthropic
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
 from .ai_settings import AiSettings
+from .api_log import ApiLog, CallQuery
 from .config import Settings
 from .conversations import ConversationStore
 from .digest import Digest
@@ -336,10 +337,11 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
                               default_zone=settings.timezone)
     # Administrators exist only with accounts on; without them the .env decides.
     admin_store = store if settings.app_database_url else None
-    ai = AiSettings(settings, client, admin_store, make_client)
+    calls = ApiLog(admin_store, settings.api_log_days)
+    ai = AiSettings(settings, client, admin_store, make_client, calls)
     mailer = Mailer(settings, admin_store, resend_transport)
     messenger = Messenger(settings, mailer)
-    agent = ChatAgent(settings, client, mcp_target, ai)
+    agent = ChatAgent(settings, client, mcp_target, ai, calls=calls)
     uploads = UploadStore(settings.artifacts_dir)
     google = GoogleFiles(uploads, google_transport)
     overviews = Overviews(agent)
@@ -399,6 +401,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def prepare() -> str:
         """The day's recommendations, then the key figures, for everyone who looked lately (after
         the nightly import), so the first visit of the day doesn't wait for either."""
+        calls.prune()  # what is past PMS_API_LOG_DAYS goes even when nobody asks or reads anything
         made = await daily.prepare()
         readers = {owner or None for owner, _, _ in store.recommendation_readers()}
         active_readers = [u for u in readers if not u or await is_active_user(u)]
@@ -629,6 +632,28 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         except UserError as e:
             raise user_error(e) from None
 
+    @app.post("/api/admin/ai/test")
+    async def test_ai(body: AiChange, acting: User = Depends(admin)) -> dict[str, Any]:
+        """Asks Claude a short question with the settings in use, or with these changes to them, which
+        aren't saved. A failed test is an answer too: {ok: false, error}."""
+        try:
+            config = ai.trial(body.model_dump(exclude={"language"}, exclude_none=True), body.language)
+        except UserError as e:
+            raise user_error(e) from None
+        return await agent.test(config, acting.email, body.language)
+
+    @app.get("/api/admin/ai/calls")
+    def list_ai_calls(query: Annotated[CallQuery, Query()], _: User = Depends(admin)) -> dict[str, Any]:
+        """A page of the log of calls to Claude, with the total and cost of all that match."""
+        return calls.page(query)
+
+    @app.get("/api/admin/ai/calls/{call_id}")
+    def get_ai_call(call_id: int, _: User = Depends(admin)) -> dict[str, Any]:
+        """One call, with the whole question and answer."""
+        if (call := calls.get(call_id)) is None:
+            raise HTTPException(404, "Call not found.")
+        return call
+
     @app.post("/api/admin/ai/key")
     async def reveal_ai_key(response: Response, acting: User = Depends(admin)) -> dict[str, str]:
         """The API key in use, when an administrator asks to see it. A POST, so nothing caches it or
@@ -686,7 +711,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         """The design changed by Claude as the instruction says, to preview; it isn't saved."""
         text = MESSAGES[body.language]
         try:
-            design, note = await redesign(agent, body.instruction, body.design, body.language)
+            design, note = await redesign(agent, body.instruction, body.design, body.language, acting.email)
         except DesignError as e:
             raise HTTPException(502, text[e.code]) from None
         except Exception:
@@ -942,7 +967,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
                 reasons = MESSAGES[req.language]
                 asked = shown + attachment_note(attached, [(link, reasons[code]) for link, code in unopened])
                 async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period,
-                                               req.timezone):
+                                               req.timezone, shown=shown):
                     events.append(ev)
                     yield _sse(ev["event"], ev["data"])
                 # Only completed turns are kept, matching the history (failed turns are rolled back).

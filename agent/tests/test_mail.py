@@ -16,6 +16,7 @@ from pydantic import ValidationError
 
 from fakes import FakeClient, refusal, text_reply, tool_calls
 from pms_agent import mailer as mailer_module
+from pms_agent.api_log import ApiLog, CallQuery
 from pms_agent.app import create_app
 from pms_agent.config import Settings
 from pms_agent.conversations import ConversationStore
@@ -24,6 +25,7 @@ from pms_agent.mail_ai import SUBMIT, TOOL, DesignError, redesign
 from pms_agent.mail_design import Block, Design, Palette, contrast, for_browser, render, render_text
 from pms_agent.mail_samples import sample
 from pms_agent.mailer import MailError, Mailer
+from pms_agent.prompts import MESSAGES
 from pms_agent.users import UserDirectory, UserError
 from test_loop import toy_server
 
@@ -279,9 +281,9 @@ def given(design: dict, note="Listo.", id_="d1"):
     return tool_calls((id_, SUBMIT, {"design": design, "note": note}))
 
 
-def agent_with(*script):
+def agent_with(*script, calls=None):
     client = FakeClient(*script)
-    return ChatAgent(Settings(mcp_url="unused", effort="max"), client, toy_server()), client
+    return ChatAgent(Settings(mcp_url="unused", effort="max"), client, toy_server(), calls=calls), client
 
 
 @pytest.mark.anyio
@@ -311,6 +313,19 @@ async def test_claude_that_declines_or_never_gets_it_right():
     with pytest.raises(DesignError) as e:
         await redesign(agent, "x", Design(), "en")
     assert e.value.code == "mail_design_failed"
+
+
+@pytest.mark.anyio
+async def test_designs_are_in_the_log_of_api_calls(tmp_path):
+    calls = ApiLog(ConversationStore(str(tmp_path / "calls.db")))
+    agent, _ = agent_with(text_reply("Here it is!"), given(DARK.model_dump(), "Puse el logo al centro."), refusal(), calls=calls)
+    await redesign(agent, "Pon el logo al centro", Design(), "es", BOSS)
+    with pytest.raises(DesignError):
+        await redesign(agent, "x", Design(), "en", BOSS)
+    declined, done = calls.page(CallQuery())["calls"]
+    assert (done["kind"], done["user"], done["request"], done["reply"], done["requests"], done["effort"], done["failed"]) == (
+        "email_design", BOSS, "Pon el logo al centro", "Puse el logo al centro.", 2, "medium", False)
+    assert declined["failed"] and declined["error"] == MESSAGES["en"]["mail_design_refused"]
 
 
 def test_the_tool_offers_what_a_design_takes():

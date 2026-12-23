@@ -48,6 +48,8 @@ ORDER BY cancellation_rate DESC"""
 
 
 class ScriptedStream:
+    model = ""  # as the answer names it
+
     def __init__(self, content, stop_reason, chunks, delay):
         self.content, self.stop_reason, self.chunks, self.delay = content, stop_reason, chunks, delay
 
@@ -65,12 +67,16 @@ class ScriptedStream:
     def __aiter__(self):
         return self._events()
 
-    async def get_final_message(self):
+    @property
+    def current_message_snapshot(self):
         usage = SimpleNamespace(input_tokens=1200, output_tokens=180, cache_read_input_tokens=5400,
                                 cache_creation_input_tokens=0)
         details = SimpleNamespace(category="cyber") if self.stop_reason == "refusal" else None
         return SimpleNamespace(content=self.content, stop_reason=self.stop_reason, usage=usage,
-                               stop_details=details)
+                               stop_details=details, model=self.model)
+
+    async def get_final_message(self):
+        return self.current_message_snapshot
 
 
 def text_stream(text, delay=0.02, size=12):
@@ -404,13 +410,25 @@ class ScriptedMessages:
         self.api_key = api_key
 
     async def create(self, **params):
-        """The test question asked before AI settings are saved: a key with "refused" in it fails."""
+        """The question asked before AI settings are saved."""
+        self._check_key()
+        return SimpleNamespace(content=[], stop_reason="end_turn", model=params["model"],
+                               usage=SimpleNamespace(input_tokens=8, output_tokens=1))
+
+    def _check_key(self):
+        """A key with "refused" in it fails, as Anthropic answers a wrong one."""
         if "refused" in self.api_key:
             request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
-            raise anthropic.AuthenticationError("invalid x-api-key", response=httpx2.Response(401, request=request), body=None)
-        return SimpleNamespace(content=[], stop_reason="end_turn")
+            raise anthropic.AuthenticationError("invalid x-api-key", response=httpx2.Response(401, request=request),
+                                                body={"type": "error", "error": {"message": "invalid x-api-key"}})
 
     def stream(self, **params):
+        self._check_key()
+        stream = self._answer(params)
+        stream.model = params["model"]
+        return stream
+
+    def _answer(self, params):
         messages = params["messages"]
         question = next(m["content"] for m in reversed(messages)
                         if m["role"] == "user" and isinstance(m["content"], str)).lower()
@@ -426,6 +444,10 @@ class ScriptedMessages:
             return text_stream("The tool failed: " + last["content"][0]["content"])
         results = turn_results(messages)
         spanish = "Latin American Spanish" in params["system"]
+        if "tools" not in params:  # the Admin page's test request
+            model, effort = params["model"], params["output_config"]["effort"]
+            return text_stream(f"Confirmado: modelo {model} con esfuerzo {effort}." if spanish
+                               else f"Confirmed: model {model} at {effort} effort.")
         if any(t["name"] == "set_email_design" for t in params["tools"]):
             return tool_stream("set_email_design", redesigned(messages[0]["content"], spanish), "Changing the header.")
         if any(t["name"] == "give_recommendations" for t in params["tools"]):

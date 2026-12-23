@@ -39,6 +39,8 @@ class Settings:
     fns_password: str = field(default_factory=lambda: os.environ.get("FNS_PASSWORD") or "", repr=False)
     fns_secret_key: str = field(default_factory=lambda: os.environ.get("FNS_SECRET_KEY") or "", repr=False)
     fns_base_url: str = field(default_factory=lambda: os.environ.get("FNS_BASE_URL") or "https://ms.fnsmanager.com")
+    # Days the Admin page's log of calls to Claude (api_log.py) keeps them.
+    api_log_days: int = field(default_factory=lambda: int(os.environ.get("PMS_API_LOG_DAYS") or "365"))
     # When the day's recommendations are made again (the hotels' time zone).
     timezone: str = field(default_factory=lambda: os.environ.get("PMS_TIMEZONE", "UTC"))
     # The daily email (digest.py) goes out at PMS_DIGEST_TIME (PMS_TIMEZONE) to the users who turn it

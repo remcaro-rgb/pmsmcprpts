@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,10 +16,11 @@ from mcp.shared._httpx_utils import create_mcp_http_client
 
 from . import genui
 from .ai_settings import AiConfig, AiSettings
+from .api_log import ApiLog, Call, reason
 from .config import Settings
 from .conversations import Conversation
 from .prompts import (HOTEL_PROMPT, INTERFACE_PROMPT, LANGUAGE_PROMPTS, MESSAGES, PERIOD_PROMPT, PERIODS,
-                      SCHEDULED_PROMPT, SYSTEM_PROMPT, TASKS_PROMPT)
+                      SCHEDULED_PROMPT, SYSTEM_PROMPT, TASKS_PROMPT, TEST_PROMPT, strip_suggestions)
 
 log = logging.getLogger(__name__)
 
@@ -27,6 +29,7 @@ PREVIEW_ROWS_FOR_UI = 50
 # Tools whose pictures the model looks at. A chart's picture is for other apps: the model knows its data.
 TOOLS_WITH_PICTURES = {"read_uploaded_file"}
 MAX_JSON_RETRIES = 2
+TEST_TIMEOUT = 60.0
 # Blocks a declining model produced before a mid-output fallback; they must not be echoed back.
 DROP_BEFORE_FALLBACK = {"thinking", "redacted_thinking", "tool_use"}
 
@@ -45,9 +48,6 @@ class ToolContext:
     hotel: str | None = None
     timezone: str | None = None  # the user's (IANA name), as their browser says
     messages: list[dict[str, Any]] = field(default_factory=list)  # the conversation so far
-
-
-USAGE_FIELDS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
 
 
 def _event(kind: str, /, **data: Any) -> Event:
@@ -107,13 +107,14 @@ def _ui_result(structured: Any) -> Any:
 
 class ChatAgent:
     def __init__(self, settings: Settings, client: anthropic.AsyncAnthropic, mcp_target: Any = None,
-                 ai: AiSettings | None = None, local_tools: Any = None):
+                 ai: AiSettings | None = None, local_tools: Any = None, calls: ApiLog | None = None):
         self.settings = settings
         # Tools that run here instead of on the MCP server (tasks.py): `definitions()` and
         # `async call(name, args, context)`, which raises ToolFailure.
         self.local_tools = local_tools
         # The client, model and effort of each turn (an administrator can change them).
         self.ai = ai or AiSettings(settings, client)
+        self.calls = calls or ApiLog()
         # A URL, or an in-process MCPServer (tests).
         self.mcp_target = mcp_target or settings.mcp_url
 
@@ -150,15 +151,20 @@ class ChatAgent:
     async def run_turn(self, conv: Conversation, user_text: str, user: str | None = None,
                        language: str = "en", hotel: str | None = None,
                        period: str | None = None, timezone: str | None = None,
-                       scheduled: bool = False) -> AsyncIterator[Event]:
+                       scheduled: bool = False, shown: str | None = None) -> AsyncIterator[Event]:
         """Run one user turn, yielding UI events. The caller must hold conv.lock.
 
         `scheduled`: a scheduled task running by itself, which can't schedule or change others, and
-        whose answer is a message, with no interface to draw.
+        whose answer is a message, with no interface to draw. `shown`: what the user wrote, when
+        `user_text` has notes for the model too (for the log of calls).
 
         History is only kept when the turn completes; on refusal, error or disconnect it is
         rolled back to where the turn started (only the tail is removed, never earlier turns).
         """
+        # The model and effort are the same for the whole turn, even if they're changed meanwhile.
+        call = self.calls.start(self.ai.current(), "task" if scheduled else "chat", user, hotel, shown or user_text)
+        said: list[str] = []
+        failure = MESSAGES[language]["stopped"]  # unless it ends some other way
         start = len(conv.messages)
         conv.messages.append({"role": "user", "content": user_text})
         completed = False
@@ -179,12 +185,22 @@ class ChatAgent:
                               + (PERIOD_PROMPT.format(period=PERIODS.get(period, period)) if period else "")
                               + (TASKS_PROMPT if local else "") + (SCHEDULED_PROMPT if scheduled else ""))
                     context = ToolContext(user, language, hotel, timezone, conv.messages)
-                    async for event in self._loop(conv, mcp, system, tools, MESSAGES[language], local, context):
-                        if event["event"] == "done":
-                            completed = True
-                        yield event
+                    # Closed at once when the user stops the answer, so what it used is counted.
+                    async with aclosing(self._loop(conv, mcp, system, tools, MESSAGES[language], call, local,
+                                                   context)) as events:
+                        async for event in events:
+                            if event["event"] == "done":
+                                completed = True
+                            elif event["event"] == "text":
+                                said.append(event["data"]["text"])
+                            elif event["event"] == "tool_call":
+                                said.append("\n\n")
+                            elif event["event"] in ("error", "refusal"):
+                                failure = event["data"]["message"]
+                            yield event
                 except Exception as e:
                     log.exception("turn failed")
+                    failure = reason(e, language)
                     yield _event("error", message=_error_message(e))
         except Exception as e:  # could not connect to the MCP server
             log.exception("MCP connection failed")
@@ -192,20 +208,39 @@ class ChatAgent:
         finally:
             if not completed:
                 del conv.messages[start:]
+            call.finish(strip_suggestions("".join(said)), "" if completed else failure)
+
+    async def test(self, ai: AiConfig, user: str | None, language: str = "en") -> dict[str, Any]:
+        """One short question with these settings, sent the way the chat sends its own, so what works
+        here works there. The model is the one Anthropic's answer names; the answer doesn't say the
+        effort, so that is the one sent (Anthropic refuses one the model doesn't have)."""
+        text = MESSAGES[language]
+        call = self.calls.start(ai, "test", user, None, text["test_ask"].format(model=ai.model, effort=ai.effort))
+        params = self._request(ai, TEST_PROMPT + LANGUAGE_PROMPTS[language], [], [{"role": "user", "content": call.request}])
+        del params["tools"]
+        reply = error = ""
+        try:
+            async with asyncio.timeout(TEST_TIMEOUT), call.stream(**params) as stream:
+                message = await stream.get_final_message()
+            reply = "".join(b.text for b in message.content if b.type == "text").strip()
+            error = text["refusal"] if message.stop_reason == "refusal" else "" if reply else text["no_answer"]
+        except Exception as e:
+            log.warning("the AI settings test failed: %s", type(e).__name__)
+            error = reason(e, language)
+        call.finish(reply, error)
+        return {"ok": not error, "model": ai.model, "answered_by": call.answered_by, "effort": ai.effort,
+                "request": call.request, "reply": reply, "error": error or None, "seconds": round(call.seconds, 3),
+                "tokens": sum(call.usage.values()), "cost": call.cost}
 
     async def _loop(self, conv: Conversation, mcp: Client, system: str, tools: list[dict],
-                    text: dict[str, str], local: Any = None,
+                    text: dict[str, str], call: Call, local: Any = None,
                     context: ToolContext | None = None) -> AsyncIterator[Event]:
-        ai = self.ai.current()  # the same for the whole turn
         json_retries = 0
         step = 0
-        # Usage summed over every API request in the turn (the done event reports the turn).
-        totals = dict.fromkeys(USAGE_FIELDS, 0)
-        requests = 0
         while step < self.settings.max_tool_steps:
             try:
                 drawing, drawn = None, 0  # the interface being written, and how much of it was sent
-                async with ai.client.beta.messages.stream(**self._request(ai, system, tools, conv.messages)) as stream:
+                async with call.stream(**self._request(call.ai, system, tools, conv.messages)) as stream:
                     async for ev in stream:
                         if ev.type == "text":
                             yield _event("text", text=ev.text)
@@ -222,9 +257,6 @@ class ChatAgent:
                                 yield event
                     message = await stream.get_final_message()
                 json_retries = 0
-                requests += 1
-                for f in USAGE_FIELDS:
-                    totals[f] += getattr(message.usage, f, None) or 0
             except ValueError:
                 # Tool input the SDK could not parse at all (eager input streaming). There is no
                 # complete tool_use block to answer, so re-issue the request.
@@ -247,12 +279,13 @@ class ChatAgent:
 
             tool_uses = [b for b in content if b["type"] == "tool_use"]
             if not tool_uses:
-                yield _event("done", stop_reason=message.stop_reason, usage=totals, requests=requests,
-                             model=getattr(message, "model", None) or ai.model)
+                # Summed over every request of the turn.
+                yield _event("done", stop_reason=message.stop_reason, usage=call.usage, requests=call.requests,
+                             model=call.answered_by or call.ai.model)
                 return
             if message.stop_reason == "max_tokens":
                 # A truncated tool input can parse as a valid partial object; don't run it.
-                yield _event("error", message=text["max_tokens"], usage=totals, requests=requests)
+                yield _event("error", message=text["max_tokens"], usage=call.usage, requests=call.requests)
                 return
 
             for b in tool_uses:
@@ -270,7 +303,7 @@ class ChatAgent:
 
         # The turn failed, but its requests were billed: report them like done does.
         yield _event("error", message=text["max_steps"].format(steps=self.settings.max_tool_steps),
-                     usage=totals, requests=requests)
+                     usage=call.usage, requests=call.requests)
 
     async def _call_tool(self, mcp: Client, block: dict[str, Any], local: Any = None,
                          context: ToolContext | None = None) -> tuple[dict[str, Any], Any]:

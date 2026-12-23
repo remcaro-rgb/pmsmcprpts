@@ -9,8 +9,10 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from .api_log import Call, reason
 from .loop import ChatAgent, echo_content
 from .mail_design import BRAND_BLUE, MAX_BLOCKS, MAX_TEXT, Design
+from .prompts import MESSAGES
 
 log = logging.getLogger(__name__)
 
@@ -88,24 +90,31 @@ class DesignError(RuntimeError):
         self.code = code
 
 
-async def redesign(agent: ChatAgent, instruction: str, design: Design, language: str) -> tuple[Design, str]:
-    """The design changed as asked, and what to tell the administrator about it."""
-    try:
-        return await asyncio.wait_for(_redesign(agent, instruction, design, language), TIMEOUT)
-    except TimeoutError:
-        raise DesignError("mail_design_timeout") from None
-
-
-async def _redesign(agent: ChatAgent, instruction: str, design: Design, language: str) -> tuple[Design, str]:
+async def redesign(agent: ChatAgent, instruction: str, design: Design, language: str,
+                   user: str | None = None) -> tuple[Design, str]:
+    """The design changed as asked by the administrator `user`, and what to tell them about it."""
     ai = agent.ai.current()
     if ai.effort not in ("low", "medium"):  # someone is waiting, and a design doesn't need more
         ai = dataclasses.replace(ai, effort="medium")
+    call = agent.calls.start(ai, "email_design", user, None, instruction)
+    try:
+        made, note = await asyncio.wait_for(_redesign(agent, call, instruction, design, language), TIMEOUT)
+    except BaseException as e:
+        call.finish(error=MESSAGES[language][e.code] if isinstance(e, DesignError) else reason(e, language))
+        if isinstance(e, TimeoutError):
+            raise DesignError("mail_design_timeout") from None
+        raise
+    call.finish(note)
+    return made, note
+
+
+async def _redesign(agent: ChatAgent, call: Call, instruction: str, design: Design, language: str) -> tuple[Design, str]:
     messages: list[dict[str, Any]] = [{
         "role": "user",
         "content": f"<current_design>\n{design.model_dump_json()}\n</current_design>\n\n{instruction}"}]
     for _ in range(MAX_STEPS):
-        async with ai.client.beta.messages.stream(
-                **agent._request(ai, f"{PROMPT}\n\n{LANGUAGES[language]}", [TOOL], messages)) as stream:
+        async with call.stream(
+                **agent._request(call.ai, f"{PROMPT}\n\n{LANGUAGES[language]}", [TOOL], messages)) as stream:
             message = await stream.get_final_message()
         if message.stop_reason == "refusal":
             raise DesignError("mail_design_refused")
