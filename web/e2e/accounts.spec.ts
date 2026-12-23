@@ -47,7 +47,7 @@ async function createUser(page: Page, name: string, email: string, more: () => P
   await page.goto("/admin");
   await page.getByRole("button", { name: "New user" }).click();
   await expect(page.getByLabel(/password/i)).toHaveCount(0); // the server makes it
-  await page.getByLabel("Name").fill(name);
+  await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("Email").fill(email);
   await more();
   await page.getByRole("button", { name: "Create and send the welcome email" }).click();
@@ -108,7 +108,28 @@ test("administrators manage users, and users see only their hotels", async ({ pa
     await page.getByLabel("Phone").fill("+351 912 345 678");
     await page.getByLabel("Unique ID").fill(`EMP-${Date.now()}`);
     await page.getByLabel("Notes").fill("Front office, Lisbon");
-    await page.getByRole("checkbox", { name: /^LIS/ }).check();
+    // The first box ticks and unticks every hotel, or only the ones the filter finds.
+    const all = page.getByRole("checkbox", { name: /^Select/ });
+    const filter = page.getByRole("searchbox", { name: "Filter by name, code or city" });
+    const chosen = page.getByRole("status").filter({ hasText: "selected" });
+    await all.check();
+    await expect(chosen).toHaveText(/^(\d+) of \1 selected$/);
+    await filter.fill("lisbon");
+    await filter.press("Enter"); // doesn't send the form
+    await expect(page.locator("input[name=hotel]")).toHaveCount(1);
+    await expect(all).toBeChecked();
+    await page.getByRole("checkbox", { name: "Select the one that matches" }).uncheck();
+    await filter.fill("no such hotel");
+    await expect(page.getByText("No hotels match.")).toBeVisible();
+    await filter.fill("");
+    await expect(page.getByRole("checkbox", { name: /LIS/ })).not.toBeChecked();
+    await expect(page.getByRole("checkbox", { name: /BCN/ })).toBeChecked();
+    expect(await all.evaluate((box: HTMLInputElement) => box.indeterminate)).toBe(true);
+    await all.check();
+    await all.uncheck();
+    await expect(chosen).toHaveText(/^0 of/);
+    await page.getByRole("checkbox", { name: /LIS/ }).check();
+    await expect(chosen).toHaveText(/^1 of/);
   });
   await expect(page.getByRole("row", { name: new RegExp(user.email) })).toContainText("LIS");
   await expect(page.getByRole("row", { name: new RegExp(user.email) })).toContainText("Hasn't signed in yet");
@@ -120,6 +141,39 @@ test("administrators manage users, and users see only their hotels", async ({ pa
   await pmsId.fill("0");
   await expect(page.getByRole("button", { name: "Save LIS" })).toBeDisabled();
   await pmsId.fill(original);
+
+  // Every column sorts and filters; a row out of sight keeps what was typed in it.
+  const codes = page.locator("tbody tr:visible td:first-child");
+  const sortByCode = page.getByRole("columnheader", { name: "Code" });
+  await sortByCode.getByRole("button", { name: "Code", exact: true }).click();
+  await expect(sortByCode).toHaveAttribute("aria-sort", "ascending");
+  const ascending = await codes.allTextContents();
+  await sortByCode.getByRole("button", { name: "Code", exact: true }).click();
+  await expect(sortByCode).toHaveAttribute("aria-sort", "descending");
+  expect(await codes.allTextContents()).toEqual(ascending.toReversed());
+  await pmsId.fill("77");
+  await page.getByRole("button", { name: "Filter by City" }).click();
+  await page.getByRole("combobox", { name: "City" }).selectOption("Barcelona");
+  await expect(codes).toHaveText(["BCN"]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: "Filter by City (on)" })).toBeFocused();
+  await page.getByRole("button", { name: "Filter by Hotel" }).click();
+  await expect(page.getByRole("searchbox", { name: "Hotel" })).toBeFocused();
+  await page.keyboard.type("tagus");
+  await expect(page.getByText("No hotels match.")).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("searchbox", { name: "Hotel" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await expect(codes).toHaveCount(ascending.length);
+  await expect(pmsId).toHaveValue("77");
+  await pmsId.fill(original);
+
+  // The header is the colour of the main buttons, with white labels, in both themes.
+  for (const dark of [false, true]) {
+    await page.evaluate((on) => document.documentElement.classList.toggle("dark", on), dark);
+    await expect(page.locator("thead")).toHaveCSS("background-color", "rgb(4, 104, 191)");
+    await expect(sortByCode).toHaveCSS("color", "rgb(255, 255, 255)");
+  }
 
   await page.context().clearCookies();
 
@@ -214,23 +268,89 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
   await expect(card.getByRole("button", { name: "Pause" })).toBeVisible();
 });
 
-test("administrators filter the import log", async ({ page }) => {
+test("administrators sort, filter and page through the import log", async ({ page }) => {
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   await expect(page.getByTestId("kpis")).toBeVisible();
+  // 120 lines stand in for the importer's; the agent's tests cover what it answers to each filter.
+  const asked: URLSearchParams[] = [];
+  const line = (id: number) => ({
+    id, at: new Date(Date.UTC(2026, 6, 1, 3, 0, id)).toISOString(), level: "error", message: `pos: HTTP 500 (${id})`, hotel_id: 1, code: "LIS", run_id: 7,
+  });
+  await page.route("**/api/admin/fns/log?*", (route) => {
+    const q = new URL(route.request().url()).searchParams;
+    asked.push(q);
+    const total = q.has("q") || q.has("message") ? 0 : 120;
+    const [number, size] = [Number(q.get("page")), Number(q.get("size"))];
+    const ids = Array.from({ length: total }, (_, i) => 120 - i).slice((number - 1) * size, number * size);
+    return route.fulfill({ json: { entries: ids.map(line), counts: { error: total, warning: 0, info: 0 }, total } });
+  });
+  await page.route("**/api/admin/fns/log/120", (route) => route.fulfill({ json: { ...line(120), command: "curl pos", output: "HTTP 500 in 1 s" } }));
   await page.goto("/admin");
   await page.getByRole("tab", { name: "Import log" }).click();
   const log = page.getByTestId("fns-log");
-  await expect(log.getByLabel("From")).toBeVisible();
-  await expect(log.getByLabel("To")).toBeVisible();
-  await expect(log.getByLabel("Hotel")).toBeVisible();
+  const lines = log.getByTestId("log-line");
+  const last = () => Object.fromEntries(asked.at(-1)!);
+  await expect(lines).toHaveCount(50);
+  await expect(log.getByText("120 lines")).toBeVisible();
+  expect(last()).toMatchObject({ sort: "at", desc: "true", page: "1", size: "50" });
+
+  // Pages, their size, and the order.
+  await log.getByRole("button", { name: "Next" }).click();
+  await expect(log.getByRole("navigation")).toContainText("Page 2 of 3");
+  await expect(lines.first()).toContainText("(70)");
+  await log.getByLabel("Rows per page").selectOption("100");
+  await expect(lines).toHaveCount(100);
+  await expect(log.getByRole("navigation")).toContainText("Page 1 of 2");
+  const message = log.getByRole("columnheader", { name: "Message" });
+  await message.getByRole("button", { name: "Message", exact: true }).click();
+  await expect(message).toHaveAttribute("aria-sort", "ascending");
+  await expect.poll(last).toMatchObject({ sort: "message", desc: "false" });
+
+  // A line opens to its command and its answer, from the button or anywhere on it.
+  await lines.first().getByRole("button", { name: "Details" }).click();
+  await expect(log.getByTestId("log-detail")).toContainText("curl pos");
+  await lines.first().getByText("pos: HTTP 500 (120)").click();
+  await expect(log.getByTestId("log-detail")).toHaveCount(0);
+
+  // The filters above the grid and the ones in its headers are the same.
   for (const status of ["Failed", "Warning", "Information"]) await expect(log.getByRole("checkbox", { name: new RegExp(status) })).toBeChecked();
-  // A search nothing matches empties the list; so does choosing no status.
-  await log.getByLabel("Search").fill("no-such-line-anywhere");
+  await log.getByRole("button", { name: "Filter by Status" }).click();
+  await log.getByRole("group", { name: "Filter by Status" }).getByRole("checkbox", { name: /Information/ }).uncheck();
+  await expect.poll(() => asked.at(-1)!.getAll("level")).toEqual(["error", "warning"]);
+  await page.keyboard.press("Escape");
+  await expect(log.getByRole("checkbox", { name: /Information/ })).not.toBeChecked();
+  await expect(log.getByRole("button", { name: "Filter by Status (on)" })).toBeFocused();
+  await log.getByRole("combobox", { name: "Hotel" }).selectOption("Importer");
+  await expect(log.getByRole("button", { name: "Filter by Hotel (on)" })).toBeVisible();
+  await expect.poll(last).toMatchObject({ hotel: "0" });
+
+  // With nothing to show, the headers stay, to change the filter.
+  await log.getByRole("button", { name: "Filter by Message" }).click();
+  await expect(log.getByRole("searchbox", { name: "Message" })).toBeFocused();
+  await page.keyboard.type("no-such-line");
   await expect(log.getByText("No log lines match these filters.")).toBeVisible();
+  expect(last()).toMatchObject({ message: "no-such-line" });
+  await log.getByRole("button", { name: "Clear this filter" }).click();
+  await expect(lines).toHaveCount(100);
+  await page.keyboard.press("Escape");
+  await log.getByLabel("Search").fill("no-such-line-anywhere");
+  await expect(lines).toHaveCount(0);
   await expect(log.getByTestId("log-count-error")).toHaveText("0");
-  await log.getByLabel("Search").fill("");
+  await log.getByRole("button", { name: "Clear filters" }).click();
+  await expect(lines).toHaveCount(100);
+  await expect(log.getByLabel("Search")).toHaveValue("");
+
+  // Choosing no status empties the grid.
   for (const status of ["Failed", "Warning", "Information"]) await log.getByRole("checkbox", { name: new RegExp(status) }).uncheck();
-  await expect(log.getByTestId("log-line")).toHaveCount(0);
+  await expect(lines).toHaveCount(0);
+
+  // On a phone each line is a card, and nothing is cut off.
+  await log.getByRole("button", { name: "Clear filters" }).click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await log.getByLabel("Sort by").selectOption("Hotel");
+  await expect.poll(last).toMatchObject({ sort: "hotel" });
+  await expect(lines.first().getByText("LIS")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
 test("a long import list shows what needs attention, filters, and opens on demand", async ({ page }) => {
@@ -554,7 +674,7 @@ test.describe("account security", () => {
     });
     await page.goto("/admin");
     await page.getByRole("button", { name: "New user" }).click();
-    await page.getByLabel("Name").fill("Cam Change");
+    await page.getByLabel("Name", { exact: true }).fill("Cam Change");
     await page.getByLabel("Email").fill(email);
     await page.getByRole("button", { name: "Create and send the welcome email" }).click();
     const dialog = page.getByRole("dialog", { name: "The change is saved, but Cam Change wasn't emailed" });
@@ -733,7 +853,7 @@ test("administrators set up Resend, design the emails by hand and with AI, and s
   await expect(blocks.nth(3)).toContainText("Text");
   await expect(blocks.nth(4)).toContainText("Button");
   await expect(panel.getByRole("button", { name: "Remove: Logo" })).toHaveCount(0);
-  const kind = panel.getByLabel("Email", { exact: true });
+  const kind = panel.getByLabel("Template:");
   await expect(kind.getByRole("option")).toHaveCount(9);
   await kind.selectOption("Account: welcome");
   await expect(email.getByText("Temporary password").first()).toBeVisible();
@@ -822,6 +942,14 @@ test("administrators test the AI settings and look up every call to Claude in th
   await log.getByRole("combobox", { name: "Effort" }).selectOption("medium");
   await expect(log.getByRole("button", { name: "Filters (4)" })).toBeVisible();
 
+  // A column's header has the same filter as the panel.
+  await log.getByRole("button", { name: "Filters (4)" }).click();
+  await log.getByRole("button", { name: "Filter by Model and effort (on)" }).click();
+  await expect(log.getByRole("combobox", { name: "Effort" })).toHaveValue("medium");
+  await log.getByRole("button", { name: "Clear this filter" }).click();
+  await page.keyboard.press("Escape");
+  await expect(log.getByRole("button", { name: "Filters (3)" })).toBeVisible();
+
   // The question took two requests, added up; opening it shows them and the whole answer.
   await expect(calls).toHaveCount(1);
   await expect(calls).toContainText(ACCOUNTS_ADMIN.email);
@@ -830,8 +958,10 @@ test("administrators test the AI settings and look up every call to Claude in th
   const detail = log.getByTestId("api-call-detail");
   await expect(detail).toContainText("Requests to Anthropic2");
   await expect(detail.getByRole("group", { name: "Reply" })).toContainText("Here is what the database shows");
+  await log.getByRole("button", { name: "Filter by Tokens (on)" }).click();
   await log.getByRole("spinbutton", { name: "Tokens, minimum" }).fill("13561");
   await expect(log).toContainText("No calls match these filters.");
+  await log.getByRole("spinbutton", { name: "Tokens, minimum" }).press("Enter");
   await log.getByRole("button", { name: "Clear filters" }).click();
 
   // Pages, and the order of the whole log rather than of the page.
@@ -842,11 +972,11 @@ test("administrators test the AI settings and look up every call to Claude in th
   await expect(log.getByRole("navigation")).toContainText(/Page 2 of \d/);
   await expect(calls.filter({ hasText: question })).toHaveCount(1);
   const tokens = log.getByRole("columnheader", { name: "Tokens" });
-  await tokens.getByRole("button").click();
+  await tokens.getByRole("button", { name: "Tokens", exact: true }).click();
   await expect(tokens).toHaveAttribute("aria-sort", "descending");
   await expect(log.getByRole("navigation")).toContainText(/Page 1 of \d/);
   await expect(calls.filter({ hasText: question })).toHaveCount(1); // the tests used fewer
-  await tokens.getByRole("button").click();
+  await tokens.getByRole("button", { name: "Tokens", exact: true }).click();
   await expect(tokens).toHaveAttribute("aria-sort", "ascending");
   await expect(calls.first()).toContainText("HTTP 401");
   await expect(log.locator("[aria-sort]")).toHaveCount(1);

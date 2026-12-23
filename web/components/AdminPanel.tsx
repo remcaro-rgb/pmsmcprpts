@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Account, Delivery, Hotel } from "@/lib/agent";
+import { matches, sorted } from "@/lib/grid";
 import AiPanel from "./AiPanel";
 import { ConfirmDialog } from "./ConfirmDialog";
 import Copy from "./Copy";
 import FnsLog from "./FnsLog";
 import FnsPanel from "./FnsPanel";
+import { ColumnHead, gridBox, gridButton, gridField, gridHead, Labelled, PlainHead } from "./Grid";
+import HotelAccess from "./HotelAccess";
 import { useI18n } from "./I18n";
 import { GoliattMark } from "./Logo";
 import MailPanel from "./MailPanel";
@@ -232,29 +235,29 @@ export default function AdminPanel({ me }: { me: Account }) {
                 </li>
               ))}
             </ul>
-            <div className="mt-4 overflow-x-auto max-sm:hidden">
+            <div className={`mt-4 max-sm:hidden ${gridBox}`}>
               <table className="w-full text-left text-sm">
-                <thead className="border-b border-stone-200 text-xs text-stone-500 dark:border-stone-800">
+                <thead className={gridHead}>
                   <tr>
-                    <th className="py-2 pr-3 font-medium">{t.fieldName}</th>
-                    <th className="py-2 pr-3 font-medium">{t.fieldEmail}</th>
-                    <th className="py-2 pr-3 font-medium">{t.fieldUniqueId}</th>
-                    <th className="py-2 pr-3 font-medium">{t.roleLabel}</th>
-                    <th className="py-2 pr-3 font-medium">{t.colHotels}</th>
-                    <th className="py-2 pr-3 font-medium">{t.statusLabel}</th>
-                    <th><span className="sr-only">{t.actions}</span></th>
+                    <PlainHead>{t.fieldName}</PlainHead>
+                    <PlainHead>{t.fieldEmail}</PlainHead>
+                    <PlainHead>{t.fieldUniqueId}</PlainHead>
+                    <PlainHead>{t.roleLabel}</PlainHead>
+                    <PlainHead>{t.colHotels}</PlainHead>
+                    <PlainHead>{t.statusLabel}</PlainHead>
+                    <PlainHead><span className="sr-only">{t.actions}</span></PlainHead>
                   </tr>
                 </thead>
                 <tbody>
                   {users.map((u) => (
-                    <tr key={u.id} className="border-b border-stone-100 dark:border-stone-900">
-                      <td className="py-2 pr-3">{u.name}</td>
-                      <td className="py-2 pr-3">{u.email}</td>
-                      <td className="py-2 pr-3">{u.uniqueid ?? ""}</td>
-                      <td className="py-2 pr-3">{u.is_admin ? t.roleAdmin : t.roleUser}</td>
-                      <td className="py-2 pr-3">{u.is_admin ? t.allHotels : codes(u.hotel_ids)}</td>
-                      <td className="py-2 pr-3">{status(u)}</td>
-                      <td className="py-2 text-right">
+                    <tr key={u.id} className="border-t border-stone-200 dark:border-stone-800">
+                      <td className="px-3 py-2">{u.name}</td>
+                      <td className="px-3 py-2">{u.email}</td>
+                      <td className="px-3 py-2">{u.uniqueid ?? ""}</td>
+                      <td className="px-3 py-2">{u.is_admin ? t.roleAdmin : t.roleUser}</td>
+                      <td className="px-3 py-2">{u.is_admin ? t.allHotels : codes(u.hotel_ids)}</td>
+                      <td className="px-3 py-2">{status(u)}</td>
+                      <td className="px-3 py-2 text-right">
                         <button className={button} aria-label={`${t.edit} ${u.name}`} onClick={() => { setNotice(null); setEditing(u); }}>
                           {t.edit}
                         </button>
@@ -462,22 +465,7 @@ function UserForm({
           <p className="mt-1 text-stone-500">{t.allHotels}</p>
         ) : (
           <>
-            <div className="mt-1 flex flex-wrap gap-x-5 gap-y-1">
-              {hotels.map((h) => (
-                <label key={h.id} className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    name="hotel"
-                    value={h.code}
-                    checked={form.hotel_ids.includes(h.id)}
-                    onChange={(e) =>
-                      set("hotel_ids", e.target.checked ? [...form.hotel_ids, h.id] : form.hotel_ids.filter((id) => id !== h.id))
-                    }
-                  />
-                  {h.code} · {h.name}
-                </label>
-              ))}
-            </div>
+            <HotelAccess hotels={hotels} value={form.hotel_ids} onChange={(ids) => set("hotel_ids", ids)} />
             {form.hotel_ids.length === 0 && <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">{t.noHotelsHint}</span>}
           </>
         )}
@@ -528,6 +516,12 @@ function UserForm({
   );
 }
 
+const HOTEL_COLUMNS = ["code", "name", "city", "alojamiento_id", "pms_id"] as const;
+type HotelColumn = (typeof HOTEL_COLUMNS)[number];
+const NO_CITY = "-"; // the city filter's choice for hotels without one
+const NO_HOTEL_FILTERS: Record<HotelColumn, string> = { code: "", name: "", city: "", alojamiento_id: "", pms_id: "" };
+
+/** Every hotel with its IDs, sorted and filtered by any column. */
 function HotelsTable({
   hotels,
   onSave,
@@ -536,25 +530,61 @@ function HotelsTable({
   onSave: (hotel: Hotel, values: { alojamiento_id: number; pms_id: number }) => Promise<void>;
 }) {
   const { t } = useI18n();
+  const [filters, setFilters] = useState(NO_HOTEL_FILTERS);
+  const [sort, setSort] = useState<{ column: HotelColumn; desc: boolean } | null>(null);
+  const labels: Record<HotelColumn, string> = { code: t.colCode, name: t.colHotel, city: t.colCity, alojamiento_id: t.alojamientoId, pms_id: t.pmsId };
+  const filter = (column: HotelColumn, value: string) => setFilters((f) => ({ ...f, [column]: value }));
+  const filtered = HOTEL_COLUMNS.some((c) => filters[c].trim());
+  const fits = (h: Hotel) =>
+    HOTEL_COLUMNS.every((c) => (c === "city" && filters.city ? h.city === (filters.city === NO_CITY ? "" : filters.city) : matches(filters[c], String(h[c]))));
+  const rows = sort ? sorted(hotels, (h) => h[sort.column], sort.desc) : hotels;
+  const count = hotels.filter(fits).length;
+  const cities = sorted([...new Set(hotels.map((h) => h.city))].filter(Boolean), (c) => c);
+
   return (
-    <section className="mt-4">
-      <p className="text-sm text-stone-500">{t.idHint}</p>
-      <div className="mt-3 overflow-x-auto">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-stone-200 text-xs text-stone-500 dark:border-stone-800">
+    <section className="mt-4 text-sm">
+      <p className="text-stone-500">{t.idHint}</p>
+      <div className="mt-3 flex min-h-9 flex-wrap items-center gap-3">
+        <p role="status" className="tabular-nums text-stone-600 dark:text-stone-400">{t.hotelsShown(count, hotels.length)}</p>
+        {filtered && <button type="button" className={gridButton} onClick={() => setFilters(NO_HOTEL_FILTERS)}>{t.gridClear}</button>}
+      </div>
+      <div role="region" aria-label={t.hotelsTab} tabIndex={0} className={`mt-2 ${gridBox}`}>
+        <table className="w-full text-left">
+          <thead className={gridHead}>
             <tr>
-              <th className="py-2 pr-3 font-medium">{t.colCode}</th>
-              <th className="py-2 pr-3 font-medium">{t.colHotel}</th>
-              <th className="py-2 pr-3 font-medium">{t.colCity}</th>
-              <th className="py-2 pr-3 font-medium">{t.alojamientoId}</th>
-              <th className="py-2 pr-3 font-medium">{t.pmsId}</th>
-              <th><span className="sr-only">{t.actions}</span></th>
+              {HOTEL_COLUMNS.map((c) => (
+                <ColumnHead
+                  key={c}
+                  label={labels[c]}
+                  sorted={sort?.column !== c ? null : sort.desc ? "descending" : "ascending"}
+                  onSort={() => setSort({ column: c, desc: sort?.column === c && !sort.desc })}
+                  filtered={filters[c].trim() !== ""}
+                  onClear={() => filter(c, "")}
+                >
+                  <Labelled text={labels[c]}>
+                    {c === "city" ? (
+                      <select value={filters.city} onChange={(e) => filter(c, e.target.value)} className={gridField}>
+                        <option value="">{t.gridAny}</option>
+                        {hotels.some((h) => !h.city) && <option value={NO_CITY}>{t.noCity}</option>}
+                        {cities.map((city) => <option key={city}>{city}</option>)}
+                      </select>
+                    ) : (
+                      <input type="search" value={filters[c]} onChange={(e) => filter(c, e.target.value)} placeholder={t.gridContains} inputMode={c.endsWith("_id") ? "numeric" : undefined} className={gridField} />
+                    )}
+                  </Labelled>
+                </ColumnHead>
+              ))}
+              <PlainHead><span className="sr-only">{t.actions}</span></PlainHead>
             </tr>
           </thead>
           <tbody>
-            {hotels.map((h) => (
-              <HotelRow key={`${h.id}-${h.alojamiento_id}-${h.pms_id}`} hotel={h} onSave={onSave} />
+            {/* The rows that don't match are hidden, not removed: they keep what was typed in them. */}
+            {rows.map((h) => (
+              <HotelRow key={`${h.id}-${h.alojamiento_id}-${h.pms_id}`} hotel={h} hidden={!fits(h)} onSave={onSave} />
             ))}
+            {count === 0 && hotels.length > 0 && (
+              <tr><td colSpan={HOTEL_COLUMNS.length + 1} className="px-3 py-6 text-center text-stone-600 dark:text-stone-400">{t.noHotelMatch}</td></tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -566,9 +596,11 @@ const validId = (value: string) => /^[1-9][0-9]{0,9}$/.test(value) && Number(val
 
 function HotelRow({
   hotel,
+  hidden,
   onSave,
 }: {
   hotel: Hotel;
+  hidden: boolean;
   onSave: (hotel: Hotel, values: { alojamiento_id: number; pms_id: number }) => Promise<void>;
 }) {
   const { t } = useI18n();
@@ -588,13 +620,13 @@ function HotelRow({
     />
   );
   return (
-    <tr className="border-b border-stone-100 dark:border-stone-900">
-      <td className="py-2 pr-3 font-medium">{hotel.code}</td>
-      <td className="py-2 pr-3">{hotel.name}</td>
-      <td className="py-2 pr-3">{hotel.city}</td>
-      <td className="py-2 pr-3">{field(t.alojamientoId, alojamiento, setAlojamiento)}</td>
-      <td className="py-2 pr-3">{field(t.pmsId, pms, setPms)}</td>
-      <td className="py-2 text-right">
+    <tr hidden={hidden} className="border-t border-stone-200 dark:border-stone-800">
+      <td className="py-2 pl-3 pr-2 font-medium">{hotel.code}</td>
+      <td className="px-2 py-2">{hotel.name}</td>
+      <td className="px-2 py-2">{hotel.city}</td>
+      <td className="px-2 py-2">{field(t.alojamientoId, alojamiento, setAlojamiento)}</td>
+      <td className="px-2 py-2">{field(t.pmsId, pms, setPms)}</td>
+      <td className="px-3 py-2 text-right">
         <button
           className={primary}
           disabled={!changed || !valid}

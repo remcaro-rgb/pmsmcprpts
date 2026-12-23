@@ -29,7 +29,7 @@ from .config import Settings
 from .conversations import ConversationStore
 from .devices import Devices
 from .digest import Digest
-from .fns_hotels import FnsHotels
+from .fns_hotels import LOG_SORTS, FnsHotels
 from .google_files import GoogleFiles
 from .mail_ai import DesignError, redesign
 from .mail_design import Design, for_browser, render, render_text
@@ -903,15 +903,19 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     @app.get("/api/admin/fns/log")
     async def fns_log(since: datetime | None = Query(default=None), until: datetime | None = Query(default=None),
-                      hotel: int | None = Query(default=None, gt=0),
+                      hotel: int | None = Query(default=None, ge=0),
                       level: list[Literal["error", "warning", "info"]] = Query(default=[]),
                       q: str | None = Query(default=None, max_length=200),
-                      before: int | None = Query(default=None, gt=0),
-                      limit: int = Query(default=100, ge=1, le=500), _: User = Depends(admin)) -> dict[str, Any]:
-        """The import log: since/until (ISO date-times), hotel (its id), level (any of error, warning,
-        info), q (text in the line or its request); before (an id) for the next page."""
+                      message: str | None = Query(default=None, max_length=200),
+                      sort: Literal[tuple(LOG_SORTS)] = "at", desc: bool = True,
+                      page: int = Query(default=1, ge=1, le=1_000_000),
+                      size: int = Query(default=50, ge=1, le=100), _: User = Depends(admin)) -> dict[str, Any]:
+        """A page of the import log: since/until (ISO date-times), hotel (its id; 0 for the importer's own
+        lines), level (any of error, warning, info), q (text in the line or its request), message (text in
+        the line); sorted by any column."""
         try:
-            return await need_fns().log(since, until, hotel, list(level), (q or "").strip() or None, before, limit)
+            return await need_fns().log(since, until, hotel, list(level), (q or "").strip() or None,
+                                        (message or "").strip() or None, sort, desc, page, size)
         except UserError as e:
             raise user_error(e) from None
 

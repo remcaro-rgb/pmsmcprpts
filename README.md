@@ -136,8 +136,9 @@ tick it for the users who should see it.
 each FNS API call (information when FNS answered, a warning when the import goes on without it,
 e.g. a list FNS doesn't offer or a day without an exchange rate, failed otherwise) with the curl
 command that made it and what FNS answered, and each import's result. Filter by dates, hotel,
-status (failed, warning, information) and text; open a line to see and copy its command and
-output. The command reads the FNS account from `.env` (`set -a; source .env; set +a` first), so
+status (failed, warning, information) and text above the grid, or with the funnel in a column's
+header (it's the same filter in both places); click a header to sort the whole log by it. Open a
+line to see and copy its command and output. The command reads the FNS account from `.env` (`set -a; source .env; set +a` first), so
 the password is never in the log. Lines are kept `FNS_LOG_DAYS` (90) days in `fns_sync_log`; of a
 successful answer the first 2,000 characters are kept, of a failed one 20,000.
 
@@ -811,7 +812,8 @@ in the Admin page.
    ```
 
 4. Sign in at http://localhost:5050 and open **Admin** in the header to add users, tick their
-   hotels, deactivate or delete them, and set the hotels' IDs.
+   hotels, deactivate or delete them, and set the hotels' IDs. The list of hotels has a filter, and a
+   first box that ticks or unticks all of them, or only the ones the filter finds.
 
 **Passwords and 2FA** (with `WEB_AUTH=password`). The emails need [Notification
 settings](#notification-settings) or SMTP, and `WEB_PUBLIC_URL`, where their buttons go:
@@ -920,8 +922,8 @@ daily recommendations and the scheduled reports.
 Below the settings, **API call log** lists every question sent to Claude: from the chat, the scheduled
 tasks, the daily recommendations, the email designs, the tests and the check made when settings are
 saved. Its columns (user, hotel, request, failed, reply, model and effort, date and time of the request
-and of the answer, duration, tokens and estimated cost) can all be sorted and filtered, and a line opens
-to the whole question and answer.
+and of the answer, duration, tokens and estimated cost) can all be sorted and filtered, from their
+headers or together under **Filters**, and a line opens to the whole question and answer.
 
 - A line is one question. Answering it can take several requests to Anthropic, one per round of tools:
   their tokens and cost are added up, and the open line says how many there were.

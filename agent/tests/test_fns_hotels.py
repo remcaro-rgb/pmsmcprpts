@@ -239,10 +239,38 @@ async def test_the_import_log_filters_and_shows_each_call(site):
     older = await get(until=(now - timedelta(days=1)).isoformat())
     assert [e["message"][:7] for e in older["entries"]] == ["revenue"]
     assert [e["level"] for e in (await get(q="usuariosGastro"))["entries"]] == ["warning"]
-    page = await get(limit=2)
-    assert len(page["entries"]) == 2 and page["next_before_id"]
-    rest = await get(limit=2, before=page["next_before_id"])
-    assert [e["level"] for e in rest["entries"]] == ["warning", "info"] and rest["next_before_id"] is None
+    # The search looks in the line and its command; the Message column's filter, only in the line.
+    assert (await get(q="curl pos"))["total"] == 1 and (await get(message="curl pos"))["total"] == 0
+    assert [e["level"] for e in (await get(message="HTTP 500"))["entries"]] == ["error"]
+
+    # A page at a time, with the total of the statuses chosen; past the end there is nothing.
+    first, second = await get(size=2), await get(size=2, page=2)
+    assert [e["level"] for e in first["entries"] + second["entries"]] == ["info", "error", "warning", "info"]
+    assert first["total"] == second["total"] == 4 and (await get(size=2, page=3))["entries"] == []
+    assert problems["total"] == 2 and problems["counts"]["info"] == 2
+
+    # Any column sorts the whole log, not just the page.
+    async def order(**params):
+        return [e["message"][:6] for e in (await get(**params))["entries"]]
+
+    assert await order(desc=False) == ["revenu", "master", "pos 20", "FNS im"]
+    assert await order(sort="message", desc=False) == ["FNS im", "master", "pos 20", "revenu"]
+    assert await order(sort="message", desc=False, size=1, page=2) == ["master"]
+    assert await order(sort="level") == ["pos 20", "master", "FNS im", "revenu"]  # failed first
+    with owner() as c:  # a line of the importer itself, of no hotel
+        own = c.execute("INSERT INTO pms.fns_sync_log (level, message) VALUES ('info', 'daemon started: test') "
+                        "RETURNING id").fetchone()[0]
+    try:
+        entries = (await get(hotel=0, message="daemon started: test"))["entries"]
+        assert [(e["id"], e["code"]) for e in entries] == [(own, None)]
+        everyone = await http.get("/api/admin/fns/log", headers=as_admin, params={"sort": "hotel", "size": 100})
+        codes = [e["code"] for e in everyone.json()["entries"]]
+        assert "NUE" in codes and codes[-1] is None  # those of no hotel last
+    finally:
+        with owner() as c:
+            c.execute("DELETE FROM pms.fns_sync_log WHERE id = %s", (own,))
+    for wrong in ({"sort": "output"}, {"page": 0}, {"size": 101}):
+        assert (await http.get("/api/admin/fns/log", headers=as_admin, params=wrong)).status_code == 422
 
     # One line with its request and answer.
     entry = (await http.get(f"/api/admin/fns/log/{problems['entries'][1]['id']}", headers=as_admin)).json()
