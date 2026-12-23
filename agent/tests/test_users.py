@@ -3,7 +3,6 @@ user directory in the test database (db/init/05_users.sh) as the pms_app role.""
 
 import os
 import secrets
-import time
 
 import httpx2
 import psycopg
