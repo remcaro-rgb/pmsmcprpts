@@ -852,6 +852,34 @@ test("a form in an answer sends what was picked as the next message", async ({ p
   await expect(page.getByTestId("answer-actions")).toHaveCount(2);
 });
 
+test("an interface with tabs switches between them without asking", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("console", (m) => ["error", "warning"].includes(m.type()) && problems.push(m.text()));
+  await open(page);
+  const box = page.getByLabel("Message");
+  await box.fill("Show me tabs");
+  await box.press("Enter");
+  await expect(page.getByTestId("answer-actions")).toBeVisible();
+  const drawn = page.getByTestId("interface");
+  await expect(drawn.getByText("On track")).toBeVisible();
+  await expect(drawn.locator("strong", { hasText: "Direct" })).toBeVisible();
+  await expect(drawn.locator("svg.marks")).toHaveCount(2);
+
+  await drawn.getByRole("tab", { name: "Options" }).click();
+  await expect(drawn.getByText("On track")).toBeHidden();
+  await expect(page.getByTestId("assistant-message")).toHaveCount(1);
+  await expect(drawn.getByLabel("Channel")).toHaveCSS("padding-left", "18px");
+  await drawn.getByRole("checkbox", { name: "Only city hotels" }).click();
+  await drawn.getByRole("radio", { name: "3" }).click();
+  await drawn.getByRole("button", { name: "Show", exact: true }).click();
+  const asked = page.locator("#main").getByText("Show it with these options");
+  await expect(asked).toContainText("Cities: false");
+  await expect(asked).toContainText("Channel: ota");
+  await expect(asked).toContainText("Nights: 3");
+  await expect(page.getByTestId("answer-actions")).toHaveCount(2);
+  expect(problems).toEqual([]);
+});
+
 test("an interface with a mistake is drawn again without showing it", async ({ page }) => {
   await open(page);
   const box = page.getByLabel("Message");

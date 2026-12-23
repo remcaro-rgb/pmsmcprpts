@@ -17,7 +17,8 @@ type Ingested = Parameters<NonNullable<ReturnType<typeof useGenerativeUIRuntime>
 if (typeof document !== "undefined" && !document.getElementById(STANDARD_STYLE_ID)) {
   const style = document.createElement("style");
   style.id = STANDARD_STYLE_ID;
-  style.textContent = `@layer components {\n${STANDARD_CSS}\n}`;
+  // Its menus lose their left padding with Tailwind's base styles.
+  style.textContent = `@layer components {\n${STANDARD_CSS}\nselect[data-a2ui-input] { padding-left: 18px; }\n}`;
   document.head.appendChild(style);
 }
 

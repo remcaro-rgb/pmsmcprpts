@@ -935,7 +935,7 @@ question end to end (tool card, SQL, result table, Markdown answer), follow-up q
 conversation, Stop, reloading during an answer, refusals, interactive charts (tooltips, bars with a trend line and a second
 axis, data table, PNG download) and downloading a generated .xlsx, .pptx and .pdf. The stand-in
 understands "trend", "chart", "excel", "deck", "report", "slow", "every day" and "every Sunday" in a question, and
-draws interfaces for "dashboard" and "compare dates" (and a faulty one first for "broken"). If Playwright's own Chromium isn't installed, set
+draws interfaces for "dashboard", "compare dates" and "tabs" (and a faulty one first for "broken"). If Playwright's own Chromium isn't installed, set
 `PW_CHROMIUM_PATH` to a Chromium binary.
 
 App:

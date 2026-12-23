@@ -372,7 +372,7 @@
          "description": "The tab title"
         },
         "child": {
-         "$ref": "common_types.json#/$defs/ComponentId",
+         "type": "string",
          "description": "The id of the panel component"
         }
        },

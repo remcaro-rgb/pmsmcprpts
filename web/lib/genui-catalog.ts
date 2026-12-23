@@ -110,6 +110,16 @@ type Manifest = Record<string, { description?: string; props: Schema; events?: R
 const pick = <T,>(all: Record<string, T> | undefined, names: string[] | undefined): Record<string, T> =>
   Object.fromEntries(Object.entries(all ?? {}).filter(([name]) => !names || names.includes(name)));
 
+/** A schema that stands on its own: a component's id, which A2UI defines in another file, is a string. */
+function standalone(schema: unknown): unknown {
+  if (Array.isArray(schema)) return schema.map(standalone);
+  if (typeof schema !== "object" || schema === null) return schema;
+  const { $ref, ...rest } = schema as Record<string, unknown>;
+  if ($ref !== undefined && !String($ref).endsWith("/ComponentId")) throw new Error(`The assistant's copy of the catalog can't refer to ${$ref}`);
+  const own = Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, standalone(value)]));
+  return $ref === undefined ? own : { type: "string", ...own };
+}
+
 /** The catalog as the agent service reads it, from the manifest of createGenerativeUI's components. */
 export function agentCatalog(manifest: Manifest) {
   const names = [...Object.keys(catalog), ...Object.keys(STANDARD_COMPONENTS)];
@@ -119,7 +129,7 @@ export function agentCatalog(manifest: Manifest) {
       names.map((name) => {
         const { description, props, events, slots } = manifest[name];
         const standard = STANDARD_COMPONENTS[name];
-        const properties = pick(props.properties, standard?.props);
+        const properties = standalone(pick(props.properties, standard?.props)) as Record<string, unknown>;
         return [
           name,
           {

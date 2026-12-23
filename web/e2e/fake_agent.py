@@ -9,7 +9,7 @@ PMS_APP_DATABASE_URL turns on user accounts, as in the real agent.
 The stand-in picks a plan from keywords in the question, runs its tool steps (each step's input
 is built from earlier real results), then answers. Keywords: "refuse" -> refusal, "slow" -> a
 slowly streamed answer (to test Stop), "chart", "excel", "deck", "report" -> document flows,
-"dashboard", "compare dates" -> an interface drawn in the chat, "broken" -> one with a mistake first,
+"dashboard", "compare dates", "tabs" -> an interface drawn in the chat, "broken" -> one with a mistake first,
 "template", "picture" -> read the attached file, "channel" -> run_sql on v_channel_mix, "every day"
 or "every Sunday" -> schedule_task (with the last document made in the conversation, if any), anything
 else -> get_kpis for last quarter.
@@ -187,6 +187,30 @@ COMPARE_FORM = {
         {"id": "send", "component": "Button", "label": "Compare", "submit": True, "variant": "primary"},
     ],
 }
+# The components that the others don't use, in tabs.
+TABS = {
+    "data": {"cities": True, "channel": "ota", "nights": "2"},
+    "components": [
+        {"id": "root", "component": "Tabs", "tabs": [{"title": "By channel", "child": "channels"}, {"title": "Options", "child": "options"}]},
+        {"id": "channels", "component": "Column", "gap": 3, "children": ["status", "line", "shares", "kinds"]},
+        {"id": "status", "component": "Row", "gap": 2, "align": "center", "children": ["badge", "words"]},
+        {"id": "badge", "component": "Badge", "label": "On track", "color": "success"},
+        {"id": "words", "component": "Text", "text": "**Direct** sells most of the rooms."},
+        {"id": "line", "component": "Divider"},
+        {"id": "shares", "component": "Chart", "chartType": "donut", "title": "Rooms by channel", "xKey": "channel", "format": "percent",
+         "series": ["share"], "data": [{"channel": "Direct", "share": 0.6}, {"channel": "OTA", "share": 0.4}]},
+        {"id": "kinds", "component": "Chart", "chartType": "bar", "stacked": True, "title": "Revenue by hotel", "xKey": "hotel",
+         "format": "currency", "currency": "EUR", "data": [{"hotel": "LIS", "rooms": 900, "food": 200}, {"hotel": "BCN", "rooms": 800, "food": 300}]},
+        {"id": "options", "component": "Card", "gap": 3, "children": ["form"]},
+        {"id": "form", "component": "Form", "gap": 3, "children": ["cities", "channel", "nights", "send"],
+         "onSubmit": ask("options", "Show it with these options", Cities={"@path": "/cities"}, Channel={"@path": "/channel"}, Nights={"@path": "/nights"})},
+        {"id": "cities", "component": "CheckBox", "label": "Only city hotels", "value": {"@path": "/cities"}},
+        {"id": "channel", "component": "Select", "label": "Channel", "value": {"@path": "/channel"},
+         "options": [{"value": "direct", "label": "Direct"}, {"value": "ota", "label": "OTA"}]},
+        {"id": "nights", "component": "RadioGroup", "label": "Nights", "direction": "row", "options": ["1", "2", "3"], "value": {"@path": "/nights"}},
+        {"id": "send", "component": "Button", "label": "Show", "submit": True, "variant": "primary"},
+    ],
+}
 BROKEN = {"components": [{"id": "root", "component": "Column", "children": ["globe"]}, {"id": "globe", "component": "Globe"}]}
 FIXED = {"components": [{"id": "root", "component": "Column", "children": ["tile"]},
                         {"id": "tile", "component": "StatTile", "label": "Hotels", "value": "3"}]}
@@ -202,6 +226,7 @@ PLANS = {
         lambda r: ("show_interface", dashboard(r)),
     ], "Occupancy and rates moved together over the last twelve months." + SUGGESTIONS),
     "compare dates": ([lambda r: ("show_interface", COMPARE_FORM)], "Tell me what to compare."),
+    "tabs": ([lambda r: ("show_interface", TABS)], "Direct sells most of the rooms."),
     "broken": ([lambda r: ("show_interface", FIXED)], "The group has three hotels."),
     "trend": ([
         lambda r: ("get_kpis", {**MONTHLY, "by_hotel": False}),
@@ -259,10 +284,11 @@ ATTACHED: dict[str, str] = {}  # the file attached to the question being answere
 
 # Spanish versions for when the system prompt asks for Latin American Spanish: keywords that pick
 # each plan, closing texts, and the titles the plans give their documents.
-KEYWORDS_ES = {"dashboard": "tablero", "compare dates": "comparar fechas", "broken": "con error", "template": "plantilla", "picture": "imagen", "trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
+KEYWORDS_ES = {"dashboard": "tablero", "compare dates": "comparar fechas", "tabs": "pestañas", "broken": "con error", "template": "plantilla", "picture": "imagen", "trend": "tendencia", "chart": "gráfico", "excel": "hoja de cálculo", "deck": "presentación", "report": "reporte"}
 CLOSINGS_ES = {
     "dashboard": "La ocupación y las tarifas se movieron juntas en los últimos doce meses.",
     "compare dates": "Dime qué comparar.",
+    "tabs": "El canal directo vende la mayoría de las habitaciones.",
     "broken": "El grupo tiene tres hoteles.",
     "template": "Llené tu plantilla con las cifras del T3 2026 de los tres hoteles.",
     "picture": "Puedo ver tu imagen.",

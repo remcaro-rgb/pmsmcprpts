@@ -24,6 +24,10 @@ describe("the catalog of interface components", () => {
     expect(JSON.stringify(agentCatalog(manifest))).not.toMatch(/"(href|src|url|html)":/i);
   });
 
+  it("gives the assistant schemas that stand on their own", () => {
+    expect(JSON.stringify(agentCatalog(manifest))).not.toContain('"$ref"');
+  });
+
   // `npm test -- -u` writes it again.
   it("matches the agent service's copy", async () => {
     await expect(`${JSON.stringify(agentCatalog(manifest), null, 1)}\n`).toMatchFileSnapshot("../../agent/pms_agent/genui_catalog.json");
