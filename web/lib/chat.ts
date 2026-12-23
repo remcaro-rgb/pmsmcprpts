@@ -122,6 +122,8 @@ export function applyEvent(msg: AssistantMessage, ev: SseEvent): AssistantMessag
       return { ...msg, status: "refused", error: d.message };
     case "error":
       return { ...msg, status: "error", error: d.message };
+    case "stopped":
+      return { ...msg, status: "stopped" };
     default:
       return msg;
   }
@@ -194,9 +196,11 @@ export function groupConversations(
   return (Object.keys(groups) as GroupKey[]).filter((k) => groups[k].length).map((key) => ({ key, items: groups[key] }));
 }
 
-/** A saved conversation: each turn's question and the events its answer streamed. */
+/** A saved conversation: each turn's question and the events its answer streamed, and the question
+ * it's answering right now, if any (followed with lib/answer.ts). */
 export type SavedConversation = ConversationSummary & {
   turns: { user: string; events: SseEvent[]; feedback?: "up" | "down" | null }[];
+  answering?: { answer_id: string; user: string };
 };
 
 /** Rebuilds the messages of a saved conversation by replaying each answer's events. */

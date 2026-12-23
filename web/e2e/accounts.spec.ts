@@ -384,3 +384,37 @@ test("administrators choose the API key, model and effort", async ({ page }) => 
   await expect(key).toHaveValue("sk-ant-••••••••env1");
   await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
 });
+
+test("the mobile app signs in, asks and signs out", async ({ playwright, baseURL }) => {
+  // As the app does it: no cookies and no page, only requests.
+  const http = await playwright.request.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
+  const config = await (await http.get("/api/app-config")).json();
+  expect(config).toMatchObject({ sign_in: "password", min_version: expect.any(String), uploads: { max_files: 5 } });
+  expect((await http.get("/api/me")).status()).toBe(401);
+
+  const wrong = await http.post("/auth/device", { data: { login: ACCOUNTS_ADMIN.email, password: "not-the-password" } });
+  expect([wrong.status(), (await wrong.json()).detail]).toEqual([401, "Wrong email or password."]);
+  const signedIn = await http.post("/auth/device", {
+    data: { login: ACCOUNTS_ADMIN.email, password: ACCOUNTS_ADMIN.password, device: "iPhone 17" },
+  });
+  expect(signedIn.status()).toBe(200);
+  expect(signedIn.headers()["set-cookie"]).toBeUndefined();
+  const { refresh_token } = await signedIn.json();
+
+  const renewed = await http.post("/auth/device/renew", { data: { refresh_token } });
+  const tokens = await renewed.json();
+  expect(tokens.refresh_token).not.toBe(refresh_token);
+  const headers = { authorization: `Bearer ${tokens.access_token}` };
+  expect(await (await http.get("/api/me", { headers })).json()).toEqual({ email: ACCOUNTS_ADMIN.email, name: "E2E Admin", is_admin: true });
+
+  const answer_id = crypto.randomUUID();
+  const asked = await http.post("/api/chat", { headers, data: { message: "How did each hotel do last quarter?", answer_id } });
+  expect(await asked.text()).toContain("event: done");
+  // Later, it can still be followed from any of its events; its last one closes it.
+  const rest = await (await http.get(`/api/chat/${answer_id}?after=2`, { headers })).text();
+  expect(rest).toMatch(/^id: 3\n/);
+
+  expect((await http.post("/auth/device/sign-out", { data: { refresh_token: tokens.refresh_token } })).status()).toBe(204);
+  expect((await http.post("/auth/device/renew", { data: { refresh_token: tokens.refresh_token } })).status()).toBe(401);
+  await http.dispose();
+});

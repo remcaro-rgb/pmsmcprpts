@@ -3,6 +3,7 @@ user directory in the test database (db/init/05_users.sh) as the pms_app role.""
 
 import os
 import secrets
+import time
 
 import httpx2
 import psycopg
@@ -128,6 +129,52 @@ async def test_sign_in_lockout(site):
 
 @needs_db
 @pytest.mark.anyio
+async def test_phones_stay_signed_in_until_they_should_not(site, monkeypatch):
+    http, email, as_admin = site
+    r = await http.post("/api/admin/users", headers=as_admin,
+                        json={"name": "Di", "email": email("di"), "password": "di-password-123"})
+    di = r.json()
+    renew = lambda token: http.post("/api/auth/devices/renew", json={"token": token})  # noqa: E731
+
+    async def sign_in(password="di-password-123") -> str:
+        r = await http.post("/api/auth/devices", json={"login": email("di"), "password": password, "device": "iPhone 17"})
+        assert r.status_code == 201 and r.json()["email"] == email("di"), r.text
+        return r.json()["token"]
+
+    assert (await http.post("/api/auth/devices", json={"login": email("di"), "password": "wrong-wrong"})).status_code == 401
+    first = await sign_in()
+    second = (await renew(first)).json()["token"]
+    # The reply with the second one got lost: the first still works, and what it brings replaces both.
+    third = (await renew(first)).json()["token"]
+    assert len({first, second, third}) == 3
+    fourth = (await renew(third)).json()["token"]
+    # An old copy ends the sign-in for everyone holding it.
+    assert (await renew(first)).status_code == 401
+    assert (await renew(fourth)).status_code == 401
+
+    # Signing out ends that phone's only.
+    phone, tablet = await sign_in(), await sign_in()
+    assert (await http.post("/api/auth/devices/sign-out", json={"token": phone})).status_code == 204
+    assert (await renew(phone)).status_code == 401
+    tablet = (await renew(tablet)).json()["token"]
+
+    # So do a new password, deactivating the account, and two months without use.
+    await http.patch(f"/api/admin/users/{di['id']}", headers=as_admin, json={"password": "di-password-456"})
+    assert (await renew(tablet)).status_code == 401
+    phone = await sign_in("di-password-456")
+    await http.patch(f"/api/admin/users/{di['id']}", headers=as_admin, json={"active": False})
+    assert (await renew(phone)).status_code == 401
+    await http.patch(f"/api/admin/users/{di['id']}", headers=as_admin, json={"active": True})
+    phone = await sign_in("di-password-456")
+    later = time.time() + 61 * 86400
+    monkeypatch.setattr("pms_agent.devices.time.time", lambda: later)
+    assert (await renew(phone)).status_code == 401
+    for nonsense in ("x", "a.b", f"{phone.split('.')[0]}."):
+        assert (await renew(nonsense)).status_code == 401
+
+
+@needs_db
+@pytest.mark.anyio
 async def test_hotel_ids(site):
     http, _, as_admin = site
     before = {h["code"]: h for h in (await http.get("/api/admin/hotels", headers=as_admin)).json()["hotels"]}
@@ -170,4 +217,6 @@ async def test_accounts_off_by_default():
         assert (await http.get("/api/me")).json() == {"directory": False, "user": None}
         assert (await http.get("/api/admin/users", headers={"x-pms-user": "a@b.c"})).status_code == 404
         assert (await http.post("/api/auth/verify", json={"login": "a", "password": "b"})).status_code == 404
+        assert (await http.post("/api/auth/devices", json={"login": "a", "password": "b"})).status_code == 404
+        assert (await http.post("/api/auth/devices/renew", json={"token": "a.b"})).status_code == 404
         assert (await http.post("/api/chat", json={"message": "Hi"})).status_code == 200

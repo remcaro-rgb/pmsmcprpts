@@ -410,6 +410,29 @@ test("Stop cancels a streaming answer", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
 });
 
+test("an answer goes on after a reload, until Stop", async ({ page }) => {
+  await open(page);
+  const box = page.getByLabel("Message");
+  await box.fill("Another slow answer, please");
+  await box.press("Enter");
+  const answer = page.getByTestId("assistant-message");
+  await expect(answer).toContainText("streams slowly");
+  // The page comes back to the same answer, from its beginning and still being written.
+  await page.reload();
+  await expect(page.getByText("Another slow answer, please", { exact: true })).toBeVisible();
+  await expect(answer).toContainText("This answer streams slowly");
+  const before = (await answer.textContent())!.length;
+  await expect.poll(async () => (await answer.textContent())!.length).toBeGreaterThan(before);
+  // Stop ends it in the agent too, so its question isn't kept.
+  const stopped = page.waitForResponse((r) => r.url().endsWith("/stop"));
+  await page.getByRole("button", { name: "Stop" }).click();
+  expect((await stopped).status()).toBe(204);
+  await expect(answer).toContainText("Stopped.");
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible();
+  const saved = await (await page.request.get("/api/conversations")).json();
+  expect(saved.conversations.map((c: { title: string }) => c.title)).not.toContain("Another slow answer, please");
+});
+
 test("shows refusals as a failed message", async ({ page }) => {
   await open(page);
   const box = page.getByLabel("Message");

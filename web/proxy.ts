@@ -1,6 +1,7 @@
 // Runs before every request. With WEB_PASSWORD set, asks for that user name and password first.
 // With sign-in on (WEB_AUTH=password or oidc), requires a valid session and passes the signed-in
-// email to route handlers in the x-pms-user header. With neither, does nothing.
+// email to route handlers in the x-pms-user header; the mobile app sends an access token instead of
+// the session cookie. With neither, does nothing.
 
 import { NextResponse, type NextRequest } from "next/server";
 import {
@@ -14,11 +15,12 @@ import {
   type Session,
 } from "@/lib/auth";
 import { AGENT_TOKEN_HEADER } from "@/lib/agent";
+import { ACCESS_PURPOSE, bearerToken } from "@/lib/devices";
 import { messages, requestLocale } from "@/lib/i18n";
 import { messagePage } from "@/lib/pages";
 import { passwordAccepted, passwordChallenge, passwordGate, type PasswordGate } from "@/lib/password";
 
-const PUBLIC_PATHS = ["/auth/", "/signed-out", "/login"];
+const PUBLIC_PATHS = ["/auth/", "/signed-out", "/login", "/api/app-config"];
 const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 
 export async function proxy(req: NextRequest): Promise<Response> {
@@ -54,7 +56,10 @@ export async function proxy(req: NextRequest): Promise<Response> {
     return NextResponse.next({ request: { headers } });
   }
 
-  const session = await unseal<Session>(auth.secret, "session", req.cookies.get(SESSION_COOKIE)?.value);
+  const bearer = bearerToken(req.headers.get("authorization"));
+  const session = bearer
+    ? await unseal<Session>(auth.secret, ACCESS_PURPOSE, bearer)
+    : await unseal<Session>(auth.secret, "session", req.cookies.get(SESSION_COOKIE)?.value);
   // Re-check the allowlist so removing someone takes effect without waiting for their cookie to expire.
   if (!session?.email || !isAllowed(auth, session.email)) {
     if (pathname.startsWith("/api/")) {

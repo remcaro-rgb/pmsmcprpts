@@ -448,6 +448,14 @@ stream of server-sent events:
 | `text` | `{text}`: answer text, streamed |
 | `done` | `{stop_reason, usage, requests, model}`: `usage` is summed over all `requests` Claude API calls of the turn; `model` is the model that answered |
 | `refusal` / `error` | `{message, ...}`: the turn failed and is not kept in the history |
+| `stopped` | `{}`: someone stopped it; not kept either |
+| `files`, `asked` | `{files}` attached to the question, and `{hotel, period}` it was asked about |
+
+Every event has a number (its `id`). The answer goes on when the connection closes (a phone that sleeps,
+a page that reloads): `GET /api/chat/{answer_id}?after=12` sends the events after number 12 and the rest
+as they happen, up to 15 minutes after the answer ended. `answer_id` is a name the asker makes up and
+sends with the question (8 to 64 letters, digits and hyphens); the same one sent twice asks once. Only
+`POST /api/chat/{answer_id}/stop` ends an answer early.
 
 Details:
 - **Model:** `claude-sonnet-5-5` at `medium` effort (`PMS_CLAUDE_MODEL`, `PMS_CLAUDE_EFFORT`) until an
@@ -470,7 +478,7 @@ Details:
 | Endpoint | |
 |---|---|
 | `GET /api/conversations` | `{conversations: [{id, title, updated, pinned}]}`, pinned first, then newest |
-| `GET /api/conversations/{id}` | `{id, title, updated, turns: [{user, events, feedback}]}` |
+| `GET /api/conversations/{id}` | `{id, title, updated, turns: [{user, events, feedback}]}`, plus `answering: {answer_id, user}` while it answers a question |
 | `PATCH /api/conversations/{id}` | `{title?, pinned?}`: rename or pin |
 | `DELETE /api/conversations/{id}` | 204; 409 while it is answering |
 | `GET /api/overview?hotel=&period=` | The home screen's key figures and alerts (MCP `get_overview`), kept 5 minutes per user |
@@ -495,7 +503,8 @@ with its input (the SQL, or the KPI parameters) and the result table. Charts app
 interactive (tooltips on every mark), fitted to the column at any width, with a "Show data" table
 and a PNG download. Spreadsheets, decks and reports appear as download cards. There's a Stop button and
 starter questions, and it works at phone width. It starts in light colors; the sun/moon button in the header switches to dark (remembered in the `pms_theme` cookie). A sidebar (a drawer on
-phones) lists saved conversations to reopen or delete; the open one is kept in the address (`?c=…`). The browser only talks
+phones) lists saved conversations to reopen or delete; the open one is kept in the address (`?c=…`). An answer goes on through a
+reload or a lost connection (`web/lib/answer.ts`); only Stop ends it. The browser only talks
 to the site's own `/api/chat` and `/api/files/{id}` routes, which proxy the agent (`AGENT_URL`).
 
 ### Home screen
@@ -778,6 +787,25 @@ assignments (the hotels are recreated), but keeps the accounts. For
 Claude Desktop on the same machine (stdio), `PMS_LOCAL_USER=you@example.com` makes the MCP server
 act as that account.
 
+### Sign-in for the mobile app
+
+With `WEB_AUTH=password`, the app signs in with the same accounts, through the website:
+
+| Endpoint | |
+|---|---|
+| `GET /api/app-config` | Public: `{min_version, sign_in: "password" \| "oidc" \| "none", uploads: {max_bytes, max_files, extensions}}` |
+| `POST /auth/device` | `{login, password, device}` gives `{access_token, expires_in, refresh_token}`; `device` is the phone's name |
+| `POST /auth/device/renew` | `{refresh_token}` gives new ones of both; 401 when the phone has to sign in again |
+| `POST /auth/device/sign-out` | `{refresh_token}` cancels that phone's sign-in |
+| `GET /api/me` | `{email, name, is_admin}` of who is signed in |
+
+The app sends the access token as `Authorization: Bearer` to the same `/api` routes the website uses. It
+lasts 15 minutes. The renewal token works once, and also while its replacement hasn't been used, in case
+the reply got lost; an older copy cancels the sign-in. A sign-in also ends after 60 days without use, when
+the password changes, and when the account is deactivated or deleted. The agent keeps only hashes of these
+tokens, next to the conversations (`agent/pms_agent/devices.py`). A server with `WEB_PASSWORD` can't be
+used from the app, because both need the `Authorization` header.
+
 ### AI model
 
 **Admin → AI model** sets what the assistant answers with, for everyone: the Anthropic API key, the
@@ -856,9 +884,9 @@ test mail server (`web/e2e/fake_smtp.py`), which is how the scheduled task test 
 
 The browser tests start the stand-in agent and the production build, then check a starter
 question end to end (tool card, SQL, result table, Markdown answer), follow-up questions in one
-conversation, Stop, refusals, interactive charts (tooltips, bars with a trend line and a second
+conversation, Stop, reloading during an answer, refusals, interactive charts (tooltips, bars with a trend line and a second
 axis, data table, PNG download) and downloading a generated .xlsx, .pptx and .pdf. The stand-in
-understands "trend", "chart", "excel", "deck", "report", "every day" and "every Sunday" in a question. If Playwright's own Chromium isn't installed, set
+understands "trend", "chart", "excel", "deck", "report", "slow", "every day" and "every Sunday" in a question. If Playwright's own Chromium isn't installed, set
 `PW_CHROMIUM_PATH` to a Chromium binary.
 
 ### Live check against the Claude API

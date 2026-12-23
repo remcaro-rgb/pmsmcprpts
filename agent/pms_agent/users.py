@@ -155,6 +155,12 @@ class UserDirectory:
         async with self._connect() as conn:
             return await self._one(conn, "u.id = %s", (row["id"],))
 
+    async def password_fingerprint(self, user_id: int) -> str | None:
+        """Changes when the account's password does (sign-ins kept on phones end then)."""
+        async with self._connect() as conn:
+            row = await (await conn.execute("SELECT password_hash FROM app.users WHERE id = %s", (user_id,))).fetchone()
+        return hashlib.sha256(row["password_hash"].encode()).hexdigest() if row and row["password_hash"] else None
+
     async def list_users(self) -> list[User]:
         async with self._connect() as conn:
             rows = await (await conn.execute(f"{USER_SQL} GROUP BY u.id ORDER BY lower(u.name), u.id")).fetchall()

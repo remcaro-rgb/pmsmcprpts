@@ -1,7 +1,7 @@
 // Proxies chat requests to the agent service and streams its server-sent events back,
 // so the browser only talks to this origin.
 
-import { AGENT_URL, agentHeaders } from "@/lib/agent";
+import { followStream } from "@/lib/agent";
 import { USER_HEADER } from "@/lib/auth";
 import { messages, requestLocale } from "@/lib/i18n";
 import { SlidingWindowLimiter, clientKey, parseLimit } from "@/lib/ratelimit";
@@ -32,24 +32,5 @@ export async function POST(req: Request): Promise<Response> {
   if (body.length > MAX_CHAT_BODY) {
     return Response.json({ detail: "Request too large." }, { status: 413 });
   }
-  let upstream: Response;
-  try {
-    upstream = await fetch(`${AGENT_URL}/api/chat`, {
-      method: "POST",
-      headers: agentHeaders(user, { "content-type": "application/json" }),
-      body,
-      // Aborting the browser request closes the agent stream, which discards the turn.
-      signal: req.signal,
-    });
-  } catch {
-    return Response.json({ detail: t.serviceUnreachable }, { status: 502 });
-  }
-  return new Response(upstream.body, {
-    status: upstream.status,
-    headers: {
-      "content-type": upstream.headers.get("content-type") ?? "application/json",
-      "cache-control": "no-cache, no-transform",
-      "x-accel-buffering": "no",
-    },
-  });
+  return followStream(req, "/api/chat", body);
 }
