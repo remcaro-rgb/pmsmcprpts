@@ -147,3 +147,17 @@ async def test_key_figures_come_at_once_and_refresh_in_the_background(monkeypatc
     clock[0] += Overviews.STALE + 1
     assert await overviews.get("ann", None, "mtd") == {"n": 3}          # too old: waits for fresh ones
     assert await overviews.warm(["bob", None]) == 2 and len(calls) == 5
+
+
+@pytest.mark.anyio
+async def test_output_that_breaks_the_schema_is_asked_again():
+    from pms_agent.loop import ChatAgent
+    from pms_agent.recommend import recommend
+
+    cut_off = submit(3)
+    cut_off.message.stop_reason = "schema_enforcement_failed"
+    client = FakeClient(cut_off, submit(3))
+    agent = ChatAgent(Settings(mcp_url="unused"), client, toy_server())
+    assert len(await recommend(agent, None, "en")) == 3
+    # The discarded output isn't sent back.
+    assert [m["role"] for m in client.messages.requests[1]["messages"]] == ["user"]

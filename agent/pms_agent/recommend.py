@@ -82,6 +82,7 @@ async def recommend(agent: ChatAgent, user: str | None, language: str,
                     hotel: str | None = None) -> list[dict[str, str]]:
     """Ask Claude for today's recommendations, as the signed-in user (the database limits the hotels);
     with `hotel` (a code), for that hotel only."""
+    ai = agent.ai.current()
     async with agent._mcp(user) as mcp:
         tools = [t for t in tool_definitions((await mcp.list_tools()).tools) if t["name"] in DATA_TOOLS]
         system = (SYSTEM_PROMPT + LANGUAGE_PROMPTS[language]
@@ -89,11 +90,13 @@ async def recommend(agent: ChatAgent, user: str | None, language: str,
         ask = RECOMMEND_ASK[language] + (f" (hotel {hotel})" if hotel else "")
         messages: list[dict[str, Any]] = [{"role": "user", "content": ask}]
         for _ in range(agent.settings.max_tool_steps):
-            async with agent.client.beta.messages.stream(
-                    **agent._request(system, [*tools, SUBMIT_TOOL], messages)) as stream:
+            async with ai.client.beta.messages.stream(
+                    **agent._request(ai, system, [*tools, SUBMIT_TOOL], messages)) as stream:
                 message = await stream.get_final_message()
             if message.stop_reason == "refusal":
                 raise RecommendationError("The model declined.")
+            if message.stop_reason == "schema_enforcement_failed":
+                continue  # output that doesn't match the strict tool's schema: discard it and ask again
             content = echo_content(message.content)
             messages.append({"role": "assistant", "content": content})
             if message.stop_reason == "pause_turn":
