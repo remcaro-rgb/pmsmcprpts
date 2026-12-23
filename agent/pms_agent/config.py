@@ -14,6 +14,8 @@ class Settings:
     mcp_token: str | None = field(default_factory=lambda: os.environ.get("PMS_MCP_TOKEN") or None, repr=False)
     # Shared service token required from the website (X-Agent-Token header) on all routes except /api/health.
     service_token: str | None = field(default_factory=lambda: os.environ.get("AGENT_SERVICE_TOKEN") or None, repr=False)
+    # The Claude API key, model and effort, until an administrator saves others (ai_settings.py).
+    anthropic_api_key: str = field(default_factory=lambda: os.environ.get("ANTHROPIC_API_KEY") or "", repr=False)
     model: str = field(default_factory=lambda: os.environ.get("PMS_CLAUDE_MODEL", "claude-sonnet-5-5"))
     effort: str = field(default_factory=lambda: os.environ.get("PMS_CLAUDE_EFFORT", "medium"))
     max_tokens: int = field(default_factory=lambda: int(os.environ.get("PMS_CLAUDE_MAX_TOKENS", "64000")))
@@ -32,7 +34,7 @@ class Settings:
     app_database_url: str | None = field(default_factory=lambda: os.environ.get("PMS_APP_DATABASE_URL") or None)
     # Hotels imported from FNSrooms (fns_hotels.py, the Admin page's FNS import): the FNS account of
     # the hotels without their own, and the key their own accounts' passwords are encrypted with
-    # (the same in the fns-sync service).
+    # (the same in the fns-sync service). That key also encrypts the Claude API key saved there.
     fns_user: str = field(default_factory=lambda: os.environ.get("FNS_USER") or "")
     fns_password: str = field(default_factory=lambda: os.environ.get("FNS_PASSWORD") or "", repr=False)
     fns_secret_key: str = field(default_factory=lambda: os.environ.get("FNS_SECRET_KEY") or "", repr=False)
