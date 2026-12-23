@@ -232,7 +232,7 @@ its formatting and formulas kept. Files belong to the user who attached them, ar
 hours under `uploads/` in the artifacts volume (shared by the agent, which receives them, and the
 MCP server, which reads them), and are never served for download. Charts and images inside an
 uploaded workbook are not carried over to the filled copy, and scanned PDFs (no text layer) can't
-be read. A saved or scheduled report doesn't keep its attachment.
+be read. A scheduled task that fills a template keeps its own copy of it; a saved report doesn't.
 
 The document tools read every number from stored datasets (by `dataset_id` and column), never
 from text the model types, so the numbers in a file always match the query. Charts are Vega-Lite
@@ -458,8 +458,8 @@ Details:
 | `POST /api/feedback` | `{kind: "answer" \| "recommendation", ref, value: "up" \| "down" \| "done" \| null}` |
 | `GET`/`PUT /api/prefs` | The daily email: `{digest, language, hotel}`, and whether it's available |
 | `POST /api/digest/test` | Sends the signed-in user today's email now |
-| `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports: `{title, question, hotel, language, schedule: none \| daily \| weekly \| monthly, weekday}` |
-| `POST /api/reports/{id}/send` | Runs a report and emails it now (202; it takes a minute) |
+| `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports and scheduled tasks: `{title, question, hotel, language, schedule: none \| daily \| weekly \| monthly, weekday, time, timezone, recipients: [{channel, address}]}`; to make a chat's document again, also `conversation_id` and `document` (its file_id). `PATCH` also takes `paused` |
+| `POST /api/reports/{id}/send` | Runs a report or task and sends it now (202; it takes a minute) |
 | `GET /files/{file_id}` | Downloads a generated chart or document |
 
 Run it locally with `pip install -r agent/requirements.txt`, then `python -m pms_agent` from
@@ -516,20 +516,36 @@ with the same trend line and second axis).
 ### Saved reports
 
 "Save as report" under an answer keeps its question under a name; the sidebar's "Saved reports"
-asks it again on the day's data in a new conversation. With the daily email set up (SMTP and
-sign-in), a report can also be emailed every day, every week on a chosen weekday, or on the 1st of
-every month, at `PMS_DIGEST_TIME`: the agent asks the question as its owner and sends the answer
-with its charts and files attached (and "Email it now" from the sidebar sends one right away).
+asks it again on the day's data in a new conversation. A report can also be given a schedule, which
+makes it a scheduled task.
 
-#### Subscribing from the chat
+### Scheduled tasks ("Programar tareas")
 
-Signed-in users can also just ask: "send me the revenue report every Monday at 3:00 AM by
-WhatsApp". The assistant has `subscribe_to_report`, `list_report_subscriptions`,
-`change_report_subscription` and `cancel_report_subscription` (agent-side tools, `subscriptions.py`).
-A subscription is a saved report with its own time of day (HH:MM, checked every minute in
-`PMS_TIMEZONE`; default `PMS_DIGEST_TIME`) and a list of recipients: the user's own email or
-WhatsApp number and any extra emails or WhatsApp numbers they name (up to 10, validated; WhatsApp
-numbers in international format). Each report is asked once and sent to everyone. Email needs SMTP.
+A task asks the assistant for something every day, every week on one weekday, or on the 1st of every
+month, and sends the answer with its charts and files attached. Tasks need sign-in and email (the
+SMTP settings below). There are three ways to make one:
+
+- **In the chat:** "Envía a mi correo todos los días un informe de la ocupación de los 7 días
+  siguientes", or, after the assistant made a presentation, "Envíame esta presentación actualizada
+  todos los domingos a las 9:00 PM". The assistant can also list, change, pause and cancel tasks
+  (agent-side tools in `agent/pms_agent/tasks.py`).
+- **The "Schedule" button** under an answer, and on each generated document.
+- **"Scheduled tasks" in the sidebar**, which lists them with their next run and how the last one
+  went. Tasks can be sent now, paused, edited and deleted there.
+
+How they run:
+
+- Each task has its own time and time zone (the browser's when it was made; `PMS_DIGEST_TIME` and
+  `PMS_TIMEZONE` otherwise). The agent looks for due tasks every minute and runs them as their owner,
+  so they only see the owner's hotels.
+- A task made from a document keeps how it was made: the queries, charts and layout, and a copy of
+  the attached template if it was filled from one. Each run makes it again with the same structure
+  and current figures. A run that doesn't produce the document counts as failed.
+- A failed run is tried twice more, 10 minutes apart. Then the task waits for its next time, and its
+  card says what went wrong.
+- Recipients are the user's own email and any other emails or WhatsApp numbers they add (up to 10;
+  WhatsApp numbers in international format). Each task is asked once and sent to everyone.
+
 WhatsApp is **simulated** until a provider is added: `PMS_WHATSAPP_PROVIDER=simulated` logs the
 message. To send for real, add a class with `async send(to, text, files)` to `PROVIDERS` in
 `agent/pms_agent/messages.py` and set the variable to its name.
@@ -790,13 +806,14 @@ PMS_DATABASE_URL=postgresql://pms_readonly:pms_readonly@localhost:5432/pms npm r
 The browser tests start a second copy of the site with sign-in on, against a test identity
 provider (`web/e2e/fake_oidc.py`) that signs in as whatever email is typed. With
 `PMS_TEST_APP_DATABASE_URL` set, a third copy runs with user accounts: an administrator creates a
-user for one hotel, and that user's answers include only that hotel.
+user for one hotel, and that user's answers include only that hotel. That copy sends its email to a
+test mail server (`web/e2e/fake_smtp.py`), which is how the scheduled task test gets its attachment.
 
 The browser tests start the stand-in agent and the production build, then check a starter
 question end to end (tool card, SQL, result table, Markdown answer), follow-up questions in one
 conversation, Stop, refusals, interactive charts (tooltips, bars with a trend line and a second
 axis, data table, PNG download) and downloading a generated .xlsx, .pptx and .pdf. The stand-in
-understands "trend", "chart", "excel", "deck" and "report" in a question. If Playwright's own Chromium isn't installed, set
+understands "trend", "chart", "excel", "deck", "report", "every day" and "every Sunday" in a question. If Playwright's own Chromium isn't installed, set
 `PW_CHROMIUM_PATH` to a Chromium binary.
 
 ### Live check against the Claude API

@@ -9,7 +9,8 @@ PMS_APP_DATABASE_URL turns on user accounts, as in the real agent.
 The stand-in picks a plan from keywords in the question, runs its tool steps (each step's input
 is built from earlier real results), then answers. Keywords: "refuse" -> refusal, "slow" -> a
 slowly streamed answer (to test Stop), "chart", "excel", "deck", "report" -> document flows,
-"channel" -> run_sql on v_channel_mix, anything else -> get_kpis for last quarter.
+"channel" -> run_sql on v_channel_mix, "every day" or "every Sunday" -> schedule_task (with the last
+document made in the conversation, if any), anything else -> get_kpis for last quarter.
 """
 
 import argparse
@@ -210,6 +211,22 @@ def turn_results(messages):
     return results
 
 
+def task_from(messages) -> dict | None:
+    """schedule_task's input for "... every day" or "... every Sunday": with the last document made in
+    the conversation, if there is one. None when the question asks for no schedule."""
+    question = next(m["content"] for m in reversed(messages) if m["role"] == "user" and isinstance(m["content"], str))
+    when = re.search(r"every (day|sunday)|todos los (días|domingos)", question.lower())
+    if not when:
+        return None
+    files = [f for m in messages if m["role"] == "user" and isinstance(m["content"], list)
+             for f in re.findall(r'"file_id": ?"([0-9a-f]{32})"', " ".join(str(b.get("content")) for b in m["content"]))]
+    weekly = when[0].endswith(("sunday", "domingos"))
+    return {"title": "Weekly deck" if files else "Occupancy for the next 7 days",
+            "request": "Make the deck again with current figures." if files else "Occupancy for the next 7 days, day by day.",
+            "schedule": "weekly" if weekly else "daily", **({"weekday": "sunday", "time": "21:00"} if weekly else {}),
+            "recipients": [{"channel": "email"}], **({"document_file_id": files[-1]} if files else {})}
+
+
 RECOMMENDATIONS = {"recommendations": [
     {"title": "Cut OTA cancellations", "detail": "Booking.com cancels 31% of its bookings this year.",
      "hotel": "Lisbon", "impact": "€18,400 at risk", "kind": "risk", "question": "Which booking channels have the highest cancellation rates this year?"},
@@ -245,7 +262,13 @@ class ScriptedMessages:
             return tool_stream("give_recommendations", RECOMMENDATIONS_ES if spanish else RECOMMENDATIONS,
                                "Picking today's recommendations.")
 
-        key = next((k for k in PLANS if k in question or (spanish and KEYWORDS_ES[k] in question)), None)
+        task = task_from(messages) if any(t["name"] == "schedule_task" for t in params["tools"]) else None
+        if task and results:
+            return text_stream("Listo, quedó programada." if spanish else "Done, it's scheduled.")
+        if task:
+            return tool_stream("schedule_task", task, "They want this regularly.")
+        asked = question.split("<document_to_repeat>")[0]  # a task's own words, not its document's steps
+        key = next((k for k in PLANS if k in asked or (spanish and KEYWORDS_ES[k] in asked)), None)
         if key:
             steps, closing = PLANS[key]
             if len(results) < len(steps):

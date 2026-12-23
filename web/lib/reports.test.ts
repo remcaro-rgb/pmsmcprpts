@@ -1,0 +1,45 @@
+import { describe, expect, it } from "vitest";
+import { messages } from "./i18n";
+import { recipientOf, runTime, scheduleText, taskOf, weekdayIndex, weekdayToday, zoneCity } from "./reports";
+
+describe("scheduled tasks", () => {
+  it("takes an email address or an international WhatsApp number", () => {
+    expect(recipientOf(" Boss@Hotel.com ")).toEqual({ channel: "email", address: "boss@hotel.com" });
+    expect(recipientOf("+57 (300) 123-4567")).toEqual({ channel: "whatsapp", address: "+573001234567" });
+    expect(recipientOf("0034 600 111 222")).toEqual({ channel: "whatsapp", address: "+34600111222" });
+    for (const wrong of ["", "boss@", "a b@c.d", "3001234567", "+12"]) expect(recipientOf(wrong)).toBeNull();
+  });
+
+  it("says when a task runs, in both languages", () => {
+    const sunday = { schedule: "weekly", weekday: 6, time: "21:00" } as const;
+    const text = (task: Parameters<typeof scheduleText>[0], locale: "en" | "es") =>
+      scheduleText(task, messages(locale), locale).replace(/\s/g, " "); // Intl puts a narrow space before PM
+    expect(text(sunday, "es")).toBe("Todos los domingos a las 9:00 p.m.");
+    expect(text({ ...sunday, weekday: 0 }, "es")).toBe("Todos los lunes a las 9:00 p.m.");
+    expect(text(sunday, "en")).toBe("Every Sunday at 9:00 PM");
+    expect(text({ ...sunday, schedule: "daily", time: "13:05" }, "es")).toBe("Todos los días a la 1:05 p.m.");
+    expect(text({ ...sunday, schedule: "monthly", time: "00:30" }, "es")).toBe("El día 1 de cada mes a las 12:30 a.m.");
+    expect(text({ ...sunday, schedule: "none" }, "es")).toBe("");
+  });
+
+  it("shows the next run on the task's clock", () => {
+    const run = Date.UTC(2026, 11, 28, 2, 0) / 1000; // Sunday 27 at 21:00 in Bogota
+    expect(runTime(run, "America/Bogota", "en")).toMatch(/Sun.*27.*9:00\sPM/);
+    expect(runTime(run, "Europe/Madrid", "es")).toMatch(/lun.*28.*3:00\sa/);
+    expect(runTime("2026-12-28T02:00:00+00:00", "America/Bogota", "en")).toMatch(/27.*9:00\sPM/);
+    expect(runTime(run, "Mars/Base", "en")).not.toBe("");
+    expect(runTime("nonsense", "America/Bogota", "en")).toBe("");
+    expect(zoneCity("America/Mexico_City")).toBe("Mexico City");
+    expect(weekdayToday(new Date(2026, 11, 27))).toBe(6);
+    expect(weekdayIndex("sunday")).toBe(6);
+  });
+
+  it("finds the task in the assistant's tool result", () => {
+    const task = { id: "rep_1", title: "Deck", recipients: [] };
+    expect(taskOf({ scheduled: task })).toBe(task);
+    expect(taskOf({ updated: task })).toBe(task);
+    expect(taskOf({ cancelled: "Deck" })).toBeNull();
+    expect(taskOf("The tool failed")).toBeNull();
+    expect(taskOf(null)).toBeNull();
+  });
+});
