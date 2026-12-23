@@ -733,8 +733,9 @@ act as that account.
 ### AI model
 
 **Admin → AI model** sets what the assistant answers with, for everyone: the Anthropic API key, the
-model (Opus 5.6, Fable 5.2, Sonnet 5.6 or Haiku 5.5) and the effort (low to maximum). Until something is
-changed there it uses the server's `.env` (`ANTHROPIC_API_KEY`, `PMS_CLAUDE_MODEL`, `PMS_CLAUDE_EFFORT`),
+model (Opus 5.6, Fable 5.2, Sonnet 5.6 or Haiku 5.5) and the effort (`low`, `medium`, `high`, `xhigh` or
+`max`, [Anthropic's names](https://platform.claude.com/docs/en/build-with-claude/effort#effort-levels)).
+Until something is changed there it uses the server's `.env` (`ANTHROPIC_API_KEY`, `PMS_CLAUDE_MODEL`, `PMS_CLAUDE_EFFORT`),
 whose model is listed too, marked as the default; picking the default again goes back to following the
 `.env`. Changes apply from the next question on, without a restart, also to open conversations, the
 daily recommendations and the scheduled reports.

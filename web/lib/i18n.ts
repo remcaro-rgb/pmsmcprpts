@@ -447,7 +447,6 @@ const en = {
     "claude-sonnet-5-5": "The previous Sonnet, at the same cost as Sonnet 5.6.",
   } as Record<string, string>,
   aiEffort: "Effort",
-  aiEfforts: { low: "Low", medium: "Medium", high: "High", xhigh: "Very high", max: "Maximum" } as Record<string, string>,
   aiEffortHints: {
     low: "Quick answers at the lowest cost; checks its work less.",
     medium: "Enough for most questions.",
@@ -917,7 +916,6 @@ const es: Messages = {
     "claude-sonnet-5-5": "El Sonnet anterior, al mismo costo que Sonnet 5.6.",
   } as Record<string, string>,
   aiEffort: "Esfuerzo",
-  aiEfforts: { low: "Bajo", medium: "Medio", high: "Alto", xhigh: "Muy alto", max: "Máximo" } as Record<string, string>,
   aiEffortHints: {
     low: "Respuestas rápidas al menor costo; revisa menos su trabajo.",
     medium: "Suficiente para la mayoría de las preguntas.",

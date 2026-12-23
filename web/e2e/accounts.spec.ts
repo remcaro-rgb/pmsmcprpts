@@ -226,7 +226,7 @@ test("administrators choose the API key, model and effort", async ({ page }) => 
   // What the server uses today is selected; the key is masked until the eye is pressed.
   await expect(panel.getByRole("radio")).toHaveCount(5);
   await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
-  await expect(panel.getByRole("slider", { name: "Effort" })).toHaveAttribute("aria-valuetext", "Medium");
+  await expect(panel.getByRole("slider", { name: "Effort" })).toHaveAttribute("aria-valuetext", "medium");
   await expect(key).toHaveValue("sk-ant-••••••••env1");
   await panel.getByRole("button", { name: "Show API key" }).click();
   await expect(key).toHaveValue("sk-ant-e2e-server-key-0123456789-env1");
@@ -255,7 +255,7 @@ test("administrators choose the API key, model and effort", async ({ page }) => 
   // Kept after a reload.
   await page.reload();
   await expect(panel.getByRole("radio", { name: "Opus 5.6" })).toBeChecked();
-  await expect(panel.getByRole("slider", { name: "Effort" })).toHaveAttribute("aria-valuetext", "High");
+  await expect(panel.getByRole("slider", { name: "Effort" })).toHaveAttribute("aria-valuetext", "high");
   await expect(key).toHaveValue("sk-ant-••••••••new1");
   await expect(panel).toContainText("Saved here, encrypted.");
 

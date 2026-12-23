@@ -174,7 +174,7 @@ export default function AiPanel({ api, onNotice }: { api: Api; onNotice: (text: 
         <div className="flex items-baseline justify-between gap-2">
           <label htmlFor="ai-effort" className="font-medium">{t.aiEffort}</label>
           <output htmlFor="ai-effort" className="font-medium text-accent dark:text-sky-400">
-            {t.aiEfforts[effort] ?? effort}
+            {effort}
             {effort === data.default_effort && ` · ${t.aiDefault}`}
           </output>
         </div>
@@ -188,14 +188,14 @@ export default function AiPanel({ api, onNotice }: { api: Api; onNotice: (text: 
             step={1}
             value={level}
             onChange={(e) => setEffort(data.efforts[Number(e.target.value)])}
-            aria-valuetext={t.aiEfforts[effort] ?? effort}
+            aria-valuetext={effort}
             aria-describedby="ai-effort-hint"
             className="mt-2 block h-8 w-full cursor-pointer rounded-lg accent-accent"
           />
           <div aria-hidden="true" className={`mt-1.5 flex justify-between px-2 ${hint}`}>
             {data.efforts.map((e) => (
               <span key={e} className={`flex w-0 justify-center whitespace-nowrap ${e === effort ? "font-medium text-stone-900 dark:text-stone-100" : ""}`}>
-                {t.aiEfforts[e] ?? e}
+                {e}
               </span>
             ))}
           </div>

@@ -2,7 +2,7 @@
 
 export type AiSettings = {
   model: string;
-  effort: string;
+  effort: string; // Anthropic's own name (low … max), shown as it is in every language
   // What the server's .env says, used until an administrator changes it here.
   default_model: string;
   default_effort: string;
