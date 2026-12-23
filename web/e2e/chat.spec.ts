@@ -796,6 +796,85 @@ test.describe("light and dark colors", () => {
   });
 });
 
+test("an interface is drawn in the answer, kept with it, and a click asks the next question", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("console", (m) => ["error", "warning"].includes(m.type()) && problems.push(m.text()));
+  page.on("pageerror", (e) => problems.push(e.message));
+  page.on("request", (r) => /^https?:\/\/(?!127\.0\.0\.1)/.test(r.url()) && problems.push(r.url()));
+  await open(page);
+  const box = page.getByLabel("Message");
+  await box.fill("Show me a dashboard");
+  await box.press("Enter");
+
+  const answer = page.getByTestId("assistant-message").first();
+  const drawn = answer.getByTestId("interface");
+  // Two queries, then the interface piece by piece.
+  await expect(answer.getByTestId("answer-actions")).toBeVisible({ timeout: 15_000 });
+  await expect(drawn).toHaveCount(1);
+  await expect(drawn.getByRole("heading", { name: "Performance of all hotels" })).toBeVisible();
+  await expect(drawn.getByRole("button", { name: /Occupancy · last month\s*\d+\.\d%/ })).toBeVisible();
+  // The app's own chart and table, with the figures of the database.
+  await expect(drawn.locator("svg.marks path[aria-roledescription='line mark'], svg.marks .mark-line path").first()).toBeVisible();
+  await drawn.getByRole("button", { name: "Show data" }).click();
+  await expect(drawn.locator("table").first().locator("tbody tr")).toHaveCount(12);
+  const hotels = drawn.locator("figure", { hasText: "Last quarter by hotel" });
+  await expect(hotels.locator("tbody tr")).toHaveCount(3);
+  await expect(hotels.locator("tbody tr").first()).toContainText(/BCN\s*\d+\.\d%\s*€\d+/);
+  // The answer reads on its own, without the interface.
+  await expect(answer.locator(".markdown")).toHaveText("Occupancy and rates moved together over the last twelve months.");
+
+  await drawn.getByRole("button", { name: "See cancellations by channel" }).click();
+  await expect(page.locator("#main").getByText("Which booking channels have the highest cancellation rates this year?")).toBeVisible();
+  await expect(page.getByTestId("assistant-message").nth(1).getByTestId("answer-actions")).toBeVisible();
+  expect(problems).toEqual([]);
+
+  await page.reload();
+  await expect(drawn.getByRole("button", { name: /Occupancy · last month/ })).toBeVisible();
+});
+
+test("a form in an answer sends what was picked as the next message", async ({ page }) => {
+  await open(page);
+  const box = page.getByLabel("Message");
+  await box.fill("I want to compare dates");
+  await box.press("Enter");
+  const drawn = page.getByTestId("interface");
+  await expect(page.getByTestId("answer-actions")).toBeVisible();
+  await drawn.getByRole("button", { name: /Lisbon/ }).click();
+  await drawn.getByRole("option", { name: /Barcelona/ }).click();
+  await drawn.getByRole("radio", { name: "ADR" }).click();
+  await drawn.getByLabel("Note").fill("weekends only");
+  await drawn.getByRole("button", { name: "Compare", exact: true }).click();
+  const asked = page.getByText("Compare these dates with last year");
+  await expect(asked).toContainText("Hotel: BCN");
+  await expect(asked).toContainText("From: 2026-07-01");
+  await expect(asked).toContainText("Measure: adr");
+  await expect(asked).toContainText("Note: weekends only");
+  await expect(page.getByTestId("answer-actions")).toHaveCount(2);
+});
+
+test("an interface with a mistake is drawn again without showing it", async ({ page }) => {
+  await open(page);
+  const box = page.getByLabel("Message");
+  await box.fill("Draw something broken");
+  await box.press("Enter");
+  await expect(page.getByTestId("answer-actions")).toBeVisible();
+  await expect(page.getByTestId("interface")).toHaveCount(1);
+  await expect(page.getByTestId("interface")).toContainText("Hotels");
+  await expect(page.getByText("The group has three hotels.")).toBeVisible();
+});
+
+test("on phones an interface fits the screen", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 740 });
+  await open(page);
+  const box = page.getByLabel("Message");
+  await box.fill("Show me a dashboard");
+  await box.press("Enter");
+  await expect(page.getByTestId("answer-actions")).toBeVisible({ timeout: 15_000 });
+  const right = await page.getByTestId("interface").evaluate((el) =>
+    Math.max(...Array.from(el.querySelectorAll("button, figure, h1, h2, h3, svg"), (e) => e.getBoundingClientRect().right)));
+  expect(right).toBeLessThanOrEqual(375);
+});
+
 test("rate-limits chat messages and says when to retry", async ({ request }) => {
   // The test server allows CHAT_LIMIT messages per 10 minutes per client; earlier tests used some.
   let status = 200;

@@ -28,6 +28,9 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // Attached files (up to 10 MB, lib/uploads.ts) pass through proxy.ts on their way to /api/uploads.
   experimental: { proxyClientMaxBodySize: "12mb" },
+  // CopilotKit loads this map library for its Map component, which the assistant isn't offered
+  // (lib/genui-catalog.ts): the library isn't installed.
+  turbopack: { resolveAlias: { "maplibre-gl": "./lib/not-installed.ts" } },
   async headers() {
     return [
       {

@@ -445,6 +445,7 @@ stream of server-sent events:
 | `tool_start` | `{id, name}`: a tool call began |
 | `tool_call` | `{id, name, input}`: the complete tool input (e.g. the SQL) |
 | `tool_result` | `{id, name, is_error, result}`: the tool's result, tables trimmed to 50 preview rows; charts and files include their `file` (and `chart`) data |
+| `ui` | `{id, activityType, content}`: an [interactive answer](#interactive-answers) so far, as A2UI 1.0 operations in `content.operations`, with `content.status` `streaming`, `ready` or `error`. Each event has all of it and takes the place of the one before with the same `id`; only the last is saved |
 | `text` | `{text}`: answer text, streamed |
 | `done` | `{stop_reason, usage, requests, model}`: `usage` is summed over all `requests` Claude API calls of the turn; `model` is the model that answered |
 | `refusal` / `error` | `{message, ...}`: the turn failed and is not kept in the history |
@@ -543,6 +544,29 @@ out". Each answer has Copy, Excel, PDF and 👍/👎, and the last one ends with
 click (the model writes them in a `suggestions` block that the website turns into buttons). Charts
 open full screen, and line, bar and area charts switch between the three (the server builds each,
 with the same trend line and second axis).
+
+### Interactive answers
+
+When an answer has several figures to take in together, or needs something chosen first, the
+assistant can draw an interface in the chat: key-figure tiles, charts, tables, recommendations,
+buttons and forms. It appears piece by piece while it's written, follows the site's language and
+light or dark mode, and is saved with the conversation. Clicking a tile or button, or sending a form,
+asks the next question. The text under it says the main figures on its own, for copying and email.
+
+- The assistant writes it as [A2UI 1.0](https://a2ui.org), with the `show_interface` tool
+  (`agent/pms_agent/genui.py`), and [CopilotKit](https://docs.copilotkit.ai) draws it with the
+  site's own components (`web/app/genui.tsx`, `web/components/GeneratedSurface.tsx`). CopilotKit runs
+  only in the browser, loaded with the first interface: Claude, the tools and the chat API are the
+  same as for any other answer.
+- An interface is checked before it's kept: one with an unknown component or a wrong value goes back
+  to the assistant, which draws it again. Scheduled tasks draw none, since their answers are emailed.
+- The assistant is offered nothing that loads an outside address (images, maps, HTML) and no button
+  that opens one, so figures can't leave the site through an interface by themselves. A link written
+  in a text works as in any other answer.
+- **Adding a component:** describe its props with Zod and say when to use it in
+  `web/lib/genui-catalog.ts`, give it its React component in `web/app/genui.tsx`, and run
+  `npm test -- -u` in `web/`, which writes the list that the assistant reads
+  (`agent/pms_agent/genui_catalog.json`). The tests fail while the two differ.
 
 ### Saved reports
 
@@ -894,7 +918,7 @@ Website:
 
 ```bash
 cd web
-npm test                      # unit tests: SSE parser, stream-event reducer, chart payloads, sign-in helpers
+npm test                      # unit tests: SSE parser, stream-event reducer, chart payloads, interface components, sign-in helpers
 npm run build
 PMS_DATABASE_URL=postgresql://pms_readonly:pms_readonly@localhost:5432/pms npm run e2e
 ```
@@ -909,7 +933,8 @@ The browser tests start the stand-in agent and the production build, then check 
 question end to end (tool card, SQL, result table, Markdown answer), follow-up questions in one
 conversation, Stop, reloading during an answer, refusals, interactive charts (tooltips, bars with a trend line and a second
 axis, data table, PNG download) and downloading a generated .xlsx, .pptx and .pdf. The stand-in
-understands "trend", "chart", "excel", "deck", "report", "slow", "every day" and "every Sunday" in a question. If Playwright's own Chromium isn't installed, set
+understands "trend", "chart", "excel", "deck", "report", "slow", "every day" and "every Sunday" in a question, and
+draws interfaces for "dashboard" and "compare dates" (and a faulty one first for "broken"). If Playwright's own Chromium isn't installed, set
 `PW_CHROMIUM_PATH` to a Chromium binary.
 
 App:

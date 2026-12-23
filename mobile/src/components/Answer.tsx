@@ -134,7 +134,7 @@ function Steps({ message, usage }: { message: AssistantMessage; usage: boolean }
   const { t, locale } = useSettings();
   const c = useColors();
   const [open, setOpen] = useState(false);
-  const steps = message.parts.filter((p) => p.kind !== "text");
+  const steps = message.parts.filter((p) => p.kind === "thinking" || p.kind === "tool");
   const tools = steps.filter((p) => p.kind === "tool").length;
   const u = usage ? message.usage : undefined;
   if (!steps.length && !u) return null;
@@ -225,7 +225,8 @@ export const Answer = memo(function Answer({ message, last, askedFor, usage, had
       if (split.suggestions.length) suggestions = split.suggestions;
       return split.text ? <Markdown key={i} text={split.text} /> : null;
     }
-    if (part.status !== "done") return null;
+    // Interactive interfaces are drawn on the website only, for now: the text beside one stands alone.
+    if (part.kind !== "tool" || part.status !== "done") return null;
     const chart = chartOf(part.result);
     const file = fileOf(part.result);
     if (chart) return <Chart key={part.id} chart={chart} file={file} />;

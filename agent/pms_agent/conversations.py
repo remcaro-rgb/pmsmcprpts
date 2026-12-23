@@ -120,10 +120,17 @@ class Conversation:
 
 
 def compact_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merges consecutive text and thinking deltas; replaying the result renders the same answer."""
+    """Merges consecutive text and thinking deltas, and keeps the last `ui` event of each interface (it
+    has all of it); replaying the result renders the same answer."""
     out: list[dict[str, Any]] = []
+    drawn: dict[str, int] = {}  # where each interface is in `out`
     for ev in events:
         last = out[-1] if out else None
+        if ev["event"] == "ui":
+            if ev["data"]["id"] in drawn:
+                out[drawn[ev["data"]["id"]]] = ev
+                continue
+            drawn[ev["data"]["id"]] = len(out)
         if last and ev["event"] in ("text", "thinking") and last["event"] == ev["event"]:
             out[-1] = {"event": ev["event"], "data": {"text": last["data"]["text"] + ev["data"]["text"]}}
         else:

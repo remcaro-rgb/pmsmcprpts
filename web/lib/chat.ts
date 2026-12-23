@@ -73,7 +73,19 @@ export type ToolPart = {
   result?: unknown;
 };
 
-export type Part = { kind: "thinking"; text: string } | { kind: "text"; text: string } | ToolPart;
+/** An interface the assistant drew (agent/pms_agent/genui.py): the A2UI operations so far. */
+export type SurfaceContent = {
+  surfaceId: string;
+  target: string;
+  catalogId: string;
+  operations: Record<string, unknown>[];
+  status: "streaming" | "ready" | "error";
+  rejected: { index: number; reason: string }[];
+};
+
+export type InterfacePart = { kind: "interface"; id: string; content: SurfaceContent };
+
+export type Part = { kind: "thinking"; text: string } | { kind: "text"; text: string } | ToolPart | InterfacePart;
 
 export type Usage = {
   input_tokens: number;
@@ -117,6 +129,17 @@ function updateTool(parts: Part[], id: string, name: string, patch: Partial<Tool
   return parts.map((p, i) => (i === index ? { ...(p as ToolPart), ...patch } : p));
 }
 
+/** Each `ui` event has the whole interface: the last one for an id takes the place of the others. */
+function updateInterface(parts: Part[], part: InterfacePart): Part[] {
+  const index = parts.findIndex((p) => p.kind === "interface" && p.id === part.id);
+  return index < 0 ? [...parts, part] : parts.map((p, i) => (i === index ? part : p));
+}
+
+/** Whether to show an interface: a failed one is drawn again as another, and one that was cut off
+ * (the answer stopped or failed) is left out. */
+export const isShown = (part: InterfacePart, message: AssistantMessage) =>
+  part.content.status === "ready" || (part.content.status === "streaming" && message.status === "streaming" && part.content.operations.length > 1);
+
 /** Folds one agent stream event into the assistant message being streamed. */
 export function applyEvent(msg: AssistantMessage, ev: SseEvent): AssistantMessage {
   const d = (ev.data ?? {}) as Record<string, any>;
@@ -134,6 +157,9 @@ export function applyEvent(msg: AssistantMessage, ev: SseEvent): AssistantMessag
         ...msg,
         parts: updateTool(msg.parts, d.id, d.name, { status: d.is_error ? "error" : "done", result: d.result }),
       };
+    case "ui":
+      if (d.activityType !== "generative-ui-surface") return msg;
+      return { ...msg, parts: updateInterface(msg.parts, { kind: "interface", id: d.id, content: d.content }) };
     case "done":
       return { ...msg, status: "done", usage: d.usage };
     case "refusal":
