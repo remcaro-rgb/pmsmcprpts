@@ -1,5 +1,4 @@
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
@@ -59,14 +58,14 @@ async def test_due_reports_run_and_are_emailed_once():
     client = FakeClient(text_reply(answer), text_reply(answer))
     settings = Settings(mcp_url="unused", smtp_host="smtp.example", site_url="https://hotel.example")
     agent = ChatAgent(settings, client, toy_server())
-    zone = ZoneInfo("UTC")
-    reports = Reports(settings, store, agent, zone, sender=lambda *a: sent.append(a))
-    today = datetime.now(zone)
+    reports = Reports(settings, store, agent, sender=lambda *a: sent.append(a))
+    today = datetime.now(UTC)
     store.create_report("ann@hotel.example", "Every day", "How is it going?", "FRA", "en", "daily")
-    store.create_report("ann@hotel.example", "Another day", "q", None, "en", "weekly", (today.weekday() + 1) % 7)
+    store.create_report("ann@hotel.example", "Another day", "q", None, "en", "weekly", (today.weekday() + 3) % 7)
     store.create_report("ann@hotel.example", "On request", "q", None, "en", "none")
-    assert await reports.run_due() == 1
-    assert await reports.run_due() == 0  # not twice on the same day
+    assert await reports.run_due() == 0  # none is due yet: they wait for their next time
+    assert await reports.run_due(today + timedelta(days=1)) == 1
+    assert await reports.run_due(today + timedelta(days=1)) == 0  # not twice on the same day
     _, to, subject, text, body, files = sent[0]
     assert to == "ann@hotel.example" and subject.startswith("Every day · ")
     assert "suggestions" not in text and "<b>Occupancy</b>" in body and "<td" in body and files == []
@@ -82,10 +81,10 @@ async def test_google_files_in_a_report_are_read_again_each_time(tmp_path):
     client = FakeClient(text_reply("Done."), text_reply("Done."))
     settings = Settings(mcp_url="unused", smtp_host="smtp.example")
     served = []
-    reports = Reports(settings, ConversationStore(":memory:"), ChatAgent(settings, client, toy_server()), ZoneInfo("UTC"),
-                      sender=lambda *a: None, google=GoogleFiles(UploadStore(tmp_path), google(served)))
-    report = {"id": "r1", "title": "Budget", "question": f"Compare with {SHEET}/edit#gid=0", "hotel": None, "language": "en",
-              "schedule": "daily"}
+    store = ConversationStore(":memory:")
+    reports = Reports(settings, store, ChatAgent(settings, client, toy_server()), sender=lambda *a: None,
+                      google=GoogleFiles(UploadStore(tmp_path), google(served)))
+    report = store.create_report("ann@hotel.example", "Budget", f"Compare with {SHEET}/edit#gid=0", None, "en", "daily")
     for _ in range(2):
         await reports.send("ann@hotel.example", report)
     asked = [r["messages"][0]["content"] for r in client.messages.requests]
@@ -97,10 +96,10 @@ def test_markdown_html_and_render():
     assert strip_suggestions("Done.\n\n```suggestions\n- x\n```") == "Done."
     html = markdown_html("# Title\nLine\n\n- one\n- **two**\n\n| a | b |\n|---|---|\n| 1 | <2> |")
     assert "<h3" in html and "<li><b>two</b></li>" in html and "&lt;2&gt;" in html and "|---" not in html
-    report = {"title": "KPIs <weekly>", "language": "es", "schedule": "weekly"}
+    report = {"title": "KPIs <weekly>", "language": "es", "schedule": "weekly", "weekday": 6, "time": "21:00"}
     subject, text, body = render(report, "Todo bien.", [("chart.png", "image/png", b"x")], "https://h.example", "2026-10-26")
     assert subject == "KPIs <weekly> · 2026-10-26" and "KPIs &lt;weekly&gt;" in body
-    assert "Adjuntos: chart.png." in text and "cada semana" in body
+    assert "Adjuntos: chart.png." in text and "todos los domingos a las 21:00" in body
 
 
 def test_attachments(monkeypatch):

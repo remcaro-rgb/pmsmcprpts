@@ -1,5 +1,6 @@
+import { readdirSync, readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { ACCOUNTS_ADMIN } from "../playwright.config";
+import { ACCOUNTS_ADMIN, MAIL_FOLDER } from "../playwright.config";
 
 // Runs against the instance with user accounts (WEB_AUTH=password) and an MCP server that takes
 // hotel access from the user directory: an administrator creates a user for one hotel, and that
@@ -213,6 +214,122 @@ test("a long import list shows what needs attention, filters, and opens on deman
   await expect(page.getByTestId("fns-state")).toHaveCount(1);
   await page.getByLabel("Search hotels").fill("nothing like this");
   await expect(page.getByText("No hotels match.")).toBeVisible();
+});
+
+/** The emails sent so far, whole. */
+function mails(): string[] {
+  return readdirSync(MAIL_FOLDER).filter((f) => f.endsWith(".eml")).map((f) => readFileSync(`${MAIL_FOLDER}/${f}`, "utf8"));
+}
+
+test("a presentation is scheduled from the chat and arrives by email, made again", async ({ page }) => {
+  test.setTimeout(90_000);
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  const box = page.getByLabel("Message");
+  await box.fill("Make a deck for Q3 2026");
+  await box.press("Enter");
+  const card = page.getByTestId("artifact");
+  await expect(card).toContainText(".pptx");
+  await expect(card.getByRole("button", { name: "Schedule" })).toBeVisible(); // once the answer is done
+  await box.fill("Send me this deck, up to date, every Sunday at 9 PM");
+  await box.press("Enter");
+  const scheduled = page.getByTestId("task-card");
+  await expect(scheduled).toContainText("Weekly deck");
+  await expect(scheduled).toContainText("Every Sunday at 9:00 PM");
+  await expect(page.getByTestId("active-tasks")).toHaveText("1 active");
+
+  await scheduled.getByRole("button", { name: "See scheduled tasks" }).click();
+  const dialog = page.getByRole("dialog", { name: "Scheduled tasks" });
+  const task = dialog.getByTestId("task").filter({ hasText: "Weekly deck" });
+  await expect(task).toContainText("Every Sunday at 9:00 PM");
+  await expect(task).toContainText(ACCOUNTS_ADMIN.email);
+  await expect(task).toContainText(".pptx");
+  await expect(task.getByTestId("last-run")).toHaveText("Hasn't run yet");
+
+  await task.getByRole("button", { name: "Send “Weekly deck” now" }).click();
+  await expect(dialog.getByRole("status")).toHaveText("On its way: it takes a minute or so.");
+  await expect.poll(() => mails().filter((m) => m.includes("Weekly deck")).length, { timeout: 40_000 }).toBe(1);
+  const mail = mails().find((m) => m.includes("Weekly deck"))!;
+  expect(mail).toContain(`To: ${ACCOUNTS_ADMIN.email}`);
+  expect(mail).toMatch(/filename="[^"]+\.pptx"/);
+  await expect(task.getByTestId("last-run")).toContainText("Last sent:", { timeout: 30_000 }); // the window catches up by itself
+
+  await task.getByRole("button", { name: "Delete “Weekly deck”" }).click();
+  await page.getByRole("dialog", { name: /Delete the task “Weekly deck”/ }).getByRole("button", { name: "Delete" }).click();
+  await expect(dialog.getByTestId("task")).toHaveCount(0);
+  await expect(page.getByTestId("active-tasks")).toHaveCount(0);
+});
+
+test("tasks are made, changed and paused by hand, and an answer has its own quick action", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  const answer = await askForKpis(page);
+  await answer.getByTestId("answer-actions").getByRole("button", { name: "Schedule" }).click();
+  const quick = page.getByRole("dialog", { name: "Schedule a task" });
+  await expect(quick.getByLabel("What should it do?")).toHaveValue("How did each hotel do last quarter?");
+  await expect(quick.getByTestId("recipient")).toContainText(ACCOUNTS_ADMIN.email);
+  await page.keyboard.press("Escape");
+  await expect(quick).toHaveCount(0);
+
+  // A follow-up is scheduled with the question it follows, for the hotel and period it was asked
+  // about, also after the conversation is opened again with others picked.
+  const box = page.getByLabel("Message");
+  await box.fill("And the last month?");
+  await box.press("Enter");
+  await expect(page.getByTestId("assistant-message")).toHaveCount(2);
+  await expect(page.getByTestId("assistant-message").last().getByTestId("answer-actions")).toBeVisible();
+  await page.reload();
+  const followUp = page.getByTestId("assistant-message").last();
+  await expect(followUp).toContainText("· This month");
+  await page.getByLabel("Period", { exact: true }).selectOption({ label: "Last 7 days" });
+  await followUp.getByTestId("answer-actions").getByRole("button", { name: "Schedule" }).click();
+  await expect(quick.getByLabel("What should it do?")).toHaveValue(/^And the last month\?\n\n.*\n- How did each hotel do last quarter\?$/);
+  const posted = page.waitForRequest((r) => r.url().endsWith("/api/reports") && r.method() === "POST");
+  await quick.getByRole("button", { name: "Schedule" }).click();
+  expect((await posted).postDataJSON()).toMatchObject({ period: "mtd", title: "And the last month?", schedule: "daily" });
+  await expect(quick).toHaveCount(0);
+  await page.getByRole("button", { name: /^Scheduled tasks/ }).click();
+  await page.getByRole("button", { name: "Delete “And the last month?”" }).last().click();
+  await page.getByRole("dialog", { name: /Delete the task/ }).getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByTestId("task")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: /^Scheduled tasks/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Scheduled tasks" });
+  await dialog.getByRole("button", { name: /Occupancy for the next 7 days/ }).click(); // an example to start from
+  const form = page.getByRole("dialog", { name: "Schedule a task" });
+  await form.getByLabel("Name").fill("Next 7 days");
+  await form.getByLabel("Time", { exact: true }).fill("06:30");
+  // A recipient that isn't one is refused where it's typed; a good one is added.
+  const add = form.getByLabel("Add an email or WhatsApp number");
+  await add.fill("not an address");
+  await form.getByRole("button", { name: "Schedule" }).click();
+  await expect(form.getByRole("alert")).toContainText("email");
+  await expect(add).toBeFocused();
+  await add.fill("Boss@Hotel.example");
+  await form.getByRole("button", { name: "Schedule" }).click();
+  await expect(form).toHaveCount(0);
+
+  const task = dialog.getByTestId("task").filter({ hasText: "Next 7 days" });
+  await expect(task).toContainText("Every day at 6:30 AM");
+  await expect(task).toContainText(`${ACCOUNTS_ADMIN.email}, boss@hotel.example`);
+
+  await task.getByRole("button", { name: "Edit “Next 7 days”" }).click();
+  const edit = page.getByRole("dialog", { name: "Edit task" });
+  await edit.getByRole("radio", { name: "Every week" }).check();
+  await edit.getByRole("combobox").selectOption({ label: "Friday" });
+  await edit.getByRole("button", { name: "Remove boss@hotel.example" }).click();
+  await edit.getByRole("button", { name: "Save" }).click();
+  await expect(task).toContainText("Every Friday at 6:30 AM");
+  await expect(task).not.toContainText("boss@hotel.example");
+
+  await task.getByRole("button", { name: "Pause “Next 7 days”" }).click();
+  await expect(task).toContainText("Paused");
+  await expect(task).not.toContainText("Next:");
+  await task.getByRole("button", { name: "Resume “Next 7 days”" }).click();
+  await expect(task).toContainText("Next:");
+  await task.getByRole("button", { name: "Delete “Next 7 days”" }).click();
+  await page.getByRole("dialog", { name: /Delete the task “Next 7 days”/ }).getByRole("button", { name: "Delete" }).click();
+  await expect(dialog.getByTestId("task")).toHaveCount(0);
 });
 
 test("administrators choose the API key, model and effort", async ({ page }) => {

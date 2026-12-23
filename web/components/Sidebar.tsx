@@ -18,6 +18,7 @@ type Props = {
   onRename: (c: ConversationSummary) => void;
   onClose: () => void;
   reports: Report[];
+  onOpenTasks: () => void;
   canEmailReports: boolean;
   onRunReport: (r: Report) => void;
   onEditReport: (r: Report) => void;
@@ -29,12 +30,13 @@ type Props = {
  * conversation, a short guide to what the assistant can do. */
 function Sidebar(props: Props) {
   const { conversations, activeId, disabled, open, onSelect, onNewChat, onDelete, onPin, onRename, onClose } = props;
-  const { reports, canEmailReports, onRunReport, onEditReport, onEmailReport, onDeleteReport } = props;
+  const { reports, onOpenTasks, canEmailReports, onRunReport, onEditReport, onEmailReport, onDeleteReport } = props;
   const { locale, t } = useI18n();
   const [query, setQuery] = useState("");
   const q = query.trim().toLowerCase();
   const matching = conversations?.filter((c) => !q || c.title.toLowerCase().includes(q)) ?? null;
   const groups = matching ? groupConversations(matching) : [];
+  const activeTasks = reports.filter((r) => r.schedule !== "none" && !r.paused).length;
   const asideRef = useRef<HTMLElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const onCloseRef = useRef(onClose);
@@ -100,6 +102,16 @@ function Sidebar(props: Props) {
             <Icon name="close" />
           </button>
         </div>
+        <button
+          onClick={onOpenTasks}
+          className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-left text-sm font-medium max-md:min-h-11 hover:bg-stone-50 dark:border-stone-700 dark:bg-stone-950 dark:hover:bg-stone-800"
+        >
+          <Icon name="clock" className="size-4 text-accent dark:text-sky-400" />
+          <span className="min-w-0 flex-1 truncate">{t.tasksTitle}</span>
+          {activeTasks > 0 && (
+            <span className="shrink-0 text-xs text-stone-600 dark:text-stone-400" data-testid="active-tasks">{t.tasksActive(activeTasks)}</span>
+          )}
+        </button>
         {!!conversations?.length && (
           <label className="flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-sm max-md:py-2.5 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/40 dark:border-stone-700 dark:bg-stone-950">
             <Icon name="search" className="size-4 text-stone-500" />

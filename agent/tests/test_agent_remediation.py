@@ -3,7 +3,7 @@
 import asyncio
 import json
 import sqlite3
-from datetime import timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx2
@@ -104,14 +104,14 @@ async def test_scheduled_digest_and_reports_skip_inactive_users():
     assert await digest.send_all() == 1
     assert sent_digests == ["active@hotel.example"]
 
-    reports = Reports(settings, store, None, timezone.utc, is_active=is_active)
+    reports = Reports(settings, store, None, is_active=is_active)
 
-    async def fake_send(owner, _report):
+    async def fake_send(owner, _report, _now):
         sent_reports.append(owner)
         return "ok"
 
     reports.send = fake_send
-    assert await reports.run_due() == 1
+    assert await reports.run_due(datetime.now(timezone.utc) + timedelta(days=1)) == 1
     assert sent_reports == ["active@hotel.example"]
 
 

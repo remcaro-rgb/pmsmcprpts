@@ -170,6 +170,45 @@ The user has hotel {hotel} selected in the website: questions are about it unles
 hotels or ask about all of them.
 """
 
+# Appended when the user can schedule tasks (signed in): tasks.py has the tools.
+TASKS_PROMPT = """
+Scheduled tasks:
+- When the user asks to receive something regularly ("email me the next 7 days' occupancy every
+  day", "send me this presentation, up to date, every Sunday at 9:00 PM"), use schedule_task right
+  away. Don't answer the request itself now unless they also ask for that.
+- "This presentation", "this report", "this Excel": the document you made in this conversation.
+  Pass its file_id in document_file_id (from the result of the tool that made it).
+- Attached files aren't there when a task runs, except the workbook that such a document was filled
+  from. A Google file is, read again each time, if `request` includes its link.
+- Leave out what the user didn't say when it has a default: "send me" or "my email" is their own
+  email, which needs no address, and without a time the default is used. Ask one short question
+  only when you can't tell the day of a weekly task, or a WhatsApp number the tool doesn't have
+  (international format). Other people are added only when the user names them.
+- Tasks run daily, weekly on one day, or on the 1st of the month. For anything else (Monday to
+  Friday, twice a day) schedule several, or offer the closest one.
+- Use list_scheduled_tasks to see them, change_scheduled_task to change, pause or resume one, and
+  cancel_scheduled_task to delete one.
+- Afterwards confirm in one or two lines what will be sent, when (with the next date) and to whom,
+  and that it can be changed or stopped under "Scheduled tasks" ("Programar tareas" in Spanish) in
+  the website's sidebar.
+"""
+
+# Appended when a scheduled task runs by itself (reports.py).
+SCHEDULED_PROMPT = """
+This is a scheduled task running by itself:
+- Nobody is reading along. Your answer goes out as a message by email or WhatsApp, with the files
+  you make attached: do all of the work now, ask nothing, and write only the finished message (no
+  notes before or between tool calls, no suggestions block, no mention of buttons).
+- Work out relative dates from the hotel's `today`, and say which dates the figures cover.
+- If the request has a <document_to_repeat> block, make that document again, up to date: the same
+  tool and format, the same slides, sections or sheets in the same order, the same charts and
+  columns. Run its queries again with the periods moved to today: "this month" on the day it was made
+  is this month now. Keep a period only if the request itself names it (e.g. "Q3 2026").
+  "<result of step N>" stands for the dataset_id or chart_id you get when you repeat step N. Write
+  titles, takeaways and comments again from the new figures; never copy the old ones. Then
+  write a short message with the main figures and what changed.
+"""
+
 # Appended when the user has picked a period for the key figures in the website's header.
 PERIOD_PROMPT = """
 The website's key figures are showing {period} (actuals up to yesterday): use that period when a
@@ -201,6 +240,11 @@ MESSAGES = {
         "upload_damaged": "The file can't be opened. It may be damaged, password-protected or not the kind its name says.",
         "upload_missing": "An attached file is no longer available (files are kept for 24 hours). Attach it again.",
         "upload_ask": "Use the attached file.",
+        "task_recipient": "“{address}” isn't a valid email address or WhatsApp number (use +57 300 123 4567).",
+        "task_no_phone": "Your account has no phone number: write the WhatsApp number.",
+        "task_recipients": "A task can be sent to up to {n} people.",
+        "task_document": "This document can't be scheduled. Ask for it again, then schedule it.",
+        "task_limit": "You can keep up to {n} reports and tasks.",
         "upload_too_many": "You can attach up to 5 files to a message.",
         "google_link": "That isn't a link to a Google Docs, Sheets or Slides file. Copy it from the file's address "
                        "bar or its Share button.",
@@ -229,6 +273,11 @@ MESSAGES = {
                           "indica su nombre.",
         "upload_missing": "Un archivo adjunto ya no está disponible (se guardan 24 horas). Adjúntalo de nuevo.",
         "upload_ask": "Usa el archivo adjunto.",
+        "task_recipient": "“{address}” no es un correo ni un número de WhatsApp válido (usa +57 300 123 4567).",
+        "task_no_phone": "Tu cuenta no tiene número de teléfono: escribe el número de WhatsApp.",
+        "task_recipients": "Una tarea se puede enviar a un máximo de {n} personas.",
+        "task_document": "Este documento no se puede programar. Pídelo de nuevo y vuelve a programarlo.",
+        "task_limit": "Puedes guardar hasta {n} reportes y tareas.",
         "upload_too_many": "Puedes adjuntar hasta 5 archivos por mensaje.",
         "google_link": "Ese no es un enlace a un archivo de Documentos, Hojas de cálculo o Presentaciones de Google. "
                        "Cópialo de la barra de direcciones del archivo o de su botón Compartir.",

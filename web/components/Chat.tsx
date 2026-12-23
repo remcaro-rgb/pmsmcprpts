@@ -7,13 +7,14 @@ import {
   messagesFromSaved,
   type AssistantMessage,
   type ConversationSummary,
+  type FileInfo,
   type Message,
   type SavedConversation,
 } from "@/lib/chat";
 import { PERIODS, type HotelOverview, type Period } from "@/lib/home";
 import { Dictation, keyboardOnly, rememberKeyboardOnly, speechRecognition } from "@/lib/dictation";
 import { INTL_LOCALE } from "@/lib/i18n";
-import type { Report, ReportList } from "@/lib/reports";
+import { browserTimezone, requestOf, runTime, TASK_TOOLS, weekdayToday, type Report, type ReportList } from "@/lib/reports";
 import { readSse } from "@/lib/sse";
 import type { Theme } from "@/lib/theme";
 import { MAX_FILES_PER_MESSAGE, UPLOAD_ACCEPT, pastedFiles, uploadProblem, type Attachment } from "@/lib/uploads";
@@ -22,13 +23,14 @@ import { formatSize } from "./ArtifactCard";
 import AssistantMessageView from "./AssistantMessageView";
 import AttachMenu from "./AttachMenu";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
-import ReportDialog, { type ReportDraft } from "./ReportDialog";
+import ReportDialog, { type ReportDraft, type ReportMode } from "./ReportDialog";
 import Home from "./Home";
 import HotelPicker from "./HotelPicker";
 import { Icon } from "./Icons";
 import { GoliattWordmark } from "./Logo";
 import { useI18n } from "./I18n";
 import Sidebar from "./Sidebar";
+import TasksDialog from "./TasksDialog";
 import UserMenu from "./UserMenu";
 import { useResume } from "./useResume";
 
@@ -63,7 +65,8 @@ export default function Chat({
   const dictationRef = useRef<Dictation | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const [reportList, setReportList] = useState<ReportList | null>(null);
-  const [dialog, setDialog] = useState<{ report: Report | null; draft: ReportDraft } | null>(null);
+  const [dialog, setDialog] = useState<{ mode: ReportMode; report: Report | null; draft: ReportDraft } | null>(null);
+  const [tasksOpen, setTasksOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // A question before deleting, or the box to rename a conversation.
   const [confirming, setConfirming] = useState<{ text: string; run: () => void } | null>(null);
@@ -374,7 +377,7 @@ export default function Chat({
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           message: text, conversation_id: askConversation, language: locale, hotel: forHotel ?? hotel, period,
-          files: files.map((f) => f.file_id),
+          files: files.map((f) => f.file_id), timezone: browserTimezone(),
         }),
         signal: controller.signal,
       });
@@ -420,6 +423,7 @@ export default function Chat({
               setMessages((ms) => ms.map((m) => (m.id === questionId && m.role === "user" ? { ...m, files: attached } : m)));
             } else {
               update((m) => applyEvent(m, ev));
+              if (ev.event === "tool_result" && TASK_TOOLS.includes((ev.data as { name?: string }).name ?? "")) loadReports();
             }
           }
         }
@@ -454,6 +458,52 @@ export default function Chat({
     setTimeout(() => setNotice((n) => (n === text ? null : n)), Math.max(5000, text.length * 70));
   }
 
+  /** A new report or task: at the usual time on this browser's clock, to the user's own email. */
+  function newDraft(draft: Partial<ReportDraft>): ReportDraft {
+    return {
+      title: "", question: "", schedule: "daily", weekday: weekdayToday(), time: reportList?.send_time ?? "07:00",
+      timezone: browserTimezone(), recipients: user ? [{ channel: "email", address: user.toLowerCase() }] : [], ...draft,
+    };
+  }
+
+  function editReport(r: Report) {
+    const own = newDraft({}).recipients;
+    setDialog({
+      mode: r.schedule === "none" ? "save" : "edit",
+      report: r,
+      draft: {
+        title: r.title, question: r.question, schedule: r.schedule, weekday: r.weekday, time: r.time, timezone: r.timezone,
+        recipients: r.recipients.length ? r.recipients : own, ...(r.document ? { document: { filename: r.document } } : {}),
+      },
+    });
+  }
+
+  /** Keeps the answer at `index` as a report, or schedules it or a document it made (the quick actions). */
+  function keepAnswer(mode: "save" | "schedule", index: number, document?: FileInfo) {
+    const answer = messages[index] as AssistantMessage;
+    setDialog({
+      mode,
+      report: null,
+      draft: newDraft({
+        title: document ? document.filename.replace(/\.[a-z]+$/i, "") : (messages[index - 1] as { text: string }).text.slice(0, 200),
+        question: requestOf(messages, index, t),
+        schedule: mode === "save" ? "none" : document ? "weekly" : "daily",
+        ...(answer.asked ? { asked: answer.asked } : {}),
+        ...(document ? { document } : {}),
+      }),
+    });
+  }
+
+  async function pauseTask(task: Report) {
+    const r = await fetch(`/api/reports/${task.id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ paused: !task.paused }),
+    }).catch(() => null);
+    if (r?.ok) loadReports();
+    else flash(t.changeFailed);
+  }
+
   async function saveReport(draft: ReportDraft): Promise<string | null> {
     const editing = dialog?.report;
     const r = await fetch(editing ? `/api/reports/${editing.id}` : "/api/reports", {
@@ -461,13 +511,24 @@ export default function Chat({
       headers: { "content-type": "application/json" },
       body: JSON.stringify(
         editing
-          ? { title: draft.title, schedule: draft.schedule, weekday: draft.weekday }
-          : { ...draft, hotel, language: locale },
+          ? {
+              title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
+              // A report kept for the sidebar has no clock or recipients of its own until it's scheduled.
+              ...(draft.schedule !== "none" ? { time: draft.time, recipients: draft.recipients } : {}),
+            }
+          : {
+              title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
+              time: draft.time, timezone: draft.timezone, recipients: draft.schedule === "none" ? [] : draft.recipients,
+              ...(draft.asked ?? { hotel }), language: locale,
+              ...(draft.document?.file_id ? { document: draft.document.file_id, conversation_id: conversationId } : {}),
+            },
       ),
     }).catch(() => null);
     if (!r?.ok) return r ? httpErrorMessage(r.status, await r.text(), t) : t.assistantUnreachable;
+    const saved: Report = await r.json();
     setDialog(null);
     loadReports();
+    if (saved.next_run) flash(t.taskSaved(runTime(saved.next_run, saved.timezone, locale)));
     return null;
   }
 
@@ -478,7 +539,7 @@ export default function Chat({
 
   function deleteReport(report: Report) {
     setConfirming({
-      text: t.confirmDeleteReport(report.title),
+      text: report.schedule === "none" ? t.confirmDeleteReport(report.title) : t.confirmDeleteTask(report.title),
       run: async () => {
         const r = await fetch(`/api/reports/${report.id}`, { method: "DELETE" }).catch(() => null);
         if (r?.ok || r?.status === 404) loadReports();
@@ -546,9 +607,11 @@ export default function Chat({
         reports={reportList?.reports ?? []}
         canEmailReports={!!reportList?.scheduling_available}
         onRunReport={(r) => send(r.question, { fresh: true, forHotel: r.hotel })}
-        onEditReport={(r) =>
-          setDialog({ report: r, draft: { title: r.title, question: r.question, schedule: r.schedule, weekday: r.weekday } })
-        }
+        onOpenTasks={() => {
+          setSidebarOpen(false);
+          setTasksOpen(true);
+        }}
+        onEditReport={editReport}
         onEmailReport={emailReport}
         onDeleteReport={deleteReport}
       />
@@ -694,12 +757,16 @@ export default function Chat({
                     onFeedback={conversationId ? (v) => answerFeedback(m, v) : undefined}
                     onSave={
                       messages[i - 1]?.role === "user"
-                        ? () => {
-                            const question = (messages[i - 1] as { text: string }).text;
-                            setDialog({ report: null, draft: { title: question, question, schedule: "none", weekday: 0 } });
-                          }
+                        ? () => keepAnswer("save", i)
                         : undefined
                     }
+                    onSchedule={
+                      messages[i - 1]?.role === "user" && conversationId
+                        ? (document) => keepAnswer("schedule", i, document)
+                        : undefined
+                    }
+                    onOpenTasks={() => setTasksOpen(true)}
+                    hadFiles={!!(messages[i - 1] as { files?: Attachment[] } | undefined)?.files?.some((f) => !f.link)}
                   />
                 ),
               )}
@@ -833,11 +900,34 @@ export default function Chat({
           </p>
         </form>
       </div>
+      {tasksOpen && (
+        <TasksDialog
+          tasks={reportList?.reports.filter((r) => r.schedule !== "none") ?? null}
+          available={!!reportList?.scheduling_available}
+          user={user}
+          notice={notice}
+          onNew={(example) =>
+            setDialog({
+              mode: "schedule",
+              report: null,
+              draft: newDraft(example ? { title: example.title, question: example.text, schedule: example.schedule } : {}),
+            })
+          }
+          onEdit={editReport}
+          onRun={emailReport}
+          onPause={pauseTask}
+          onDelete={deleteReport}
+          onRefresh={loadReports}
+          onClose={() => setTasksOpen(false)}
+        />
+      )}
       {dialog && (
         <ReportDialog
+          mode={dialog.mode}
           draft={dialog.draft}
+          user={user?.toLowerCase() ?? null}
           schedulingAvailable={!!reportList?.scheduling_available}
-          sendTime={reportList?.send_time ?? "07:00"}
+          whatsappSimulated={!!reportList?.whatsapp_simulated}
           onSave={saveReport}
           onClose={() => setDialog(null)}
         />
@@ -853,7 +943,7 @@ export default function Chat({
           onClose={() => setRenaming(null)}
         />
       )}
-      {notice && (
+      {notice && !tasksOpen && (
         <p role="status" className="fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] left-1/2 z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-xl bg-stone-900 px-4 py-2 text-center text-sm text-white shadow-lg sm:max-w-md dark:bg-stone-100 dark:text-stone-900">
           {notice}
         </p>

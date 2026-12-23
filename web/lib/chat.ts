@@ -208,6 +208,8 @@ export function messagesFromSaved(saved: SavedConversation): Message[] {
     const answer = turn.events.reduce(applyEvent, start);
     // The turn's attachments are saved as its first event.
     const files = (turn.events.find((e) => e.event === "files")?.data as { files?: Attachment[] } | undefined)?.files;
+    const asked = turn.events.find((e) => e.event === "asked")?.data as { hotel: string | null; period: string | null } | undefined;
+    if (asked?.period) answer.asked = { hotel: asked.hotel, period: asked.period };
     return [
       { role: "user", id: `${saved.id}-${i}-u`, text: turn.user, ...(files?.length ? { files } : {}) },
       answer.status === "streaming" ? { ...answer, status: "done" } : answer,

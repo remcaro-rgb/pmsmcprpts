@@ -3,13 +3,15 @@
 import { memo, useEffect, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { answerText, chartOf, fileOf, splitSuggestions, type AssistantMessage, type ToolPart, type Usage } from "@/lib/chat";
+import { answerText, chartOf, fileOf, splitSuggestions, type AssistantMessage, type FileInfo, type ToolPart, type Usage } from "@/lib/chat";
 import type { Messages } from "@/lib/i18n";
+import { taskOf } from "@/lib/reports";
 import ArtifactCard from "./ArtifactCard";
 import ChartView from "./ChartView";
 import { useI18n } from "./I18n";
 import { Icon } from "./Icons";
 import Chevron from "./Chevron";
+import TaskCard from "./TaskCard";
 import ToolCard from "./ToolCard";
 
 // Charts and files arrive through tool results; images written into the answer text are invented
@@ -80,12 +82,14 @@ function Actions({
   onAsk,
   onFeedback,
   onSave,
+  onSchedule,
   onAgain,
 }: {
   message: AssistantMessage;
   onAsk: (q: string) => void;
   onFeedback?: (value: "up" | "down" | null) => void;
   onSave?: () => void;
+  onSchedule?: () => void;
   onAgain?: () => void;
 }) {
   const { t } = useI18n();
@@ -120,6 +124,12 @@ function Actions({
           {t.saveReport}
         </button>
       )}
+      {onSchedule && (
+        <button onClick={onSchedule} title={t.scheduleHint} className={button}>
+          <Icon name="clock" className="size-3.5" />
+          {t.scheduleIt}
+        </button>
+      )}
       {onAgain && (
         <button onClick={onAgain} className={button}>
           <Icon name="refresh" className="size-3.5" />
@@ -147,6 +157,9 @@ function AssistantMessageView({
   onAsk = () => {},
   onFeedback,
   onSave,
+  onSchedule,
+  onOpenTasks,
+  hadFiles = false,
   onAgain,
   askedFor,
   showUsage = true,
@@ -156,6 +169,9 @@ function AssistantMessageView({
   onAsk?: (q: string) => void;
   onFeedback?: (value: "up" | "down" | null) => void;
   onSave?: () => void; // saves the question behind this answer as a report
+  onSchedule?: (document?: FileInfo) => void; // schedules it, or a document it made, as a task
+  onOpenTasks?: () => void;
+  hadFiles?: boolean; // files came with the question that a task won't have, unless it's a document it makes again
   onAgain?: () => void; // asks the question behind this answer once more
   askedFor?: string; // the hotel and period it was asked for
   showUsage?: boolean; // the token count is for administrators
@@ -166,6 +182,8 @@ function AssistantMessageView({
   const tools = message.parts.filter((p): p is ToolPart => p.kind === "tool");
   const hasSteps = message.parts.some((p) => p.kind !== "text");
   let suggestions: string[] = [];
+  let document: FileInfo | undefined; // the last one this answer made
+  let scheduled = false; // it's about a task already
 
   // The answer itself: its text, charts and files, in order. The steps behind it (reasoning and
   // tool calls) are folded away below.
@@ -175,7 +193,14 @@ function AssistantMessageView({
       const chart = part.status === "done" ? chartOf(part.result) : null;
       const file = part.status === "done" ? fileOf(part.result) : null;
       if (chart) return <ChartView key={part.id} chart={chart} file={file} />;
-      return file ? <ArtifactCard key={part.id} file={file} /> : null;
+      if (file) {
+        document = file;
+        return <ArtifactCard key={part.id} file={file} onSchedule={message.status === "done" && onSchedule ? () => onSchedule(file) : undefined} />;
+      }
+      const task = part.status === "done" ? taskOf(part.result) : null;
+      if (!task) return null;
+      scheduled = true;
+      return <TaskCard key={part.id} task={task} onOpenTasks={onOpenTasks} />;
     }
     const split = splitSuggestions(part.text);
     if (split.suggestions.length) suggestions = split.suggestions;
@@ -240,7 +265,7 @@ function AssistantMessageView({
           {askedFor}
         </p>
       )}
-      {message.status === "done" && <Actions message={message} onAsk={onAsk} onFeedback={onFeedback} onSave={onSave} onAgain={onAgain} />}
+      {message.status === "done" && <Actions message={message} onAsk={onAsk} onFeedback={onFeedback} onSave={onSave} onSchedule={onSchedule && !scheduled && (document || !hadFiles) ? () => onSchedule(document) : undefined} onAgain={onAgain} />}
       {message.status === "done" && isLast && suggestions.length > 0 && (
         <div>
           <p className="mb-1.5 text-xs font-semibold text-stone-500">{t.keepExploring}</p>
