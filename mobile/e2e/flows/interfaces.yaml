@@ -16,9 +16,11 @@ appId: co.goliatt.app
 - scrollUntilVisible:
     element: "Performance of all hotels"
     direction: UP
+    timeout: 60000
 - takeScreenshot: 11-dashboard
 - scrollUntilVisible:
     element: "See cancellations by channel"
+    timeout: 60000
 - tapOn: "See cancellations by channel"
 - extendedWaitUntil:
     visible: ".*walk_in.*"

@@ -10,6 +10,9 @@ appId: co.goliatt.app
     visible:
       id: "answer-more"
     timeout: 60000
+- extendedWaitUntil:
+    notVisible: "Loading…"
+    timeout: 30000
 - waitForAnimationToEnd:
     timeout: 5000
 - takeScreenshot: 08-chart

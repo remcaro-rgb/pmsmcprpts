@@ -262,7 +262,7 @@ export function Problem({ text, again, onAgain }: { text: string; again?: string
 export function Loading({ label }: { label: string }) {
   const c = useColors();
   return (
-    <View style={styles.loading} accessibilityLabel={label} accessibilityRole="progressbar">
+    <View style={styles.loading} accessible accessibilityLabel={label} accessibilityRole="progressbar">
       <ActivityIndicator color={c.faint} />
     </View>
   );

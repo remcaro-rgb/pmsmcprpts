@@ -7,7 +7,7 @@ import { useColors, useDark } from "@/lib/theme";
 import { useAsking } from "./Asking";
 import { FiguresTable } from "./FiguresTable";
 import { Icon, type IconName } from "./Icon";
-import { T, Tap } from "./ui";
+import { Loading, T, Tap } from "./ui";
 import VegaChart from "./VegaChart";
 
 /** A chart in an answer: as the types it can switch to, with its data and its picture to share. */
@@ -17,6 +17,7 @@ export function Chart({ chart, file }: { chart: NonNullable<ReturnType<typeof ch
   const dark = useDark();
   const { notice } = useAsking();
   const [failed, setFailed] = useState(false);
+  const [ready, setReady] = useState(false); // the first web view takes a moment to start
   const [data, setData] = useState(false);
   const [kind, setKind] = useState<string | null>(null);
   const vega = isVega(chart) ? chart : null;
@@ -27,12 +28,20 @@ export function Chart({ chart, file }: { chart: NonNullable<ReturnType<typeof ch
   return (
     <View style={[styles.box, { backgroundColor: c.chart, borderColor: c.border }]} testID="chart">
       {drawn && !failed ? (
-        <VegaChart
-          chart={drawn}
-          dark={dark}
-          onFail={async () => setFailed(true)}
-          dom={{ matchContents: true, scrollEnabled: false, containerStyle: styles.canvas }}
-        />
+        <View>
+          <VegaChart
+            chart={drawn}
+            dark={dark}
+            onDrawn={async () => setReady(true)}
+            onFail={async () => setFailed(true)}
+            dom={{ matchContents: true, scrollEnabled: false, containerStyle: styles.canvas }}
+          />
+          {!ready && (
+            <View style={[StyleSheet.absoluteFill, styles.waiting]}>
+              <Loading label={t.loading} />
+            </View>
+          )}
+        </View>
       ) : (
         <T size="small" soft style={styles.failed}>
           {t.chartFailed}
@@ -81,6 +90,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   box: { borderWidth: 1, borderRadius: 16, borderCurve: "continuous", overflow: "hidden" },
   canvas: { minHeight: 220, margin: 8 },
+  waiting: { justifyContent: "center" },
   failed: { padding: 16 },
   bar: { flexDirection: "row", alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 6 },
   type: { minWidth: 44, minHeight: 34, marginVertical: 5, alignItems: "center", justifyContent: "center", borderRadius: 10 },

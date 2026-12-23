@@ -116,7 +116,7 @@ function DailyEmail({ hotel }: { hotel: string | null }) {
         icon="mail"
         title={t.dailyEmail(prefs.digest_time)}
         detail={t.dailyEmailHelp}
-        end={<Switch value={prefs.digest} onValueChange={turn} accessibilityLabel={t.dailyEmail(prefs.digest_time)} trackColor={{ true: c.accent }} />}
+        end={<Switch value={prefs.digest} onValueChange={turn} accessibilityLabel={t.dailyEmail(prefs.digest_time)} trackColor={{ true: c.accent, false: c.control }} />}
       />
       <Row
         icon="send"

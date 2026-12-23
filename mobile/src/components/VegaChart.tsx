@@ -8,7 +8,18 @@ import type { DOMProps } from "expo/dom";
 import { useEffect, useRef } from "react";
 import type { ChartPayload } from "@web/chat";
 
-export default function VegaChart({ chart, dark, onFail }: { chart: ChartPayload; dark: boolean; onFail: () => Promise<void>; dom?: DOMProps }) {
+export default function VegaChart({
+  chart,
+  dark,
+  onDrawn,
+  onFail,
+}: {
+  chart: ChartPayload;
+  dark: boolean;
+  onDrawn: () => Promise<void>;
+  onFail: () => Promise<void>;
+  dom?: DOMProps;
+}) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -32,8 +43,9 @@ export default function VegaChart({ chart, dark, onFail }: { chart: ChartPayload
         timeFormatLocale: chart.locale.time,
         tooltip: { theme: dark ? "dark" : "light" },
       });
-      if (gone) result.finalize();
-      else finalize = result.finalize;
+      if (gone) return result.finalize();
+      finalize = result.finalize;
+      onDrawn();
     })().catch((e) => {
       console.error("chart", e);
       if (!gone) onFail();
