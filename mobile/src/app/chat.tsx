@@ -1,6 +1,6 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef } from "react";
-import { AccessibilityInfo, ScrollView, StyleSheet, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from "react-native";
+import { AccessibilityInfo, Keyboard, ScrollView, StyleSheet, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AssistantMessage, UserMessage } from "@web/chat";
@@ -77,6 +77,7 @@ export default function Chat() {
     m.asked && t.askedFor(hotels?.find((h) => h.hotel_code === m.asked?.hotel)?.name ?? m.asked.hotel ?? t.hotel, t.periods[m.asked.period as Period]);
   const send: Parameters<typeof Composer>[0]["onSend"] = (text, files) => {
     if (busy) return notice(t.progressWriting); // a button of an earlier answer: one question at a time
+    Keyboard.dismiss(); // the answer needs the room
     following.current = true;
     chat.ask(text, asked, { files });
   };
@@ -86,10 +87,10 @@ export default function Chat() {
       <Stack.Screen
         options={{
           title: chat.title ?? (messages[0] as UserMessage | undefined)?.text.slice(0, 80) ?? t.newChat,
-          headerRight: () =>
-            messages.length > 0 && (
-              <IconButton icon="plus" label={t.newChat} onPress={() => router.replace({ pathname: "/chat", params: { type: "1" } })} testID="new-chat" />
-            ),
+          // None rather than an empty one, which an iPhone draws as an empty button.
+          headerRight: messages.length
+            ? () => <IconButton icon="plus" label={t.newChat} onPress={() => router.replace({ pathname: "/chat", params: { type: "1" } })} testID="new-chat" />
+            : undefined,
         }}
       />
       <ScrollView

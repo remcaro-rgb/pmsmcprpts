@@ -67,7 +67,10 @@ function Screens() {
               <Stack.Screen name="(tabs)" options={{ headerShown: false, title: t.home, animation: "fade" }} />
               <Stack.Screen name="chat" options={{ title: t.newChat }} />
               <Stack.Screen name="privacy" options={{ title: t.app.privacy }} />
-              <Stack.Screen name="pick" options={{ ...sheet, sheetAllowedDetents: [0.6, 1] }} />
+              <Stack.Screen
+                name="pick"
+                options={({ route }) => ({ ...sheet, sheetAllowedDetents: [(route.params as { what?: string } | undefined)?.what === "period" ? 0.42 : 0.6, 1] })}
+              />
               <Stack.Screen name="alerts" options={{ ...sheet, sheetAllowedDetents: [0.5, 1] }} />
               <Stack.Screen name="report" options={{ presentation: "modal", title: t.scheduleTask }} />
             </Stack.Protected>
