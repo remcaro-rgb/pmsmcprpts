@@ -8,8 +8,8 @@ appId: co.goliatt.app
 - tapOn:
     id: "send"
 - extendedWaitUntil:
-    visible: "Monthly KPIs.*xlsx.*"
-    timeout: 60000
+    visible: ".*Monthly KPIs.*xlsx.*" # an iPhone reads out "Open: " first
+    timeout: 120000
 - waitForAnimationToEnd:
     timeout: 3000
 - takeScreenshot: 17-excel

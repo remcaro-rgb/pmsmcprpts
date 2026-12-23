@@ -1,10 +1,18 @@
-# An iPhone may offer to save the password a moment after signing in.
+# Some moments after signing in, an iPhone asks over the app whether to save the password. Leaving
+# the app closes the question in case the button wasn't found.
 appId: co.goliatt.app
 ---
 - runFlow:
     when:
       platform: iOS
     commands:
+      - extendedWaitUntil:
+          visible: "Not Now"
+          timeout: 40000
+          optional: true
       - tapOn:
           text: "Not Now"
           optional: true
+      - pressKey: Home
+      - launchApp:
+          stopApp: false

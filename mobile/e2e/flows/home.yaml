@@ -24,11 +24,11 @@ appId: co.goliatt.app
 - eraseText
 - inputText: "admin-password-e2e"
 - pressKey: Enter
+- runFlow: ../not-now.yaml
 - extendedWaitUntil:
     visible:
       id: "agree"
     timeout: 60000
-- runFlow: ../not-now.yaml
 - takeScreenshot: 03-notice
 - tapOn:
     id: "agree"

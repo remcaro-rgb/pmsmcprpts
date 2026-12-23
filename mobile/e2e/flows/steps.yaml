@@ -13,11 +13,11 @@ appId: co.goliatt.app
 - pressKey: Enter
 - inputText: "Kq7m-Xw3p-Rt9z"
 - pressKey: Enter
+- runFlow: ../not-now.yaml
 - extendedWaitUntil:
     visible:
       id: "code"
     timeout: 60000
-- runFlow: ../not-now.yaml
 - takeScreenshot: 29-code
 - tapOn:
     id: "code"
@@ -43,11 +43,11 @@ appId: co.goliatt.app
 - inputText: "one-of-my-own"
 - takeScreenshot: 32-new-password
 - pressKey: Enter
+- runFlow: ../not-now.yaml
 - extendedWaitUntil:
     visible:
       id: "agree"
     timeout: 60000
-- runFlow: ../not-now.yaml
 - tapOn:
     id: "agree"
 - extendedWaitUntil:

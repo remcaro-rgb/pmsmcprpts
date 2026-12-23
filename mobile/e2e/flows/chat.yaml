@@ -16,6 +16,10 @@ appId: co.goliatt.app
 - waitForAnimationToEnd:
     timeout: 5000
 - takeScreenshot: 08-chart
+- tapOn: "Chart type: Bars"
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 08-chart-bars
 
 # Leaving the app in the middle of an answer: it's whole on coming back.
 - tapOn:
