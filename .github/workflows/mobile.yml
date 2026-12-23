@@ -85,10 +85,18 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Its first start keeps the machine busy for many minutes: the rest goes on meanwhile.
+      - name: Start the simulator
+        if: matrix.platform == 'ios'
+        run: |
+          sudo mdutil -a -i off > /dev/null # no search index of what's built here
+          PHONE=$(xcrun simctl create goliatt "iPhone 17")
+          xcrun simctl boot "$PHONE"
+          echo "PHONE=$PHONE" >> "$GITHUB_ENV"
+
       - name: Start PostgreSQL (iPhone)
         if: matrix.platform == 'ios'
         run: |
-          sudo mdutil -a -i off > /dev/null # no search index of what's built here: the machine is small
           brew install --quiet postgresql@16
           BIN="$(brew --prefix postgresql@16)/bin"
           echo "$BIN" >> "$GITHUB_PATH"
@@ -114,7 +122,7 @@ jobs:
         id: app
         with:
           path: out
-          key: app-${{ matrix.platform }}-${{ hashFiles('mobile/**', '!mobile/e2e/**', 'web/lib/**', '.github/workflows/mobile.yml') }}
+          key: app-${{ matrix.platform }}-${{ hashFiles('mobile/**', '!mobile/e2e/**', 'web/lib/**') }}
 
       - name: Install the app's dependencies
         if: steps.app.outputs.cache-hit != 'true'
@@ -139,15 +147,9 @@ jobs:
 
       - name: Build the app (iPhone)
         if: matrix.platform == 'ios' && steps.app.outputs.cache-hit != 'true'
-        working-directory: mobile
         env:
           USE_CCACHE: "1"
-        run: |
-          npx expo prebuild --platform ios
-          xcodebuild -workspace ios/goliatt.xcworkspace -scheme goliatt -configuration Release -sdk iphonesimulator \
-            -destination "generic/platform=iOS Simulator" -derivedDataPath build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-            > "$RUNNER_TEMP/build.log" 2>&1 || (grep -E "error:|\*\* BUILD" "$RUNNER_TEMP/build.log" | head -40; tail -40 "$RUNNER_TEMP/build.log"; exit 1)
-          mkdir -p ../out && ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/goliatt.app ../out/goliatt.app.zip
+        run: mobile/simulator-build.sh ios out
 
       - uses: gradle/actions/setup-gradle@v5
         if: matrix.platform == 'android' && steps.app.outputs.cache-hit != 'true'
@@ -155,14 +157,10 @@ jobs:
           cache-read-only: false
       - name: Build the app (Android)
         if: matrix.platform == 'android' && steps.app.outputs.cache-hit != 'true'
-        working-directory: mobile
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
-        run: |
-          npx expo prebuild --platform android
-          cd android && ./gradlew :app:assembleRelease -PreactNativeArchitectures=x86_64 --build-cache --console=plain -q
-          mkdir -p ../../out && cp app/build/outputs/apk/release/app-release.apk ../../out/goliatt.apk
+        run: mobile/simulator-build.sh android out
 
       - run: ccache --show-stats
         if: steps.app.outputs.cache-hit != 'true'
@@ -190,19 +188,18 @@ jobs:
           for _ in $(seq 60); do grep -q "^Ready" "$RUNNER_TEMP/servers.log" && exit 0; sleep 2; done
           cat "$RUNNER_TEMP/servers.log"; exit 1
 
-      # Its first start keeps the machine busy for minutes, too busy to type and to answer: wait for it.
-      - name: Start the simulator
+      - name: Wait until the simulator has settled
         if: matrix.platform == 'ios'
         run: |
           killall SWBBuildService XCBBuildService 2> /dev/null || true
-          PHONE=$(xcrun simctl create goliatt "iPhone 17")
-          echo "PHONE=$PHONE" >> "$GITHUB_ENV"
-          xcrun simctl bootstatus "$PHONE" -b | tail -1
-          for _ in $(seq 48); do
-            sleep 10
+          xcrun simctl bootstatus "$PHONE" | tail -1
+          for _ in $(seq 40); do
             sysctl -n vm.loadavg
-            sysctl -n vm.loadavg | awk '{ exit !($2 < 4) }' && break
+            if sysctl -n vm.loadavg | awk '{ exit !($2 < 8) }'; then break; fi
+            sleep 15
           done
+          ps -Ao pcpu,rss,comm -r | head -12
+          sysctl vm.swapusage
       - name: Walk through the app (iPhone)
         if: matrix.platform == 'ios'
         run: |
