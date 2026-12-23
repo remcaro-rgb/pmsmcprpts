@@ -28,11 +28,7 @@ appId: co.goliatt.app
     visible:
       id: "agree"
     timeout: 60000
-- runFlow:
-    when:
-      visible: "Not Now"
-    commands:
-      - tapOn: "Not Now"
+- runFlow: ../not-now.yaml
 - takeScreenshot: 03-notice
 - tapOn:
     id: "agree"

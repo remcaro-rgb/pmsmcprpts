@@ -8,6 +8,7 @@ import { useAsking } from "@/components/Asking";
 import { DatePick } from "@/components/DatePick";
 import { Icon } from "@/components/Icon";
 import { Button, Card, column, Field, IconButton, Input, Problem, Row, T } from "@/components/ui";
+import { useHeaderInset } from "@/lib/insets";
 import { useReports, type Form } from "@/lib/reports";
 import { ServerError } from "@/lib/server";
 import { useSession } from "@/lib/session";
@@ -26,6 +27,7 @@ function Editor({ form }: { form: Form }) {
   const c = useColors();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const header = useHeaderInset();
   const { me } = useSession();
   const { list, save } = useReports();
   const { sure } = useAsking();
@@ -79,7 +81,7 @@ function Editor({ form }: { form: Form }) {
     <KeyboardAwareScrollView
       bottomOffset={24}
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={[column, styles.page, { paddingBottom: insets.bottom + 24 }]}
+      contentContainerStyle={[column, styles.page, { paddingTop: header + 16, paddingBottom: insets.bottom + 24 }]}
     >
       <Stack.Screen
         options={{

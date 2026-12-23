@@ -27,7 +27,9 @@ appId: co.goliatt.app
       id: "sign-out"
 - tapOn:
     id: "sign-out"
-- tapOn: "Cerrar sesión"
+- tapOn:
+    text: "Cerrar sesión"
+    index: 0 # the question's button, above the one just tapped
 - extendedWaitUntil:
     visible:
       id: "login"

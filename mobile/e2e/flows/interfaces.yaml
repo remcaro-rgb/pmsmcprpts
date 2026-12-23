@@ -39,7 +39,8 @@ appId: co.goliatt.app
 - takeScreenshot: 14-form-hotels
 - tapOn: "Barcelona"
 - tapOn: "ADR"
-- tapOn: "Note"
+- tapOn:
+    id: "note"
 - inputText: "weekends only"
 - takeScreenshot: 15-form-typing
 - swipe:

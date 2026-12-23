@@ -13,6 +13,7 @@ import { Composer } from "@/components/Composer";
 import { Icon } from "@/components/Icon";
 import { column, IconButton, Loading, Problem, T } from "@/components/ui";
 import { useHotels } from "@/lib/hotels";
+import { useHeaderInset } from "@/lib/insets";
 import { useReports } from "@/lib/reports";
 import { useSession } from "@/lib/session";
 import { useTexts } from "@/lib/settings";
@@ -26,6 +27,7 @@ export default function Chat() {
   const t = useTexts();
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const header = useHeaderInset();
   const keyboard = useKeyboardState((s) => s.isVisible);
   const { id, q, hotel: forHotel, type } = useLocalSearchParams<{ id?: string; q?: string; hotel?: string; type?: string }>();
   const { me } = useSession();
@@ -103,7 +105,8 @@ export default function Chat() {
       <ScrollView
         ref={list}
         style={styles.fill}
-        contentContainerStyle={[column, styles.page]}
+        contentContainerStyle={[column, styles.page, { paddingTop: header + 16 }]}
+        scrollIndicatorInsets={{ top: header }}
         keyboardDismissMode="on-drag"
         keyboardShouldPersistTaps="handled"
         onScrollBeginDrag={() => (following.current = false)}

@@ -1,0 +1,10 @@
+# An iPhone may offer to save the password a moment after signing in.
+appId: co.goliatt.app
+---
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - tapOn:
+          text: "Not Now"
+          optional: true

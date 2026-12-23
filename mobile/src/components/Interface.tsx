@@ -3,7 +3,7 @@
 // web/lib/genui-catalog.ts. A click asks the assistant the next question.
 
 import { Component, createContext, use, useMemo, useState, type ComponentType, type ReactNode } from "react";
-import { StyleSheet, useWindowDimensions, View, type KeyboardTypeOptions, type ViewStyle } from "react-native";
+import { Platform, StyleSheet, useWindowDimensions, View, type KeyboardTypeOptions, type ViewStyle } from "react-native";
 import type { SurfaceContent } from "@web/chat";
 import { chartPayload, type ChartProps } from "@web/genui-chart";
 import { tableFigures, type TableProps } from "@web/genui-table";
@@ -307,6 +307,7 @@ function TextField({ p, part }: Drawn<{ label?: string; value?: string | number;
         secureTextEntry={p.variant === "obscured"}
         keyboardType={KEYBOARDS[p.variant ?? ""]}
         autoCapitalize={plain ? "none" : "sentences"}
+        testID={part.id}
         autoCorrect={!plain}
       />
     </Field>
@@ -428,18 +429,32 @@ function DateTimeInput({ p, part }: Drawn<{ label?: string; value?: string; enab
   const c = useColors();
   const { enter, problem } = useField(part);
   const mode = !p.enableTime ? "date" : p.enableDate ? "datetime" : "time";
+  const pick = (
+    <DatePick
+      mode={mode}
+      value={dateOf(p.value)}
+      label={p.label ?? ""}
+      min={dateOf(p.min) ?? undefined}
+      max={dateOf(p.max) ?? undefined}
+      onPick={(date) => enter(dateText(date, mode))}
+    />
+  );
+  // As in the iPhone's own forms: its picker comes with a box, and goes on the right.
+  if (Platform.OS === "ios") {
+    return (
+      <Field problem={problem}>
+        <View style={styles.day}>
+          <T size="small" bold style={styles.fill}>
+            {p.label}
+          </T>
+          {pick}
+        </View>
+      </Field>
+    );
+  }
   return (
     <Field label={p.label} problem={problem}>
-      <View style={[styles.choice, { backgroundColor: c.card, borderColor: c.control }]}>
-        <DatePick
-          mode={mode}
-          value={dateOf(p.value)}
-          label={p.label ?? ""}
-          min={dateOf(p.min) ?? undefined}
-          max={dateOf(p.max) ?? undefined}
-          onPick={(date) => enter(dateText(date, mode))}
-        />
-      </View>
+      <View style={[styles.choice, { backgroundColor: c.card, borderColor: c.control }]}>{pick}</View>
     </Field>
   );
 }
@@ -478,6 +493,7 @@ const styles = StyleSheet.create({
   tabs: { gap: 12 },
   table: { overflow: "hidden" },
   tableTitle: { paddingHorizontal: 12, paddingVertical: 10 },
+  day: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 46 },
   choice: { flexDirection: "row", alignItems: "center", gap: 8, minHeight: 46, borderWidth: 1, borderRadius: 12, borderCurve: "continuous", paddingHorizontal: 12 },
   down: { transform: [{ rotate: "90deg" }] },
   check: { flexDirection: "row", alignItems: "center", gap: 12 },

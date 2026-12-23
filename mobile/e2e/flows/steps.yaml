@@ -17,6 +17,7 @@ appId: co.goliatt.app
     visible:
       id: "code"
     timeout: 60000
+- runFlow: ../not-now.yaml
 - takeScreenshot: 29-code
 - tapOn:
     id: "code"
@@ -46,11 +47,7 @@ appId: co.goliatt.app
     visible:
       id: "agree"
     timeout: 60000
-- runFlow:
-    when:
-      visible: "Not Now"
-    commands:
-      - tapOn: "Not Now"
+- runFlow: ../not-now.yaml
 - tapOn:
     id: "agree"
 - extendedWaitUntil:
@@ -64,7 +61,9 @@ appId: co.goliatt.app
 - takeScreenshot: 34-account
 - tapOn:
     id: "sign-out"
-- tapOn: "Sign out"
+- tapOn:
+    text: "Sign out"
+    index: 0 # the question's button, above the one just tapped
 - extendedWaitUntil:
     visible:
       id: "login"

@@ -8,11 +8,6 @@ appId: co.goliatt.app
 - inputText: "admin-password-e2e"
 - pressKey: Enter
 - extendedWaitUntil:
-    visible:
-      id: "agree"
+    visible: "Before you start"
     timeout: 60000
-- runFlow:
-    when:
-      visible: "Not Now"
-    commands:
-      - tapOn: "Not Now"
+- runFlow: not-now.yaml
