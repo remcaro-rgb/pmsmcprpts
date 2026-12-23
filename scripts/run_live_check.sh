@@ -24,7 +24,7 @@ for _ in $(seq 60); do
   sleep 2
 done
 if [ "$served" != "$model" ]; then
-  echo "The agent at $agent reports '${served:-nothing}', not $model; see: docker compose logs agent" >&2
+  echo "The agent at $agent reports '${served:-nothing}', not $model (a model saved in Admin > AI model wins over this one); see: docker compose logs agent" >&2
   exit 1
 fi
 

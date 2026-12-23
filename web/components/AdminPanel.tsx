@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Account, Hotel } from "@/lib/agent";
+import AiPanel from "./AiPanel";
 import { ConfirmDialog } from "./ConfirmDialog";
 import FnsLog from "./FnsLog";
 import FnsPanel from "./FnsPanel";
@@ -10,7 +11,7 @@ import { GoliattMark } from "./Logo";
 
 const MIN_PASSWORD = 10; // as the agent requires
 const MAX_ID = 2_147_483_647;
-const TABS = ["users", "hotels", "fns", "log"] as const;
+const TABS = ["users", "hotels", "fns", "log", "ai"] as const;
 type Tab = (typeof TABS)[number];
 
 type Form = {
@@ -134,7 +135,7 @@ export default function AdminPanel({ me }: { me: Account }) {
             }}
             className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm -outline-offset-2 ${tab === key ? "border-accent font-medium" : "border-transparent text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"}`}
           >
-            {{ users: t.usersTab, hotels: t.hotelsTab, fns: t.fnsTab, log: t.logTab }[key]}
+            {{ users: t.usersTab, hotels: t.hotelsTab, fns: t.fnsTab, log: t.logTab, ai: t.aiTab }[key]}
           </button>
         ))}
       </div>
@@ -153,6 +154,8 @@ export default function AdminPanel({ me }: { me: Account }) {
       <div id="admin-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
       {tab === "log" ? (
         <FnsLog api={api} />
+      ) : tab === "ai" ? (
+        <AiPanel api={api} onNotice={setNotice} />
       ) : tab === "fns" ? (
         <FnsPanel api={api} onNotice={setNotice} />
       ) : tab === "users" ? (

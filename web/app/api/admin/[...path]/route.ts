@@ -1,4 +1,4 @@
-// User and hotel administration, relayed to the agent, which checks that the signed-in user is an
+// User, hotel and AI model administration, relayed to the agent, which checks that the signed-in user is an
 // administrator on every request.
 
 import { relay } from "@/lib/agent";
@@ -6,7 +6,7 @@ import { relay } from "@/lib/agent";
 export const dynamic = "force-dynamic";
 
 type Ctx = { params: Promise<{ path: string[] }> };
-const PATH = /^((users|hotels)(\/[1-9][0-9]{0,9})?|fns\/hotels(\/[1-9][0-9]{0,9}(\/(run|runs))?)?|fns\/check|fns\/log(\/[1-9][0-9]{0,18})?)$/;
+const PATH = /^((users|hotels)(\/[1-9][0-9]{0,9})?|fns\/hotels(\/[1-9][0-9]{0,9}(\/(run|runs))?)?|ai(\/key)?|fns\/check|fns\/log(\/[1-9][0-9]{0,18})?)$/;
 const MAX_BODY = 16_000;
 
 async function forward(req: Request, ctx: Ctx, method: string): Promise<Response> {

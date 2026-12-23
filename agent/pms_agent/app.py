@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime
 from datetime import time as dt_time
@@ -14,11 +14,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import anthropic
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from .ai_settings import AiSettings
 from .config import Settings
 from .conversations import ConversationStore
 from .digest import Digest
@@ -206,6 +207,15 @@ class FnsCheck(BaseModel):
         return None if v == "" else v
 
 
+class AiChange(BaseModel):
+    """The assistant's Claude settings (Admin page); only the fields sent change. An empty api_key goes
+    back to the one in the server's .env."""
+    model: str | None = Field(default=None, max_length=100)
+    effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    api_key: str | None = Field(default=None, max_length=500)
+    language: Literal["en", "es"] = "en"
+
+
 class SignIn(BaseModel):
     login: str = Field(min_length=1, max_length=254)  # email or unique ID
     password: str = Field(min_length=1, max_length=200)
@@ -255,12 +265,17 @@ def _prune_window(buckets: dict[str, list[float]], now: float, window: float, ma
             buckets.pop(k, None)
 
 
-def create_app(settings: Settings | None = None, client: Any = None, mcp_target: Any = None) -> FastAPI:
+def create_app(settings: Settings | None = None, client: Any = None, mcp_target: Any = None,
+               make_client: Callable[[str], Any] | None = None) -> FastAPI:
+    """`client` and `make_client` (an API key's client) stand in for Anthropic's in tests."""
     settings = settings or Settings()
     if settings.service_token and len(settings.service_token) < 32:
         raise ValueError("AGENT_SERVICE_TOKEN must be at least 32 characters.")
-    agent = ChatAgent(settings, client or anthropic.AsyncAnthropic(), mcp_target)
+    client = client or anthropic.AsyncAnthropic()
     store = ConversationStore(settings.conversations_db)
+    # Administrators exist only with accounts on; without them the .env decides.
+    ai = AiSettings(settings, client, store if settings.app_database_url else None, make_client)
+    agent = ChatAgent(settings, client, mcp_target, ai)
     uploads = UploadStore(settings.artifacts_dir)
     overviews = Overviews(agent)
     directory = UserDirectory(settings.app_database_url) if settings.app_database_url else None
@@ -371,7 +386,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok", "model": settings.model}
+        return {"status": "ok", "model": ai.current().model}
 
     @app.get("/files/{file_id}")
     async def download(file_id: str, x_pms_user: str | None = Header(default=None)) -> FileResponse:
@@ -527,6 +542,29 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             return await need_fns().verify(body.model_dump(exclude_none=True), body.hotel, body.language)
         except UserError as e:
             raise user_error(e) from None
+
+    @app.get("/api/admin/ai")
+    async def get_ai(_: User = Depends(admin)) -> dict[str, Any]:
+        """The model and effort in use, the choices, and where the API key comes from (masked)."""
+        return ai.public()
+
+    @app.patch("/api/admin/ai")
+    async def update_ai(body: AiChange, acting: User = Depends(admin)) -> dict[str, Any]:
+        try:
+            return await ai.update(body.model_dump(exclude={"language"}, exclude_none=True), acting.email, body.language)
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/admin/ai/key")
+    async def reveal_ai_key(response: Response, acting: User = Depends(admin)) -> dict[str, str]:
+        """The API key in use, when an administrator asks to see it. A POST, so nothing caches it or
+        fetches it ahead; each time is logged."""
+        key = ai.api_key()
+        if key is None:
+            raise HTTPException(404, "No API key is set.")
+        log.info("API key shown to %s", acting.email)
+        response.headers["Cache-Control"] = "no-store"
+        return {"api_key": key}
 
     @app.get("/api/admin/hotels")
     async def list_hotels(_: User = Depends(admin)) -> dict[str, Any]:

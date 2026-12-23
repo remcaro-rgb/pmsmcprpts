@@ -433,12 +433,15 @@ stream of server-sent events:
 | `refusal` / `error` | `{message, ...}`: the turn failed and is not kept in the history |
 
 Details:
-- **Model:** `claude-sonnet-5-5` at `medium` effort (`PMS_CLAUDE_MODEL`, `PMS_CLAUDE_EFFORT`), with
+- **Model:** `claude-sonnet-5-5` at `medium` effort (`PMS_CLAUDE_MODEL`, `PMS_CLAUDE_EFFORT`) until an
+  administrator picks others in **Admin → AI model** (see [AI model](#ai-model)), with
   adaptive thinking and up to 15 tool steps per message (`PMS_MAX_TOOL_STEPS`). Set
   `PMS_CLAUDE_MODEL=claude-opus-5-5` for deeper analysis at about 2.4x the cost (see the live check
   measurements under Tests).
 - **Prompt caching:** the system prompt, tools and conversation history are cached between steps.
-  Histories are append-only so the cache stays warm.
+  Histories are append-only so the cache stays warm. When the hotel, period or language picked
+  changes the system prompt mid-conversation, the API leaves out the earlier reasoning
+  (`prefix_mismatch_behavior: "drop_block"`); newer models would refuse the request otherwise.
 - **Refusal fallbacks:** if Claude's safety filters decline a request, the API retries it on a
   recommended fallback model (`fallbacks: "default"`; set `PMS_SERVER_FALLBACKS=false` on
   platforms other than the Claude API). Haiku models have no fallback, so it is off for them.
@@ -459,6 +462,8 @@ Details:
 | `GET`/`PUT /api/prefs` | The daily email: `{digest, language, hotel}`, and whether it's available |
 | `POST /api/digest/test` | Sends the signed-in user today's email now |
 | `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports: `{title, question, hotel, language, schedule: none \| daily \| weekly \| monthly, weekday}` |
+| `GET`/`PATCH /api/admin/ai` | Administrators: the model, effort and API key in use (masked), and the choices; `{model?, effort?, api_key?}` changes them (`api_key: ""` goes back to the `.env`'s) |
+| `POST /api/admin/ai/key` | Administrators: the API key in use, in full (logged) |
 | `POST /api/reports/{id}/send` | Runs a report and emails it now (202; it takes a minute) |
 | `GET /files/{file_id}` | Downloads a generated chart or document |
 
@@ -724,6 +729,27 @@ delete themselves, and there is always at least one active administrator. Accoun
 assignments (the hotels are recreated), but keeps the accounts. For
 Claude Desktop on the same machine (stdio), `PMS_LOCAL_USER=you@example.com` makes the MCP server
 act as that account.
+
+### AI model
+
+**Admin → AI model** sets what the assistant answers with, for everyone: the Anthropic API key, the
+model (Opus 5.6, Fable 5.2, Sonnet 5.6 or Haiku 5.5) and the effort (`low`, `medium`, `high`, `xhigh` or
+`max`, [Anthropic's names](https://platform.claude.com/docs/en/build-with-claude/effort#effort-levels)).
+Until something is changed there it uses the server's `.env` (`ANTHROPIC_API_KEY`, `PMS_CLAUDE_MODEL`, `PMS_CLAUDE_EFFORT`),
+whose model is listed too, marked as the default; picking the default again goes back to following the
+`.env`. Changes apply from the next question on, without a restart, also to open conversations, the
+daily recommendations and the scheduled reports.
+
+- A new key or model is tried with one tiny question before it is saved. If Anthropic refuses it (wrong
+  key, no access to the model, no credit), nothing changes and the reason is shown. Opus 5.6 and
+  Fable 5.2 need an Anthropic account that keeps data for 30 days, so one with zero data retention can't
+  use them.
+- The key is stored encrypted with `FNS_SECRET_KEY` (32+ characters; `scripts/deploy_ubuntu.sh` sets it)
+  in the agent's database. Changing `FNS_SECRET_KEY` means entering the key again; meanwhile the `.env`'s
+  is used.
+- The key is shown masked. The eye icon shows it in full, to administrators only, and each time is
+  written to the agent's log with who asked (as are changes, without the key).
+- The list of models is `MODELS` in `agent/pms_agent/ai_settings.py`.
 
 ### Develop
 
