@@ -27,7 +27,9 @@ from .prompts import MESSAGES
 from .loop import ChatAgent
 from .recommend import DailyRecommendations, Overviews
 from .reports import Reports
-from .scheduler import every_day
+from .messages import Messenger
+from .scheduler import every_day, every_minute
+from .subscriptions import SubscriptionTools
 from .uploads import MAX_BYTES, MAX_FILES_PER_MESSAGE, UploadError, UploadStore, attachment_note
 from .users import MIN_PASSWORD, User, UserDirectory, UserError
 
@@ -259,6 +261,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     settings = settings or Settings()
     if settings.service_token and len(settings.service_token) < 32:
         raise ValueError("AGENT_SERVICE_TOKEN must be at least 32 characters.")
+    messenger = Messenger(settings)
     agent = ChatAgent(settings, client or anthropic.AsyncAnthropic(), mcp_target)
     store = ConversationStore(settings.conversations_db)
     uploads = UploadStore(settings.artifacts_dir)
@@ -294,9 +297,14 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         account = await directory.get_by_email(email)
         return bool(account and account.active)
 
+    async def own_phone(email: str) -> str | None:
+        account = await directory.get_by_email(email) if directory else None
+        return account.phone if account else None
+
     daily = DailyRecommendations(agent, settings.timezone, store, is_active=is_active_user)
     digest = Digest(settings, store, overviews, daily, names=display_name, is_active=is_active_user)
-    reports = Reports(settings, store, agent, daily.zone, is_active=is_active_user)
+    reports = Reports(settings, store, agent, daily.zone, messenger=messenger, is_active=is_active_user)
+    agent.local_tools = SubscriptionTools(store, messenger, settings.digest_time, contacts=own_phone)
     background: set[asyncio.Task] = set()  # reports being sent on request
     inflight_reports: set[tuple[str, str]] = set()
     report_sem = asyncio.Semaphore(REPORT_SEND_CONCURRENCY)
@@ -320,7 +328,11 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         return f"{made} recommendations, key figures for {await overviews.warm(active_readers)} users"
 
     async def morning() -> str:
-        return f"{await digest.send_all()} daily emails, {await reports.run_due()} reports"
+        return f"{await digest.send_all()} daily emails"
+
+    async def due_reports() -> str:
+        sent = await reports.run_due()
+        return f"{sent} reports sent" if sent else ""
 
     fns = FnsHotels(settings.app_database_url, settings.fns_secret_key, settings.fns_user, settings.fns_password,
                     settings.fns_base_url) if settings.app_database_url else None
@@ -331,7 +343,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
                                                "preparing recommendations and key figures"))]
         if digest.available:
             tasks.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning,
-                                                       "daily email and reports")))
+                                                       "daily email")))
+        tasks.append(asyncio.create_task(every_minute(due_reports, "scheduled reports")))
         try:
             yield
         finally:
