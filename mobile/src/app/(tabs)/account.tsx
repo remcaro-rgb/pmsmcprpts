@@ -28,6 +28,7 @@ export default function Account() {
   function choose<K extends string>(title: string, names: Record<K, string>, pick: (key: K) => void) {
     menu(title, (Object.keys(names) as K[]).map((key) => ({ label: names[key], run: () => pick(key) })));
   }
+  const open = (page: string) => WebBrowser.openBrowserAsync(SERVER + page);
   const more = <Icon name="chevron" color={c.faint} size={16} />;
 
   return (
@@ -63,8 +64,9 @@ export default function Account() {
         </Card>
         {me?.email && <DailyEmail hotel={hotel?.hotel_code ?? null} />}
         <Card>
-          {me?.is_admin && <Row first icon="sliders" title={app.administration} end={more} onPress={() => WebBrowser.openBrowserAsync(`${SERVER}/admin`)} />}
-          <Row first={!me?.is_admin} icon="eye" title={app.privacy} end={more} onPress={() => router.push("/privacy")} />
+          {me?.is_admin && <Row first icon="sliders" title={app.administration} end={more} onPress={() => open("/admin")} />}
+          {me?.email && <Row first={!me.is_admin} icon="lock" title={t.accountTitle} end={more} onPress={() => open("/account")} />}
+          <Row first={!me?.email} icon="eye" title={app.privacy} end={more} onPress={() => router.push("/privacy")} />
         </Card>
         {me?.email && (
           <Card>

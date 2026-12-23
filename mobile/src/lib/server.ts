@@ -39,6 +39,9 @@ export const setLanguage = (locale: Locale) => void (language = locale);
 export const whenEnded = (handler: () => void) => void (onEnded = handler);
 export const skipSignIn = () => void (open = true);
 
+/** What the server asks for besides the right password: the authenticator app's code, or a password of
+ * their own in place of a temporary one. `step` goes back with it. */
+export type Step = { next: "code" | "password"; step: string; email: string };
 type Tokens = { access_token: string; expires_in: number; refresh_token: string };
 
 async function raw(path: string, init: RequestInit = {}, token?: string): Promise<Response> {
@@ -135,10 +138,18 @@ export async function restore(): Promise<boolean> {
   return renewal !== null;
 }
 
-export async function signIn(login: string, password: string, device: string): Promise<void> {
-  const body = JSON.stringify({ login, password, device });
-  await keep(await json<Tokens>((signal) => raw("/auth/device", { method: "POST", body, signal }), 30_000));
+/** Signs in, or returns the step that is left. */
+async function enter(path: string, fields: Record<string, string>): Promise<Step | null> {
+  const answer = await json<Tokens | Step>((signal) => raw(path, { method: "POST", body: JSON.stringify(fields), signal }), 30_000);
+  if ("next" in answer) return answer;
+  await keep(answer);
+  return null;
 }
+
+export const signIn = (login: string, password: string, device: string) => enter("/auth/device", { login, password, device });
+/** `lost`: with a recovery code, the phone with the authenticator app: it turns 2FA off. */
+export const sendCode = ({ step }: Step, code: string, lost: boolean) => enter("/auth/device/code", { step, code, lost: lost ? "yes" : "" });
+export const choosePassword = ({ step }: Step, password: string) => enter("/auth/device/password", { step, password });
 
 /** Signs out here at once, and on the server when it can be reached. */
 export async function signOut(): Promise<void> {

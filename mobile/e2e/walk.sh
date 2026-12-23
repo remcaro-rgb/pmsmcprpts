@@ -12,7 +12,7 @@ walk() {
   done
 }
 
-walk home chat interfaces documents settings
+walk home chat interfaces documents settings steps
 if [ "$system" = ios ]; then
   xcrun simctl ui "$device" content_size accessibility-medium
 else

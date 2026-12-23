@@ -440,7 +440,7 @@ test.describe("account security", () => {
     await phone.close();
   });
 
-  test("2FA is turned on, asked for, and turned off with a recovery code or by an administrator", async ({ page, browser }) => {
+  test("2FA is turned on, asked for, and turned off with a recovery code or by an administrator", async ({ page, browser, playwright, baseURL }) => {
     test.setTimeout(60_000);
     const email = `two-${Date.now()}@accounts.test`;
     const password = "two-factor-password";
@@ -489,6 +489,15 @@ test.describe("account security", () => {
     await page.getByRole("button", { name: "Continue" }).click();
     await expect(page.getByLabel("Message")).toBeVisible();
 
+    // The mobile app asks for a code too, and gets nothing to get in with before.
+    const app = await playwright.request.newContext({ baseURL, storageState: { cookies: [], origins: [] } });
+    const left = await (await app.post("/auth/device", { data: { login: email, password, device: "Pixel 10" } })).json();
+    expect(left).toEqual({ next: "code", email, step: expect.any(String) });
+    expect((await app.post("/auth/device/code", { data: { step: left.step, code: "000000" } })).status()).toBe(401);
+    const tokens = await (await app.post("/auth/device/code", { data: { step: left.step, code: first.recovery[1] } })).json();
+    const me = () => app.get("/api/me", { headers: { authorization: `Bearer ${tokens.access_token}` } });
+    expect(await (await me()).json()).toMatchObject({ email });
+
     // Without the phone: a recovery code, which also turns it off to set up a new phone.
     await page.context().clearCookies();
     await signIn(page, email, password);
@@ -515,6 +524,9 @@ test.describe("account security", () => {
     await admin.getByRole("dialog").getByRole("button", { name: "Reset password" }).click();
     await expect(admin.getByRole("status").filter({ hasText: `Tia Factor's password was reset. We emailed ${email}.` })).toBeVisible();
     const temporary = temporaryIn(await nextMail(email, 5));
+    expect((await me()).status()).toBe(401);
+    expect((await app.post("/auth/device/renew", { data: { refresh_token: tokens.refresh_token } })).status()).toBe(401);
+    await app.dispose();
     await page.goto("/");
     await signIn(page, email, temporary);
     await choosePassword(page, "third-password-3");

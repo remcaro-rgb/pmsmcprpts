@@ -1,0 +1,71 @@
+# Signing in for the first time with a temporary password and two-factor authentication on.
+appId: co.goliatt.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: "login"
+    timeout: 90000
+- tapOn:
+    id: "login"
+- inputText: "new@accounts.test"
+- pressKey: Enter
+- inputText: "Kq7m-Xw3p-Rt9z"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      id: "code"
+    timeout: 60000
+- takeScreenshot: 29-code
+- tapOn:
+    id: "code"
+- inputText: "000000"
+- tapOn:
+    id: "continue"
+- extendedWaitUntil:
+    visible: "That code isn't right.*"
+    timeout: 60000
+- takeScreenshot: 30-wrong-code
+- tapOn: "I can't use the app: enter a recovery code"
+- tapOn:
+    id: "code"
+- inputText: "abcd-efgh-jkmn-pqrs"
+- takeScreenshot: 31-recovery-code
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      id: "new-password"
+    timeout: 60000
+- tapOn:
+    id: "new-password"
+- inputText: "one-of-my-own"
+- takeScreenshot: 32-new-password
+- pressKey: Enter
+- extendedWaitUntil:
+    visible:
+      id: "agree"
+    timeout: 60000
+- runFlow:
+    when:
+      visible: "Not Now"
+    commands:
+      - tapOn: "Not Now"
+- tapOn:
+    id: "agree"
+- extendedWaitUntil:
+    visible: "Occupancy today.*"
+    timeout: 90000
+- takeScreenshot: 33-one-hotel
+- tapOn: "Account"
+- scrollUntilVisible:
+    element:
+      id: "sign-out"
+- takeScreenshot: 34-account
+- tapOn:
+    id: "sign-out"
+- tapOn: "Sign out"
+- extendedWaitUntil:
+    visible:
+      id: "login"
+    timeout: 20000

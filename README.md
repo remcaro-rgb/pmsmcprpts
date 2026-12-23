@@ -852,25 +852,28 @@ With `WEB_AUTH=password`, the app signs in with the same accounts, through the w
 | Endpoint | |
 |---|---|
 | `GET /api/app-config` | Public: `{min_version, sign_in: "password" \| "oidc" \| "none", uploads: {max_bytes, max_files, extensions}}` |
-| `POST /auth/device` | `{login, password, device}` gives `{access_token, expires_in, refresh_token}`; `device` is the phone's name |
+| `POST /auth/device` | `{login, password, device}` gives `{access_token, expires_in, refresh_token}`; `device` is the phone's name. With 2FA on, or a temporary password, it gives `{next: "code" \| "password", step, email}` instead |
+| `POST /auth/device/code` | `{step, code, lost}`: the second step with 2FA; `lost: "yes"` with a recovery code turns 2FA off |
+| `POST /auth/device/password` | `{step, password}`: a password of their own in place of the temporary one |
 | `POST /auth/device/renew` | `{refresh_token}` gives new ones of both; 401 when the phone has to sign in again |
 | `POST /auth/device/sign-out` | `{refresh_token}` cancels that phone's sign-in |
 | `GET /api/me` | `{email, name, is_admin}` of who is signed in |
 
-The app sends the access token as `Authorization: Bearer` to the same `/api` routes the website uses. It
-lasts 15 minutes. The renewal token works once, and also while its replacement hasn't been used, in case
-the reply got lost; an older copy cancels the sign-in. A sign-in also ends after 60 days without use, when
-the password changes, and when the account is deactivated or deleted. The agent keeps only hashes of these
-tokens, next to the conversations (`agent/pms_agent/devices.py`). A server with `WEB_PASSWORD` can't be
-used from the app, because both need the `Authorization` header.
+Each step answers like the first one: with the tokens, or with what is still missing. A `step` lasts 10
+minutes; 410 means starting again. The app sends the access token as `Authorization: Bearer` to the same
+`/api` routes the website uses. It lasts 15 minutes. The renewal token works once, and also while its
+replacement hasn't been used, in case the reply got lost; an older copy cancels the sign-in. A sign-in also
+ends after 60 days without use, with a new password, and when the account is deactivated or deleted. The
+agent keeps only hashes of these tokens, next to the conversations (`agent/pms_agent/devices.py`). A server
+with `WEB_PASSWORD` can't be used from the app, because both need the `Authorization` header.
 
 ### iOS and Android app
 
-`mobile/` is the app for phones: the same sign-in, key figures, recommendations, chat, files, saved
-reports and scheduled tasks as the website, in English and Spanish. Administration stays on the website.
-It's one React Native project ([Expo](https://docs.expo.dev)) for both systems, and it imports
-`web/lib` directly (`@web/…`), so the chat's logic, texts and number formats are the same code: changing
-them there changes both.
+`mobile/` is the app for phones: the same sign-in, key figures, recommendations, chat, files, saved reports
+and scheduled tasks as the website, in English and Spanish. Administration, and turning 2FA on or off, stay
+on the website. It's one React Native project ([Expo](https://docs.expo.dev)) for both systems, and it
+imports `web/lib` directly (`@web/…`), so the chat's logic, texts and number formats are the same code:
+changing them there changes both.
 
 To try it on a Mac, install Xcode (iPhone simulator) or Android Studio (emulator), then:
 

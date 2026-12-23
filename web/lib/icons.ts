@@ -45,6 +45,7 @@ export const ICON_PATHS = {
   globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3.5 6 3.5 9s-.5 6-3.5 9c-3-3-3.5-6-3.5-9s.5-6 3.5-9z",
   mail: "M3 6h18v13H3zM3 7l9 7 9-7",
   sliders: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4",
+  lock: "M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3",
   logout: "M10 4H5v16h5M9 12h11M16 8l4 4-4 4",
   flag: "M6 21V4M6 4h12l-3 4.5 3 4.5H6",
   home: "M4 11l8-7 8 7M6 9.5V20h4.5v-6h3v6H18V9.5",

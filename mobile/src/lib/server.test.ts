@@ -55,6 +55,19 @@ test("keeps the renewal token in the secure storage and sends the access token",
   expect(sent.at(-1)).toMatchObject({ path: "/api/me", token: "access-1" });
 });
 
+test("isn't signed in until the last step of the sign-in", async () => {
+  const code = { next: "code", step: "sealed-1", email: "ana@hotel.example" } as const;
+  answer = () => ({ body: code });
+  expect(await server.signIn("ana@hotel.example", "secret", "iPhone")).toEqual(code);
+  expect(await stored()).toBeNull();
+  answer = () => ({ body: { ...code, next: "password", step: "sealed-2" } });
+  const left = await server.sendCode(code, "123456", false);
+  expect(sent.at(-1)).toMatchObject({ path: "/auth/device/code", body: JSON.stringify({ step: "sealed-1", code: "123456", lost: "" }) });
+  answer = () => ({ body: tokens() });
+  expect(await server.choosePassword(left!, "one-of-my-own")).toBeNull();
+  expect(await stored()).toBe("renewal-1");
+});
+
 test("renews once for requests made together", async () => {
   await signedIn(1); // runs out at once
   answer = ({ path }) => (path === "/auth/device/renew" ? { body: tokens() } : { body: {} });

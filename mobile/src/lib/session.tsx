@@ -2,7 +2,6 @@
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
-import * as Device from "expo-device";
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import { eraseFiles } from "./files";
@@ -18,7 +17,8 @@ type Session = {
   outdated: boolean; // the server no longer takes this version
   agreed: boolean; // they've read where their questions go
   ended: boolean; // the server ended the last sign-in
-  signIn: (login: string, password: string) => Promise<void>;
+  /** Waits for a call that signs in; returns the step that is left, or null once they're in. */
+  signIn: (call: Promise<server.Step | null>) => Promise<server.Step | null>;
   signOut: () => Promise<void>;
   agree: () => void;
 };
@@ -108,13 +108,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       outdated: !!config && olderThan(Constants.expoConfig?.version ?? "1.0.0", config.min_version),
       agreed,
       ended,
-      async signIn(login, password) {
-        await server.signIn(login, password, Device.modelName ?? Device.deviceName ?? "");
+      async signIn(call) {
+        const left = await call;
+        if (left) return left;
         const who = await server.call<Me>("/api/me");
         write(ME, who);
         setEnded(false);
         await enter(who);
         loadConfig().catch(() => {});
+        return null;
       },
       signOut,
       agree() {
