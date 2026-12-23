@@ -6,9 +6,9 @@ import json
 import logging
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from datetime import time as dt_time
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -19,6 +19,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
+from .accounts import TEXT as ACCOUNT_TEXT
+from .accounts import Accounts
 from .ai_settings import AiSettings
 from .api_log import ApiLog, CallQuery
 from .config import Settings
@@ -140,10 +142,10 @@ class UserFields(BaseModel):
     phone: str | None = Field(default=None, max_length=40)
     notes: str | None = Field(default=None, max_length=2000)
     uniqueid: str | None = Field(default=None, max_length=100)
-    password: str | None = Field(default=None, max_length=200)
     is_admin: bool | None = None
     active: bool | None = None
     hotel_ids: list[int] | None = None
+    language: Literal["en", "es"] = "en"  # the administrator's, for the email if the user has none saved
 
     @field_validator("email")
     @classmethod
@@ -159,18 +161,11 @@ class UserFields(BaseModel):
             raise ValueError("Use digits, spaces and + ( ) - . only.")
         return v
 
-    @field_validator("password")
-    @classmethod
-    def _password(cls, v):
-        if v and len(v) < MIN_PASSWORD:
-            raise ValueError(f"Use at least {MIN_PASSWORD} characters.")
-        return v
-
 
 class NewUser(UserFields):
+    """Without a password: one is made for them and emailed."""
     name: str = Field(min_length=1, max_length=200)
     email: str = Field(min_length=3, max_length=254)
-    password: str = Field(min_length=MIN_PASSWORD, max_length=200)
 
 
 class HotelIds(BaseModel):
@@ -275,9 +270,53 @@ class MailRedesign(MailDesign):
     language: Literal["en", "es"] = "en"
 
 
+class InLanguage(BaseModel):
+    language: Literal["en", "es"] = "en"
+
+
 class SignIn(BaseModel):
     login: str = Field(min_length=1, max_length=254)  # email or unique ID
     password: str = Field(min_length=1, max_length=200)
+
+
+class SignInStep(InLanguage):
+    """What the website kept, sealed, when the password was right: whose sign-in it is."""
+    email: str = Field(min_length=3, max_length=254)
+    session: str = Field(min_length=1, max_length=40)
+
+
+class SignInCode(SignInStep):
+    code: str = Field(min_length=1, max_length=40)  # of the authenticator app, or a recovery code
+    turn_off: bool = False  # with a recovery code: the phone is lost, 2FA is to be set up again
+
+
+class FirstPassword(SignInStep):
+    password: str = Field(max_length=200)
+
+
+class Forgot(InLanguage):
+    login: str = Field(min_length=1, max_length=254)
+
+
+class PasswordLink(InLanguage):
+    token: str = Field(min_length=1, max_length=100)
+
+
+class LinkPassword(PasswordLink):
+    password: str = Field(max_length=200)
+
+
+class PasswordChange(InLanguage):
+    current: str = Field(min_length=1, max_length=200)
+    password: str = Field(max_length=200)
+
+
+class Confirm(InLanguage):
+    password: str = Field(min_length=1, max_length=200)
+
+
+class Code(InLanguage):
+    code: str = Field(min_length=1, max_length=40)
 
 
 def _sse(event: str, data: Any) -> str:
@@ -293,6 +332,8 @@ def _user(header: str | None) -> str | None:
 MAX_FAILURE_KEYS = 10_000
 FAILURE_WINDOW = 900.0
 FAILURE_LIMIT = 10
+CODE_LIMIT = 5  # a code has 6 digits
+LINK_LIMIT = 3  # password links per account in an hour
 EMAIL_RATE_LIMIT = 5
 TEST_EMAIL_LIMIT = 20  # an administrator trying the email settings
 EMAIL_RATE_WINDOW = 3600.0
@@ -354,6 +395,20 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             raise HTTPException(404, "User accounts are not enabled (set PMS_APP_DATABASE_URL).")
         return directory
 
+    def need_accounts() -> Accounts:
+        need_directory()
+        assert accounts is not None
+        return accounts
+
+    async def current_session(x_pms_user: str | None = Header(default=None),
+                              x_pms_session: str | None = Header(default=None)) -> None:
+        """A new password ends the sessions opened before it: the website sends which one each request
+        belongs to (with WEB_AUTH=password)."""
+        if directory is not None and x_pms_session is not None and (email := _user(x_pms_user)):
+            account = await directory.get_by_email(email)
+            if account is None or account.session != x_pms_session:
+                raise HTTPException(401, "Sign in again.")
+
     async def admin(x_pms_user: str | None = Header(default=None)) -> User:
         """The signed-in administrator, checked against the directory on every request."""
         directory = need_directory()
@@ -385,8 +440,22 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     reports = Reports(settings, store, agent, messenger=messenger, is_active=is_active_user, uploads=uploads, google=google)
     tasks = agent.local_tools = TaskTools(store, messenger, uploads, contacts=own_phone)
     background: set[asyncio.Task] = set()  # reports being sent on request
+    mailing: set[asyncio.Task] = set()  # emails about accounts being sent
     inflight_reports: set[tuple[str, str]] = set()
     report_sem = asyncio.Semaphore(REPORT_SEND_CONCURRENCY)
+
+    accounts = Accounts(settings, directory, mailer, store, daily.zone) if directory else None
+
+    def in_background(work: Coroutine[Any, Any, Any], what: str) -> None:
+        async def run() -> None:
+            try:
+                await work
+            except Exception:
+                log.exception("sending %s failed", what)
+
+        task = asyncio.create_task(run())
+        mailing.add(task)
+        task.add_done_callback(mailing.discard)
 
     def check_email_rate(user: str, limit: int = EMAIL_RATE_LIMIT) -> None:
         now = time.monotonic()
@@ -427,14 +496,14 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         try:
             yield
         finally:
-            for task in [*jobs, *background, *reports.running.values()]:
+            for task in [*jobs, *background, *mailing, *reports.running.values()]:
                 task.cancel()
             if directory is not None:
                 await directory.close()
             if fns is not None:
                 await fns.close()
 
-    app = FastAPI(title="PMS Reports agent", lifespan=lifespan)
+    app = FastAPI(title="PMS Reports agent", lifespan=lifespan, dependencies=[Depends(current_session)])
     app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins,
                        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["*"])
 
@@ -490,33 +559,215 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             headers={"X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"},
         )
 
+    def count_try(keys: list[str], limit: int, language: str = "en") -> None:
+        """Counts a sign-in try before it's checked, so many at once can't slip through; `forgive` takes
+        back the ones that were right. At most `limit` wrong ones per key in 15 minutes."""
+        now = time.monotonic()
+        if len(failures) >= MAX_FAILURE_KEYS // 2:
+            _prune_window(failures, now, FAILURE_WINDOW, MAX_FAILURE_KEYS)
+        recent = {k: [t for t in failures.get(k, []) if now - t < FAILURE_WINDOW] for k in keys}
+        if any(len(times) >= limit for times in recent.values()):
+            raise HTTPException(429, ACCOUNT_TEXT[language]["locked"])
+        failures.update({k: [*times, now] for k, times in recent.items()})
+
+    def forgive(*keys: str) -> None:
+        for k in keys:
+            failures.pop(k, None)
+
+    @app.get("/api/auth/options")
+    async def sign_in_options() -> dict[str, bool]:
+        """What the sign-in page can offer."""
+        return {"password_reset": accounts is not None and await accounts.can_reset()}
+
+    def signed_in(account: User, code_given: bool = False) -> dict[str, Any]:
+        """The account, and what is left before the website opens its session: `code` (2FA) or
+        `password` (they have a temporary one)."""
+        left = "code" if account.two_factor and not code_given else "password" if account.temporary_until else None
+        return {**account.public(), "session": account.session, "next": left}
+
     @app.post("/api/auth/verify")
     async def verify(body: SignIn) -> dict[str, Any]:
         """Password sign-in for the website. At most 10 failures per login/account in 15 minutes."""
         directory = need_directory()
-        raw_key, now = body.login.strip().lower(), time.monotonic()
-        if len(failures) >= MAX_FAILURE_KEYS // 2:
-            _prune_window(failures, now, FAILURE_WINDOW, MAX_FAILURE_KEYS)
         uid = await directory.resolve_login_id(body.login)
-        keys = [raw_key] if uid is None else [raw_key, f"uid:{uid}"]
-        for k in keys:
-            recent = [t for t in failures.get(k, []) if now - t < FAILURE_WINDOW]
-            if recent:
-                failures[k] = recent
-            else:
-                failures.pop(k, None)
-            if len(recent) >= FAILURE_LIMIT:
-                raise HTTPException(429, "Too many failed sign-ins. Try again in 15 minutes.")
+        keys = [body.login.strip().lower(), *([] if uid is None else [f"uid:{uid}"])]
+        count_try(keys, FAILURE_LIMIT)
         account = await directory.verify(body.login, body.password)
         if account is None:
-            for k in keys:
-                failures[k] = [*(failures.get(k, [])), now]
-            if len(failures) > MAX_FAILURE_KEYS:
-                _prune_window(failures, now, FAILURE_WINDOW, MAX_FAILURE_KEYS)
             raise HTTPException(401, "Wrong email or password.")
-        for k in {*keys, account.email.lower(), f"uid:{account.id}"}:
-            failures.pop(k, None)
-        return account.public()
+        forgive(*keys, account.email.lower())
+        if account.temporary_until and account.temporary_until < datetime.now(UTC):
+            raise HTTPException(410, "This temporary password has expired.")
+        return signed_in(account)
+
+    async def at_step(body: SignInStep) -> User:
+        account = await need_directory().get_by_email(body.email)
+        if account is None or not account.active or account.session != body.session:
+            raise HTTPException(410, "Sign in again.")
+        return account
+
+    async def check_code(account: User, code: str, language: str) -> str:
+        """"app" or "recovery". At most 5 wrong codes per account in 15 minutes."""
+        count_try([f"code:{account.id}"], CODE_LIMIT, language)
+        kind = await need_accounts().security.check(account.id, code)
+        if kind is None:
+            raise HTTPException(401, ACCOUNT_TEXT[language]["wrong_code"])
+        forgive(f"code:{account.id}")
+        return kind
+
+    @app.post("/api/auth/code")
+    async def verify_code(body: SignInCode) -> dict[str, Any]:
+        """The second step, with 2FA on. `recovery`: they used one of their recovery codes."""
+        account = await at_step(body)
+        if not account.two_factor:  # turned off meanwhile
+            return {**signed_in(account), "recovery": False}
+        recovery = await check_code(account, body.code, body.language) == "recovery"
+        if recovery:
+            log.info("%s signed in with a recovery code", account.email)
+        if recovery and body.turn_off:
+            await turn_off_two_factor(account, body.language)
+            account = await at_step(body)
+        return {**signed_in(account, code_given=True), "recovery": recovery}
+
+    @app.post("/api/auth/password/first")
+    async def first_password(body: FirstPassword) -> dict[str, Any]:
+        """A password of their own in place of the temporary one they signed in with."""
+        account = await at_step(body)
+        if account.temporary_until is None:
+            raise HTTPException(410, "Sign in again.")
+        try:
+            changed = await need_accounts().choose_password(account, body.password, body.language, body.session)
+        except UserError as e:
+            raise user_error(e) from None
+        if changed is None:
+            raise HTTPException(410, "Sign in again.")
+        return signed_in(changed, code_given=True)
+
+    @app.post("/api/auth/password/forgot", status_code=202)
+    async def forgot_password(body: Forgot) -> dict[str, bool]:
+        """Emails a link to choose a new password, if there's such an account. The answer is the same,
+        and takes the same time, when there isn't."""
+        reset = need_accounts()
+        if not await reset.can_reset():
+            raise HTTPException(409, "Email isn't set up.")
+
+        async def send() -> None:
+            directory = need_directory()
+            uid = await directory.resolve_login_id(body.login)
+            account = await directory.get(uid) if uid is not None else None
+            if account is None or not account.active or not account.has_password:
+                return
+            try:
+                check_email_rate(f"link:{account.id}", LINK_LIMIT)
+            except HTTPException:
+                log.warning("too many password links asked for %s", account.email)
+                return
+            await reset.send_link(account, body.language)
+
+        in_background(send(), "a password link")
+        return {"ok": True}
+
+    @app.post("/api/auth/password/check")
+    async def check_password_link(body: PasswordLink) -> dict[str, str | None]:
+        """Whose link it is; null when it no longer works."""
+        reset = need_accounts()
+        return {"email": await reset.security.link_email(body.token) if await reset.can_reset() else None}
+
+    @app.post("/api/auth/password/reset")
+    async def reset_password(body: LinkPassword) -> dict[str, str]:
+        """A new password with the link from the email. They sign in with it next, 2FA included."""
+        reset = need_accounts()
+        if len(body.password) < MIN_PASSWORD:
+            raise HTTPException(400, ACCOUNT_TEXT[body.language]["short"])
+        uid = await reset.security.use_link(body.token) if await reset.can_reset() else None
+        account = await need_directory().set_password(uid, body.password) if uid is not None else None
+        if account is None:
+            raise HTTPException(410, "This link has expired or was already used.")
+        log.info("%s chose a new password with a link", account.email)
+        forgive(account.email.lower(), (account.uniqueid or "").lower(), f"uid:{account.id}")
+        in_background(reset.tell(account, "password_changed", body.language), "an account email")
+        return {"email": account.email}
+
+    # ---------- the signed-in user's own password and 2FA ----------
+
+    async def own_account(x_pms_user: str | None = Header(default=None)) -> User:
+        email = await active_user(x_pms_user, "en")
+        account = await need_directory().get_by_email(email or "")
+        if account is None:
+            raise HTTPException(403, MESSAGES["en"]["no_account"])
+        return account
+
+    async def confirm_password(account: User, password: str, language: str) -> None:
+        """Someone who finds the site open can't change how its owner signs in."""
+        key = f"uid:{account.id}"
+        count_try([key], FAILURE_LIMIT, language)
+        if not await need_directory().has_password(account.id, password):
+            raise HTTPException(403, ACCOUNT_TEXT[language]["wrong_password"])
+        forgive(key)
+
+    async def turn_off_two_factor(account: User, language: str) -> None:
+        reset = need_accounts()
+        if await reset.security.turn_off(account.id):
+            log.info("%s turned 2FA off", account.email)
+            in_background(reset.tell(account, "2fa_off", language), "an account email")
+
+    @app.get("/api/account/security")
+    async def account_security(account: User = Depends(own_account)) -> dict[str, Any]:
+        own = need_accounts()
+        return {"passwords": own.passwords and account.has_password, "two_factor": account.two_factor,
+                "two_factor_available": own.security.can_encrypt and await need_directory().up_to_date(),
+                "recovery_codes": await own.security.recovery_codes_left(account.id) if account.two_factor else 0}
+
+    @app.post("/api/account/password")
+    async def change_password(body: PasswordChange, account: User = Depends(own_account)) -> dict[str, str]:
+        """Ends their other sessions: the website goes on with the `session` in the answer."""
+        await confirm_password(account, body.current, body.language)
+        try:
+            changed = await need_accounts().choose_password(account, body.password, body.language)
+        except UserError as e:
+            raise user_error(e) from None
+        if changed is None:
+            raise HTTPException(410, "Sign in again.")
+        in_background(need_accounts().tell(changed, "password_changed", body.language), "an account email")
+        return {"email": changed.email, "session": changed.session}
+
+    @app.post("/api/account/two-factor/setup")
+    async def set_up_two_factor(body: Confirm, account: User = Depends(own_account)) -> dict[str, str]:
+        """The secret for the authenticator app, and its QR code; it's on once `enable` gets a code."""
+        await confirm_password(account, body.password, body.language)
+        try:
+            return await need_accounts().set_up_two_factor(account, body.language)
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/account/two-factor/enable")
+    async def enable_two_factor(body: Code, account: User = Depends(own_account)) -> dict[str, list[str]]:
+        count_try([f"code:{account.id}"], CODE_LIMIT, body.language)
+        codes = await need_accounts().security.turn_on(account.id, body.code)
+        if codes is None:
+            raise HTTPException(400, ACCOUNT_TEXT[body.language]["wrong_code"])
+        forgive(f"code:{account.id}")
+        log.info("%s turned 2FA on", account.email)
+        in_background(need_accounts().tell(account, "2fa_on", body.language), "an account email")
+        return {"recovery_codes": codes}
+
+    async def confirm_code(account: User, body: Code) -> None:
+        try:
+            await check_code(account, body.code, body.language)
+        except HTTPException as e:  # 401 would mean that the session ended
+            raise HTTPException(400 if e.status_code == 401 else e.status_code, e.detail) from None
+
+    @app.post("/api/account/two-factor/disable", status_code=204)
+    async def disable_two_factor(body: Code, account: User = Depends(own_account)) -> None:
+        """With a code of the app, or a recovery code."""
+        await confirm_code(account, body)
+        await turn_off_two_factor(account, body.language)
+
+    @app.post("/api/account/two-factor/recovery-codes")
+    async def renew_recovery_codes(body: Code, account: User = Depends(own_account)) -> dict[str, list[str]]:
+        """New ones: the ones before stop working."""
+        await confirm_code(account, body)
+        return {"recovery_codes": await need_accounts().security.renew_recovery_codes(account.id)}
 
     @app.get("/api/me")
     async def me(x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
@@ -529,21 +780,48 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     @app.get("/api/admin/users")
     async def list_users(_: User = Depends(admin)) -> dict[str, Any]:
-        return {"users": [u.public() for u in await need_directory().list_users()]}
+        """`passwords`: false when people sign in with an identity provider."""
+        return {"users": [u.public() for u in await need_directory().list_users()], "passwords": need_accounts().passwords}
+
+    # `delivery` says whether the user was emailed: {sent, to, problem, temporary_password}, the last
+    # one only when the email couldn't be sent, for the administrator to hand it over.
 
     @app.post("/api/admin/users", status_code=201)
-    async def create_user(body: NewUser, _: User = Depends(admin)) -> dict[str, Any]:
+    async def create_user(body: NewUser, acting: User = Depends(admin)) -> dict[str, Any]:
+        """Makes a temporary password and emails it to the user, who changes it on signing in."""
         try:
-            return (await need_directory().create(body.model_dump(exclude_none=True))).public()
+            user, delivery = await need_accounts().create(body.model_dump(exclude={"language"}, exclude_none=True),
+                                                          acting.email, body.language)
         except UserError as e:
             raise user_error(e) from None
+        return {**user.public(), "delivery": delivery}
 
     @app.patch("/api/admin/users/{user_id}")
     async def update_user(user_id: int, body: UserFields, acting: User = Depends(admin)) -> dict[str, Any]:
         try:
-            return (await need_directory().update(user_id, body.model_dump(exclude_unset=True), acting.email)).public()
+            user, delivery = await need_accounts().update(user_id, body.model_dump(exclude={"language"}, exclude_unset=True),
+                                                          acting.email, body.language)
         except UserError as e:
             raise user_error(e) from None
+        return {**user.public(), "delivery": delivery}
+
+    @app.post("/api/admin/users/{user_id}/reset-password")
+    async def reset_user_password(user_id: int, body: InLanguage, acting: User = Depends(admin)) -> dict[str, Any]:
+        """A new temporary password, emailed to the user. The one they had stops working at once."""
+        try:
+            user, delivery = await need_accounts().reset_password(user_id, acting.email, body.language)
+        except UserError as e:
+            raise user_error(e) from None
+        return {**user.public(), "delivery": delivery}
+
+    @app.post("/api/admin/users/{user_id}/reset-two-factor")
+    async def reset_user_two_factor(user_id: int, body: InLanguage, acting: User = Depends(admin)) -> dict[str, Any]:
+        """Turns the user's 2FA off, for someone who lost their phone and recovery codes, and emails them."""
+        try:
+            user, delivery = await need_accounts().reset_two_factor(user_id, acting.email, body.language)
+        except UserError as e:
+            raise user_error(e) from None
+        return {**user.public(), "delivery": delivery}
 
     @app.delete("/api/admin/users/{user_id}", status_code=204)
     async def delete_user(user_id: int, acting: User = Depends(admin)) -> None:
@@ -703,7 +981,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     @app.post("/api/admin/mail/preview")
     async def preview_mail(body: MailPreview, acting: User = Depends(admin)) -> dict[str, str]:
         """An example email in a design that needn't be saved, as HTML with its images in it."""
-        mail = sample(body.kind, body.language, acting.name, settings.site_url, settings.digest_time)
+        mail = sample(body.kind, body.language, acting.name, acting.email, settings.site_url, settings.digest_time)
         return {"subject": mail.subject, "html": for_browser(render(mail, body.design))}
 
     @app.post("/api/admin/mail/redesign")
@@ -728,7 +1006,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         except ValueError:
             raise HTTPException(400, MESSAGES[body.language]["mail_test_address"]) from None
         check_email_rate(f"test:{acting.email}", TEST_EMAIL_LIMIT)
-        mail = sample(body.kind, body.language, acting.name, settings.site_url, settings.digest_time)
+        mail = sample(body.kind, body.language, acting.name, acting.email, settings.site_url, settings.digest_time)
         try:
             await need_mail().send(to, PREFIX[body.language] + mail.subject, render_text(mail, body.design),
                                    render(mail, body.design))

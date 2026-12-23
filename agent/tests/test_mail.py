@@ -102,7 +102,7 @@ async def test_emails_go_through_resend_once_it_is_set_up():
     assert shown["via"] == "resend" and shown["domain"] == "verified" and shown["key_hint"] == "re_••••••••IjKl"
     # The key is only kept encrypted, and never shown.
     assert KEY not in str(shown) and KEY not in str(mailer.store.settings())
-    html = render(sample("task", "en", "Ann", "https://site", "07:00"))
+    html = render(sample("task", "en", "Ann", "ann@x.test", "https://site", "07:00"))
     await mailer.send("ann@x.test", "Two\nlines", "text", html, [("a.xlsx", "application/vnd.ms-excel", b"PK")])
     (mail,), request = resend.sent, resend.requests[-1]
     assert mail["from"] == "Goliatt Hotel <reports@hotel.example>" and mail["to"] == ["ann@x.test"]
@@ -210,7 +210,7 @@ def test_smtp_emails_carry_the_logo_inside(monkeypatch):
             sent.append(msg.as_bytes())
 
     monkeypatch.setattr(mailer_module.smtplib, "SMTP", FakeSMTP)
-    html = render(sample("task", "es", None, "https://site", "07:00"))
+    html = render(sample("task", "es", "Ann", "ann@x.test", "https://site", "07:00"))
     mailer_module.send_smtp(Settings(mcp_url="unused", smtp_host="x", smtp_security="none"), "a@b.c", "S", "t", html,
                             [("a.xlsx", "application/vnd.ms-excel", b"PK")])
     msg = email.message_from_bytes(sent[0], policy=mail_policy)
@@ -236,7 +236,7 @@ def test_every_design_keeps_the_logo_the_content_and_the_footer():
 
 @pytest.mark.parametrize("kind", ["daily", "task"])
 def test_the_design_dresses_every_email(kind):
-    mail = sample(kind, "es", "Manuel", "https://site.example", "07:00")
+    mail = sample(kind, "es", "Manuel", "m@x.test", "https://site.example", "07:00")
     html, text = render(mail, DARK), render_text(mail, DARK)
     assert 'src="cid:goliatt-both-white"' in html  # white on the blue band
     assert '<b>Hola</b><br><a href="https://goliatt.example/a?b=1&amp;c=2"' in html
@@ -250,7 +250,7 @@ def test_the_design_dresses_every_email(kind):
 
 def test_texts_cannot_carry_code():
     evil = '<img src=x onerror=alert(1)> [a](javascript:alert(1)) [b](https://x.y/"onmouseover="z) [c](http://plain.example)'
-    html = render(sample("task", "en", None, "https://s", "07:00"), Design(blocks=[
+    html = render(sample("task", "en", "Ann", "ann@x.test", "https://s", "07:00"), Design(blocks=[
         Block(type="logo"), Block(type="text", text=evil), Block(type="content"), Block(type="footer")]))
     assert "<img src=x" not in html and 'href="javascript' not in html and 'onmouseover="' not in html
     assert html.count("<a ") == 0  # no button in this design, and none of those are links
@@ -355,7 +355,7 @@ async def test_admin_api(caplog):
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as http:
         try:
             await http.post("/api/admin/users", headers=boss, json={
-                "name": "Ann", "email": ann["x-pms-user"], "password": "ann-password-1"})
+                "name": "Ann", "email": ann["x-pms-user"]})
             for method, path, body in (("GET", "", None), ("PATCH", "", {"from_name": "x"}), ("PATCH", "/design", {"design": plain}),
                                        ("POST", "/preview", {"design": plain}),
                                        ("POST", "/redesign", {"design": plain, "instruction": "x"}),

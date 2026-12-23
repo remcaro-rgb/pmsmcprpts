@@ -445,7 +445,14 @@ function Preview({ api, design, kind, onKind, busy }: {
     <div>
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="mr-auto text-sm font-medium">{t.mailPreview}</h3>
-        <Choice label={t.mailPreviewKind} value={kind} options={t.mailKinds} onChange={onKind} hidden />
+        <select
+          aria-label={t.mailPreviewKind}
+          value={kind}
+          onChange={(e) => onKind(e.target.value as MailKind)}
+          className="min-w-0 max-w-full cursor-pointer rounded-lg border border-stone-300 bg-white px-2 py-1 text-xs max-sm:py-2 dark:border-stone-700 dark:bg-stone-900"
+        >
+          {Object.entries(t.mailKinds).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
+        </select>
         <Choice label={t.mailPreviewDevice} value={device} options={t.mailDevices} onChange={setDevice} hidden />
       </div>
       <div className="mt-2 overflow-hidden rounded-xl border border-stone-200 dark:border-stone-800">

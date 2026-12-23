@@ -1,14 +1,16 @@
 """Example emails, to preview a design and to send a test: made-up figures of a hotel that isn't
-one of the user's, put together by the same code as the real ones."""
+one of the user's and a password and a link that don't work, put together by the same code as the real ones."""
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Literal
 
-from . import digest, reports
+from . import account_mails, digest, reports
 from .mail_design import Mail
 
-Kind = Literal["daily", "task"]
+Kind = Literal["daily", "task", account_mails.AccountKind]
 PREFIX = {"en": "[Test] ", "es": "[Prueba] "}
+PASSWORD = "Kq7m-Xw3p-Rt9z"
+LINK = {"en": "example", "es": "ejemplo"}
 HOTEL = {
     "hotel_code": "DEMO", "name": "Hotel Demo", "currency": "COP",
     "occupancy_today": 0.784, "occupancy_today_change_pp": 0.041, "arrivals_today": 14, "departures_today": 9,
@@ -59,10 +61,14 @@ TASK = {
 }
 
 
-def sample(kind: Kind, language: str, name: str | None, site_url: str, send_time: str, today: date | None = None) -> Mail:
-    day = (today or date.today()).isoformat()
+def sample(kind: Kind, language: str, name: str, email: str, site_url: str, send_time: str, today: date | None = None) -> Mail:
+    today = today or date.today()
+    day = today.isoformat()
     if kind == "daily":
         return digest.compose({**HOTEL, "today": day}, RECOMMENDATIONS[language], language, name, site_url, send_time)
+    if kind != "task":
+        secret = {"password": PASSWORD, "until": today + timedelta(days=7)} if kind in ("welcome", "password_reset") else {}
+        return account_mails.compose(kind, language, name, email, site_url, token=LINK[language], **secret)
     title, answer, attached = TASK[language]
     task = {"title": title, "language": language, "schedule": "daily", "weekday": 0, "time": send_time}
     return reports.compose(task, answer, [(attached, "", b"")], site_url, day)

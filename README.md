@@ -766,8 +766,8 @@ The model's queries run as `pms_readonly`, which can't read the accounts (schema
 who it is acting for.
 
 Each account has a name, email, phone, notes, unique ID (optional, your organisation's ID; it can be
-used to sign in instead of the email) and password (10+ characters, stored as a scrypt hash), plus
-whether it is an administrator and active. Hotels have an Alojamiento ID and a PMS ID, also edited
+used to sign in instead of the email) and password (10+ characters, chosen by its owner and stored as
+a scrypt hash), plus whether it is an administrator and active. Hotels have an Alojamiento ID and a PMS ID, also edited
 in the Admin page.
 
 1. In `.env` (each secret from `openssl rand -hex 32`):
@@ -780,8 +780,10 @@ in the Admin page.
    PMS_APP_DATABASE_URL=postgresql://pms_app:<PMS_APP_PASSWORD>@db:5432/pms
    ```
 
-2. `docker compose up -d --build`. A database created before accounts existed needs the script
-   once (it adds the tables, the hotel IDs and the `pms_app` login, and is safe to re-run):
+2. `docker compose up -d --build`. A database created before accounts existed, or before temporary
+   passwords and 2FA, needs the script once (it adds the tables, the hotel IDs and the `pms_app` login,
+   and is safe to re-run; `scripts/deploy_ubuntu.sh` does it). Until then people sign in as before, and
+   the Admin page asks for it when a user is created:
 
    ```bash
    docker compose exec -T db bash < db/init/05_users.sh
@@ -795,12 +797,36 @@ in the Admin page.
    ```bash
    docker compose exec agent python -m pms_agent.admin create-admin --email you@example.com --name "Your Name"
    docker compose exec agent python -m pms_agent.admin list
+   docker compose exec agent python -m pms_agent.admin disable-2fa --email you@example.com   # phone and codes lost
    ```
 
 4. Sign in at http://localhost:5050 and open **Admin** in the header to add users, tick their
    hotels, deactivate or delete them, and set the hotels' IDs.
 
-Sign-in failures are limited (10 per login and 20 per browser address per 15 minutes). Admin
+**Passwords and 2FA** (with `WEB_AUTH=password`). The emails need [Notification
+settings](#notification-settings) or SMTP, and `WEB_PUBLIC_URL`, where their buttons go:
+
+- **A new user** gets a welcome email with a temporary password (random, good for 7 days). Signing in
+  with it asks for one of their own first. Nobody types a password in the Admin page. If the email can't
+  be sent, the administrator sees the temporary password once, to hand it over.
+- **"Forgot your password?"** emails a link that works once, for one hour. The page says the same
+  whether the account exists or not, and an account gets at most 3 links an hour.
+- **Account security**, in the account menu, changes the password and turns two-step verification (2FA)
+  on and off: the 6-digit codes (TOTP) of Google Authenticator, Microsoft Authenticator, 1Password and
+  others. Turning it on gives 10 recovery codes, each good for one sign-in, which can also turn 2FA off
+  when the phone is lost. It needs `FNS_SECRET_KEY`, which encrypts the app's key; if that changes, only
+  recovery codes work.
+- **Administrators** can reset a user's password (a new temporary one, by email) and turn off their 2FA,
+  under **Edit**. Not their own: that takes their password and codes, or the commands above.
+- Every change to a password or to 2FA is emailed to the account's owner. A new password ends the
+  account's other sessions at once.
+
+The code is in `agent/pms_agent/security.py` (temporary passwords, links, 2FA), `accounts.py` (what is
+done and who is told), `account_mails.py` (the emails) and `web/lib/sign-in.ts` (the steps of the
+sign-in).
+
+Sign-in failures are limited (10 per login and 20 per browser address per 15 minutes, and 5 codes per
+account). Admin
 rights and the active flag are checked against the database on every request, so changes apply at
 once, even to people already signed in. Administrators can't remove their own admin access or
 delete themselves, and there is always at least one active administrator. Accounts also work with
@@ -838,9 +864,9 @@ daily recommendations and the scheduled reports.
 
 Below the settings, **API call log** lists every question sent to Claude: from the chat, the scheduled
 tasks, the daily recommendations, the email designs, the tests and the check made when settings are
-saved. Its columns
-(user, hotel, request, failed, reply, date and time of the request and of the answer, duration, tokens
-and estimated cost) can all be sorted and filtered, and a line opens to the whole question and answer.
+saved. Its columns (user, hotel, request, failed, reply, model and effort, date and time of the request
+and of the answer, duration, tokens and estimated cost) can all be sorted and filtered, and a line opens
+to the whole question and answer.
 
 - A line is one question. Answering it can take several requests to Anthropic, one per round of tools:
   their tokens and cost are added up, and the open line says how many there were.
@@ -857,7 +883,8 @@ and estimated cost) can all be sorted and filtered, and a line opens to the whol
 ### Notification settings
 
 **Admin → Notification settings** ("Configuración de Notificaciones") sets how the emails are sent
-and how they look: the daily email and the scheduled tasks, from the next one on, without a restart.
+and how they look: the daily email, the scheduled tasks and those about accounts (welcome, password,
+2FA), from the next one on, without a restart.
 
 **Sending.** Paste an API key from [resend.com/api-keys](https://resend.com/api-keys) and enter the
 sender's name and address, whose domain must be verified at
@@ -871,11 +898,12 @@ a key, through the `.env`'s SMTP server, if there is one.
 - Each email is tried up to three times; the retries can't send it twice (they carry the same
   idempotency key).
 
-**Template.** One design for every email, with a live preview of both kinds on a computer and a
-phone. It is a list of blocks (logo, title, texts, content, button, lines, footer) with their
+**Template.** One design for every email, with a live preview of each of the nine kinds on a computer
+and a phone. It is a list of blocks (logo, title, texts, content, button, lines, footer) with their
 alignment, size and background, plus the colors, font and corners. The Goliatt logo, the content and
 why the email was sent can't be taken out. Text colors are worked out from each background so they
-can be read, and the logo turns white on dark ones.
+can be read, and the logo turns white on dark ones. Emails about accounts keep their own button ("Sign
+in", "Choose a new password") and always have its address in the text.
 
 **Design with AI** changes the template as asked ("a dark blue header with the logo in the center"),
 with the key and model of the chat. Claude hands back a design, never HTML, and nothing is saved until

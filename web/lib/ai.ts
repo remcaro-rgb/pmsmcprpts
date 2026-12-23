@@ -63,16 +63,18 @@ export type ApiCallsPage = {
   cost: number;
   users: string[];
   hotels: string[];
+  models: string[];
+  efforts: string[];
 };
 
-export const CALL_COLUMNS = ["user", "hotel", "request", "failed", "reply", "started", "finished", "seconds", "tokens", "cost"] as const;
+export const CALL_COLUMNS = ["user", "hotel", "request", "failed", "reply", "model", "started", "finished", "seconds", "tokens", "cost"] as const;
 export type CallColumn = (typeof CALL_COLUMNS)[number];
 /** The columns whose first click sorts A to Z; the others start with the latest or the largest. */
-const TEXT_COLUMNS: readonly CallColumn[] = ["user", "hotel", "request", "reply"];
+const TEXT_COLUMNS: readonly CallColumn[] = ["user", "hotel", "request", "reply", "model"];
 
 export const NO_HOTEL = "-"; // the hotel filter's choice for calls without a hotel picked
 export const NO_FILTERS = {
-  user: "", hotel: "", request: "", reply: "", failed: "",
+  user: "", hotel: "", request: "", reply: "", failed: "", model: "", effort: "",
   started_from: "", started_to: "", finished_from: "", finished_to: "",
   seconds_min: "", seconds_max: "", tokens_min: "", tokens_max: "", cost_min: "", cost_max: "",
 };
@@ -89,7 +91,7 @@ export const plain = (markdown: string) => markdown.replace(/\*\*|`|^#{1,6} /gm,
 
 /** How many columns are filtered. */
 export function filterCount(filters: CallFilters): number {
-  const used = Object.entries(filters).filter(([, value]) => value.trim()).map(([name]) => name.replace(/_(from|to|min|max)$/, ""));
+  const used = Object.entries(filters).filter(([, value]) => value.trim()).map(([name]) => name.replace(/_(from|to|min|max)$/, "").replace("effort", "model"));
   return new Set(used).size;
 }
 

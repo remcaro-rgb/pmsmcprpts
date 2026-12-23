@@ -162,7 +162,7 @@ async def test_admin_api(caplog):
     async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://test") as http:
         try:
             await http.post("/api/admin/users", headers=as_admin, json={
-                "name": "Ann", "email": f"ann-{tag}@agent.test", "password": "ann-password-1"})
+                "name": "Ann", "email": f"ann-{tag}@agent.test"})
             # Administrators only, the key above all.
             for who in ({}, {"x-pms-user": f"ann-{tag}@agent.test"}):
                 assert (await http.get("/api/admin/ai", headers=who)).status_code == 403

@@ -5,7 +5,9 @@ export type BlockType = "logo" | "title" | "text" | "content" | "button" | "divi
 export type Align = "left" | "center" | "right";
 export type Size = "small" | "medium" | "large";
 export type LogoStyle = "both" | "wordmark" | "icon";
-export type MailKind = "daily" | "task";
+export type MailKind =
+  | "daily" | "task"
+  | "welcome" | "password_link" | "password_reset" | "password_changed" | "2fa_on" | "2fa_off" | "2fa_reset"; // about accounts
 
 export type MailBlock = {
   type: BlockType;

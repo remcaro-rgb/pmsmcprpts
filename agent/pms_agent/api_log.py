@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS api_calls (
 CREATE INDEX IF NOT EXISTS api_calls_started ON api_calls (started);
 CREATE INDEX IF NOT EXISTS api_calls_owner ON api_calls (owner);
 CREATE INDEX IF NOT EXISTS api_calls_hotel ON api_calls (hotel);
+CREATE INDEX IF NOT EXISTS api_calls_model ON api_calls (model, effort);
 """
 
 
@@ -166,10 +167,13 @@ class Call:
 
 
 TOKENS = " + ".join(USAGE_FIELDS)
+# From the lowest to the highest, not from A to Z.
+EFFORT_RANK = "CASE effort WHEN 'low' THEN 1 WHEN 'medium' THEN 2 WHEN 'high' THEN 3 WHEN 'xhigh' THEN 4 WHEN 'max' THEN 5 ELSE 0 END"
 # Texts are sorted by how they start, ignoring case and accents.
 SORTS = {
     "user": "owner", "hotel": "hotel", "request": f"substr(request_words, 1, {PREVIEW_CHARS})", "failed": "error <> ''",
-    "reply": f"substr(reply_words, 1, {PREVIEW_CHARS})", "started": "started", "finished": "finished",
+    "reply": f"substr(reply_words, 1, {PREVIEW_CHARS})", "model": f"model || ' ' || {EFFORT_RANK}",
+    "started": "started", "finished": "finished",
     "seconds": "finished - started", "tokens": TOKENS, "cost": "cost",
 }
 
@@ -185,6 +189,8 @@ class CallQuery(BaseModel):
     request: str | None = Field(default=None, max_length=200)  # text in it
     reply: str | None = Field(default=None, max_length=200)
     failed: bool | None = None
+    model: str | None = Field(default=None, max_length=100)
+    effort: str | None = Field(default=None, max_length=20)
     started_from: datetime | None = None
     started_to: datetime | None = None  # not included
     finished_from: datetime | None = None
@@ -212,6 +218,8 @@ class CallQuery(BaseModel):
 
         add("owner = ?", self.user)
         add("hotel = ?", self.hotel)
+        add("model = ?", self.model)
+        add("effort = ?", self.effort)
         add("instr(request_words, ?) > 0", fold(self.request.strip()) if self.request and self.request.strip() else None)
         add("instr(reply_words, ?) > 0", fold(self.reply.strip()) if self.reply and self.reply.strip() else None)
         add("(error <> '') = ?", None if self.failed is None else int(self.failed))
@@ -293,9 +301,12 @@ class ApiLog:
                 f"SELECT {', '.join(self.COLUMNS)}, substr(request, 1, {PREVIEW_CHARS}), substr(reply, 1, {PREVIEW_CHARS})"
                 f" FROM api_calls WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
                 (*args, q.size, (q.page - 1) * q.size)).fetchall()
-            users, hotels = ([r[0] for r in db.execute(f"SELECT DISTINCT {c} FROM api_calls WHERE {c} <> '' ORDER BY {c}")]
-                             for c in ("owner", "hotel"))
-        return {"calls": [self._call(r) for r in rows], "total": total, "cost": spent, "users": users, "hotels": hotels}
+            # What the log has, for the filters to choose from.
+            users, hotels, models, efforts = (
+                [r[0] for r in db.execute(f"SELECT DISTINCT {c} FROM api_calls WHERE {c} <> '' ORDER BY {by}")]
+                for c, by in (("owner", "owner"), ("hotel", "hotel"), ("model", "model"), ("effort", EFFORT_RANK)))
+        return {"calls": [self._call(r) for r in rows], "total": total, "cost": spent,
+                "users": users, "hotels": hotels, "models": models, "efforts": efforts}
 
     def get(self, call_id: int) -> dict[str, Any] | None:
         """One call, with the whole question and answer."""

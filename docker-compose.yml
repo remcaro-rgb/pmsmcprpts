@@ -114,6 +114,7 @@ services:
       PMS_TIMEZONE: ${PMS_TIMEZONE:-${FNS_TIMEZONE:-Europe/Madrid}}
       # User accounts (sign-in, admin page); see .env.example.
       PMS_APP_DATABASE_URL: ${PMS_APP_DATABASE_URL:-}
+      WEB_AUTH: ${WEB_AUTH:-}
       # Email, while Resend isn't set up in the Admin page; see .env.example.
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}

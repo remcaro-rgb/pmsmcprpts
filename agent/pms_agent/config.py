@@ -32,6 +32,8 @@ class Settings:
     # The user directory (db/init/05_users.sh), as the pms_app role. When set, the website's users
     # sign in with these accounts, administrators manage them, and chat requires an active user.
     app_database_url: str | None = field(default_factory=lambda: os.environ.get("PMS_APP_DATABASE_URL") or None)
+    # How the website signs people in: "password", or "oidc" for accounts without a password here.
+    web_auth: str = field(default_factory=lambda: (os.environ.get("WEB_AUTH") or "").strip().strip("\"'").strip().lower())
     # Hotels imported from FNSrooms (fns_hotels.py, the Admin page's FNS import): the FNS account of
     # the hotels without their own, and the key their own accounts' passwords are encrypted with
     # (the same in the fns-sync service). That key also encrypts the Claude and Resend API keys saved there.

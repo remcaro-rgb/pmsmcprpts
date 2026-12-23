@@ -28,7 +28,7 @@ ONCE = ("title", "content", "button", "footer")
 
 class Block(BaseModel):
     """One part of the email, top to bottom. `logo` counts only for the logo; `text` for text, button
-    (its label; empty: the usual one) and footer (added above why the email was sent). The content
+    (its label; empty: the usual one; emails about an account keep theirs) and footer (added above why the email was sent). The content
     is always aligned left, in its own sizes."""
     model_config = ConfigDict(extra="forbid")
     type: Literal["logo", "title", "text", "content", "button", "divider", "footer"]
@@ -162,6 +162,7 @@ class Mail:
     button: str
     url: str
     note: str  # why it was sent and how to stop it
+    own_button: bool = False  # it does something of this email's: the design's label doesn't replace it
 
 
 FONTS = {
@@ -206,9 +207,10 @@ def _block(block: Block, mail: Mail, design: Design, colors: Palette) -> str:
     if block.type == "button":
         radius = min(CORNERS[design.corners], 10)
         pad = {"small": "8px 16px", "medium": "11px 20px", "large": "14px 28px"}[block.size]
+        label = mail.button if mail.own_button else block.text.strip() or mail.button
         return (f'<a href="{html.escape(mail.url)}" style="display:inline-block;background:{colors.accent};'
                 f'color:{colors.on_accent};text-decoration:none;font-size:{size}px;font-weight:600;'
-                f'border-radius:{radius}px;padding:{pad}">{html.escape(block.text.strip() or mail.button)}</a>')
+                f'border-radius:{radius}px;padding:{pad}">{html.escape(label)}</a>')
     if block.type == "divider":
         return f'<div style="border-top:1px solid {colors.line};font-size:0;line-height:0">&nbsp;</div>'
     own = f'{rich(block.text.strip(), colors.link)}<br>' if block.text.strip() else ""

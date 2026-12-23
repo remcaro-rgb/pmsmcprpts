@@ -12,10 +12,13 @@ describe("web security remediations", () => {
 
   it("attaches X-Agent-Token when AGENT_SERVICE_TOKEN is configured (SEC-01)", () => {
     process.env.AGENT_SERVICE_TOKEN = "s".repeat(64);
-    const headers = agentHeaders("ann@hotel.example", { "content-type": "application/json" });
+    const from = new Headers({ "x-pms-user": "ann@hotel.example", "x-pms-session": "7.2", cookie: "pms_session=x" });
+    const headers = agentHeaders(from, { "content-type": "application/json" });
     expect(headers[AGENT_TOKEN_HEADER]).toBe("s".repeat(64));
     expect(headers["x-pms-user"]).toBe("ann@hotel.example");
+    expect(headers["x-pms-session"]).toBe("7.2");
     expect(headers["content-type"]).toBe("application/json");
+    expect(headers).not.toHaveProperty("cookie");
   });
 
   it("rejects non-JSON Content-Type and oversized bodies in relay() (SEC-10)", async () => {

@@ -167,7 +167,7 @@ ask_secret CLOUDFLARE_TUNNEL_TOKEN "Cloudflare tunnel token (input hidden)"
 [ -n "$(env_get WEB_SESSION_SECRET)" ] || env_set WEB_SESSION_SECRET "$(secret)"
 [ -n "$(env_get PMS_MCP_SERVICE_TOKEN)" ] || env_set PMS_MCP_SERVICE_TOKEN "$(secret)"
 [ -n "$(env_get AGENT_SERVICE_TOKEN)" ] || env_set AGENT_SERVICE_TOKEN "$(secret)"
-[ -n "$(env_get FNS_SECRET_KEY)" ] || env_set FNS_SECRET_KEY "$(secret)"   # FNS passwords saved per hotel
+[ -n "$(env_get FNS_SECRET_KEY)" ] || env_set FNS_SECRET_KEY "$(secret)"   # FNS passwords saved per hotel, API keys, 2FA
 [ -n "$(env_get WEB_AUTH)" ] || env_set WEB_AUTH password   # sign in with user accounts
 env_set PMS_USER_DIRECTORY true
 env_set WEB_PUBLIC_URL "https://$HOSTNAME_"
@@ -191,7 +191,8 @@ if [ "$SEED" -eq 1 ]; then
 fi
 
 if [ "$fresh_db" -eq 0 ]; then
-  step "Applying idempotent DB security, performance, and sync-role migrations"
+  step "Applying idempotent DB accounts, security, performance, and sync-role migrations"
+  compose exec -T -e PMS_APP_PASSWORD="$(env_get PMS_APP_PASSWORD)" db bash < db/init/05_users.sh
   compose exec -T db psql -v ON_ERROR_STOP=1 -U "${db_user:-pms}" -d "${db_name:-pms}" < db/init/07_security_and_perf.sql
   compose exec -T -e PMS_SYNC_PASSWORD="$(env_get PMS_SYNC_PASSWORD)" db bash < db/init/08_sync_role.sh
 fi
