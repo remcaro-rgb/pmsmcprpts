@@ -6,9 +6,11 @@ import {
   Pressable,
   StyleSheet,
   Text,
+  TextInput,
   View,
   type PressableProps,
   type StyleProp,
+  type TextInputProps,
   type TextProps,
   type ViewStyle,
 } from "react-native";
@@ -82,12 +84,13 @@ export function Button({
 }: Omit<PressableProps, "style"> & {
   label: string;
   icon?: IconName;
-  kind?: "main" | "plain" | "danger";
+  kind?: "main" | "plain" | "danger" | "soft" | "bare";
   busy?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
   const c = useColors();
-  const color = kind === "main" ? c.onAccent : kind === "danger" ? c.bad : c.text;
+  const color = { main: c.onAccent, plain: c.text, danger: c.bad, soft: c.accentText, bare: c.accentText }[kind];
+  const back = { main: c.accent, plain: c.card, danger: c.card, soft: c.accentSoft, bare: undefined }[kind];
   return (
     <Tap
       accessibilityLabel={label}
@@ -96,7 +99,8 @@ export function Button({
       {...props}
       style={[
         styles.button,
-        kind === "main" ? { backgroundColor: c.accent } : { borderWidth: 1, borderColor: c.border, backgroundColor: c.card },
+        { backgroundColor: back },
+        (kind === "plain" || kind === "danger") && { borderWidth: 1, borderColor: c.border },
         style,
       ]}
     >
@@ -147,6 +151,57 @@ export function TextAction({ label, danger = false, ...props }: { label: string;
 export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
   const c = useColors();
   return <View style={[styles.card, { backgroundColor: c.card, borderColor: c.border }, style]}>{children}</View>;
+}
+
+/** A few words on a colour that says how things are. */
+export function Badge({ label, color = "plain" }: { label: string; color?: "plain" | "good" | "bad" | "warn" | "accent" }) {
+  const c = useColors();
+  const [text, back] = {
+    plain: [c.soft, c.muted],
+    good: [c.good, c.goodSoft],
+    bad: [c.bad, c.badSoft],
+    warn: [c.warn, c.warnSoft],
+    accent: [c.accentText, c.accentSoft],
+  }[color];
+  return (
+    <View style={[styles.badge, { backgroundColor: back }]}>
+      <T size="tiny" bold color={text}>
+        {label}
+      </T>
+    </View>
+  );
+}
+
+/** What a field is called, the field, and what's wrong with it or good to know. */
+export function Field({ label, hint, problem, children }: { label?: string; hint?: string; problem?: string | false; children: ReactNode }) {
+  const c = useColors();
+  return (
+    <View style={styles.field}>
+      {!!label && (
+        <T size="small" bold>
+          {label}
+        </T>
+      )}
+      {children}
+      {!!(problem || hint) && (
+        <T size="tiny" soft={!problem} color={problem ? c.bad : undefined} accessibilityLiveRegion="polite">
+          {problem || hint}
+        </T>
+      )}
+    </View>
+  );
+}
+
+/** A box to type in. */
+export function Input({ style, ...props }: TextInputProps) {
+  const c = useColors();
+  return (
+    <TextInput
+      placeholderTextColor={c.faint}
+      {...props}
+      style={[styles.input, { color: c.text, backgroundColor: c.card, borderColor: c.control }, props.multiline && styles.long, style]}
+    />
+  );
 }
 
 /** One line of a list: a title, what's under it, and what's at its end. */
@@ -221,6 +276,10 @@ const styles = StyleSheet.create({
   textAction: { paddingHorizontal: 10, justifyContent: "center" },
   icon: { minWidth: TAP, alignItems: "center", justifyContent: "center", borderRadius: 12 },
   card: { borderWidth: 1, borderRadius: 18, borderCurve: "continuous" },
+  badge: { alignSelf: "flex-start", borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2 },
+  field: { gap: 8 },
+  input: { borderWidth: 1, borderRadius: 12, borderCurve: "continuous", fontSize: 16, minHeight: 46, paddingHorizontal: 12, paddingVertical: 10 },
+  long: { minHeight: 110, textAlignVertical: "top" },
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10 },
   problem: { flexDirection: "row", alignItems: "center", gap: 8, borderWidth: 1, borderRadius: 12, paddingLeft: 12, paddingRight: 4, paddingVertical: 4, minHeight: TAP },
   again: { paddingHorizontal: 12, justifyContent: "center" },

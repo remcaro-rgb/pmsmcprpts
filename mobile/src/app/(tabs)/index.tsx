@@ -1,18 +1,19 @@
 import { useRouter } from "expo-router";
 import { useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, View } from "react-native";
-import { kpiTiles, longDate, mediumDate, stamp, type HotelOverview, type KpiTile, type Recommendation } from "@web/home";
+import { kpiTiles, longDate, mediumDate, stamp, type HotelOverview } from "@web/home";
 import type { StarterCategory } from "@web/i18n";
 import { About } from "@/components/About";
 import { useAsking } from "@/components/Asking";
 import { Icon, Wordmark } from "@/components/Icon";
-import { Sparkline } from "@/components/Sparkline";
-import { Button, Card, IconButton, Problem, T, Tap } from "@/components/ui";
+import { Recommended } from "@/components/Recommended";
+import { Tile } from "@/components/Tile";
+import { Button, IconButton, Problem, T, Tap } from "@/components/ui";
 import { useHotels } from "@/lib/hotels";
 import { useTabInsets } from "@/lib/insets";
 import { useSession } from "@/lib/session";
 import { useSettings, useTexts } from "@/lib/settings";
-import { useColors, type Colors } from "@/lib/theme";
+import { useColors } from "@/lib/theme";
 import { useRecommendations } from "@/lib/useRecommendations";
 
 export default function Home() {
@@ -96,37 +97,25 @@ export default function Home() {
   );
 }
 
-const tone = (c: Colors, of: KpiTile["tone"]) => (of === "up" ? c.good : of === "down" ? c.bad : c.soft);
-
 function Figures({ hotel, stale, onAsk }: { hotel: HotelOverview; stale: boolean; onAsk: (q: string) => void }) {
   const { t, locale } = useSettings();
-  const c = useColors();
   const tiles = kpiTiles(hotel, t, locale);
   // In pairs, with the wide one on its own at the end.
   const ordered = [...tiles.filter((k) => !k.wide), ...tiles.filter((k) => k.wide)];
   return (
     <View style={[styles.grid, stale && styles.stale]} accessibilityLabel={t.kpis} accessibilityState={{ busy: stale }} testID="kpis">
       {ordered.map((k) => (
-        <Tap
+        <Tile
           key={k.key}
+          label={k.label}
+          value={k.value}
+          note={k.sub ?? undefined}
+          tone={k.tone}
+          series={k.series}
+          hint={k.ask}
           onPress={() => onAsk(k.ask)}
-          accessibilityLabel={`${k.label}: ${k.value}${k.sub ? `, ${k.sub}` : ""}`}
-          accessibilityHint={k.ask}
-          style={[styles.tile, k.wide && styles.wide, { backgroundColor: c.card, borderColor: c.border }]}
-        >
-          <T size="tiny" bold soft numberOfLines={2}>
-            {k.label}
-          </T>
-          <T style={styles.value} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
-            {k.value}
-          </T>
-          {k.sub && (
-            <T size="tiny" bold color={tone(c, k.tone)}>
-              {k.sub}
-            </T>
-          )}
-          {k.series && <Sparkline values={k.series} color={tone(c, k.tone)} />}
-        </Tap>
+          style={[styles.tile, k.wide && styles.wide]}
+        />
       ))}
     </View>
   );
@@ -138,7 +127,7 @@ function Skeleton() {
   return (
     <View style={styles.grid} accessibilityLabel={t.loading} accessibilityRole="progressbar">
       {[0, 1, 2, 3, 4, 5].map((i) => (
-        <View key={i} style={[styles.tile, { backgroundColor: c.muted, borderColor: c.muted }]} />
+        <View key={i} style={[styles.tile, styles.blank, { backgroundColor: c.muted }]} />
       ))}
     </View>
   );
@@ -155,11 +144,6 @@ function Recommendations({
   const t = useTexts();
   const c = useColors();
   const { menu } = useAsking();
-  const impact: Record<Recommendation["kind"], [string, string]> = {
-    money: [c.good, c.goodSoft],
-    risk: [c.warn, c.warnSoft],
-    info: [c.soft, c.muted],
-  };
   return (
     <View style={styles.section} testID="recommendations">
       <View style={styles.titleLine}>
@@ -179,46 +163,22 @@ function Recommendations({
           {t.recommendationsLoading}
         </T>
       )}
-      {day?.recommendations.map((r, i) => {
-        const [text, back] = impact[r.kind] ?? impact.info;
-        return (
-          <Card key={r.ref} style={[styles.recommendation, r.done && styles.stale]}>
-            <T bold style={r.done && styles.struck}>
-              {r.title}
-            </T>
-            {r.impact ? (
-              <View style={[styles.impact, { backgroundColor: back }]}>
-                <T size="tiny" bold color={text}>
-                  {r.impact}
-                </T>
-              </View>
-            ) : null}
-            <T size="small" soft>
-              {r.detail}
-            </T>
-            <View style={styles.recommendationActions}>
-              <Tap onPress={() => onAsk(r.question || r.title)} style={[styles.see, { backgroundColor: c.accentSoft }]}>
-                <T size="small" bold color={c.accentText}>
-                  {t.recommendationAsk}
-                </T>
-              </Tap>
-              <View style={styles.fill} />
-              <IconButton icon="check" label={r.done ? t.markedDone : t.markDone} selected={r.done} onPress={() => toggleDone(i)} />
-              <IconButton
-                icon={r.feedback ?? "more"}
-                label={t.rateThis}
-                selected={!!r.feedback}
-                onPress={() =>
-                  menu(t.rateThis, [
-                    { label: t.useful, icon: "up", run: () => vote(i, "up") },
-                    { label: t.notUseful, icon: "down", run: () => vote(i, "down") },
-                  ])
-                }
-              />
-            </View>
-          </Card>
-        );
-      })}
+      {day?.recommendations.map((r, i) => (
+        <Recommended key={r.ref} title={r.title} detail={r.detail} impact={r.impact} kind={r.kind} done={r.done} onAsk={() => onAsk(r.question || r.title)}>
+          <IconButton icon="check" label={r.done ? t.markedDone : t.markDone} selected={r.done} onPress={() => toggleDone(i)} />
+          <IconButton
+            icon={r.feedback ?? "more"}
+            label={t.rateThis}
+            selected={!!r.feedback}
+            onPress={() =>
+              menu(t.rateThis, [
+                { label: t.useful, icon: "up", run: () => vote(i, "up") },
+                { label: t.notUseful, icon: "down", run: () => vote(i, "down") },
+              ])
+            }
+          />
+        </Recommended>
+      ))}
     </View>
   );
 }
@@ -271,17 +231,12 @@ const styles = StyleSheet.create({
   gapSmall: { gap: 2 },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
   stale: { opacity: 0.6 },
-  tile: { flexGrow: 1, flexBasis: "46%", minHeight: 112, borderWidth: 1, borderRadius: 18, borderCurve: "continuous", padding: 12, gap: 3 },
+  tile: { flexGrow: 1, flexBasis: "46%", minHeight: 112 },
+  blank: { borderRadius: 18 },
   wide: { flexBasis: "100%" },
-  value: { fontSize: 21, lineHeight: 27, fontWeight: "700", letterSpacing: -0.4, fontVariant: ["tabular-nums"] },
   section: { gap: 10, marginTop: 8 },
   titleLine: { flexDirection: "row", alignItems: "center", gap: 8 },
   ai: { borderWidth: 1, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1 },
-  recommendation: { padding: 14, paddingBottom: 6, gap: 6 },
-  struck: { textDecorationLine: "line-through" },
-  impact: { alignSelf: "flex-start", borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2 },
-  recommendationActions: { flexDirection: "row", alignItems: "center" },
-  see: { borderRadius: 12, paddingHorizontal: 14, justifyContent: "center", minHeight: 36, marginVertical: 4 },
   bleed: { marginHorizontal: -16, flexGrow: 0 },
   topics: { paddingHorizontal: 16, gap: 8 },
   topic: { borderWidth: 1, borderRadius: 22, paddingHorizontal: 14, justifyContent: "center" },

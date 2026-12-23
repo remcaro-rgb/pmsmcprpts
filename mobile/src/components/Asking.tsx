@@ -2,7 +2,7 @@
 // and short notices. The iPhone's own list and alerts where it has them.
 
 import { createContext, use, useMemo, useRef, useState, type ReactNode } from "react";
-import { AccessibilityInfo, ActionSheetIOS, Alert, Modal, Platform, Pressable, StyleSheet, TextInput, View } from "react-native";
+import { AccessibilityInfo, ActionSheetIOS, Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, TextInput, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTexts } from "@/lib/settings";
@@ -99,20 +99,22 @@ export function AskingProvider({ children }: { children: ReactNode }) {
                 {menu.title}
               </T>
             )}
-            {menu?.actions.map((a) => (
-              <Tap
-                key={a.label}
-                accessibilityRole="menuitem"
-                style={styles.action}
-                onPress={() => {
-                  setMenu(null);
-                  a.run();
-                }}
-              >
-                {a.icon && <Icon name={a.icon} color={a.danger ? c.bad : c.soft} size={20} />}
-                <T color={a.danger ? c.bad : undefined}>{a.label}</T>
-              </Tap>
-            ))}
+            <ScrollView>
+              {menu?.actions.map((a) => (
+                <Tap
+                  key={a.label}
+                  accessibilityRole="menuitem"
+                  style={styles.action}
+                  onPress={() => {
+                    setMenu(null);
+                    a.run();
+                  }}
+                >
+                  {a.icon ? <Icon name={a.icon} color={a.danger ? c.bad : c.soft} size={20} /> : menu.actions.some((o) => o.icon) && <View style={styles.noIcon} />}
+                  <T color={a.danger ? c.bad : undefined}>{a.label}</T>
+                </Tap>
+              ))}
+            </ScrollView>
           </View>
         </Pressable>
       </Modal>
@@ -168,9 +170,10 @@ const styles = StyleSheet.create({
   shade: { flex: 1, backgroundColor: "rgba(0,0,0,0.45)" },
   bottom: { justifyContent: "flex-end" },
   middle: { justifyContent: "center", padding: 24 },
-  sheet: { borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingTop: 12 },
+  sheet: { maxHeight: "75%", borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingTop: 12 },
   sheetTitle: { paddingHorizontal: 20, paddingVertical: 8 },
   action: { flexDirection: "row", alignItems: "center", gap: 14, minHeight: 52, paddingHorizontal: 20 },
+  noIcon: { width: 20 },
   dialog: { borderRadius: 24, borderCurve: "continuous", padding: 20, gap: 14 },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 10, fontSize: 16 },
   long: { minHeight: 110, textAlignVertical: "top" },

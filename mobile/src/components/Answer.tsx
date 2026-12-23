@@ -7,6 +7,7 @@ import {
   fileKind,
   fileOf,
   formatSize,
+  isShown,
   isTableResult,
   splitSuggestions,
   type AssistantMessage,
@@ -22,6 +23,7 @@ import { useColors } from "@/lib/theme";
 import { useAsking } from "./Asking";
 import { Chart } from "./Chart";
 import { Icon } from "./Icon";
+import { Interface } from "./Interface";
 import { Markdown } from "./Markdown";
 import { Card, IconButton, Problem, T, Tap, TextAction } from "./ui";
 
@@ -217,7 +219,7 @@ export const Answer = memo(function Answer({ message, last, askedFor, usage, had
   let document: FileInfo | undefined; // the last one this answer made
   let scheduled = false; // it's about a task already
 
-  // Its text, charts and files, in order.
+  // Its text, charts, interfaces and files, in order.
   const content = message.parts.map((part, i) => {
     if (part.kind === "thinking") return null;
     if (part.kind === "text") {
@@ -225,7 +227,7 @@ export const Answer = memo(function Answer({ message, last, askedFor, usage, had
       if (split.suggestions.length) suggestions = split.suggestions;
       return split.text ? <Markdown key={i} text={split.text} /> : null;
     }
-    // Interactive interfaces are drawn on the website only, for now: the text beside one stands alone.
+    if (part.kind === "interface") return isShown(part, message) ? <Interface key={part.id} content={part.content} onAsk={onAsk} /> : null;
     if (part.kind !== "tool" || part.status !== "done") return null;
     const chart = chartOf(part.result);
     const file = fileOf(part.result);

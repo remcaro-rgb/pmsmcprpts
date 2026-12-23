@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { ScrollView, StyleSheet, View } from "react-native";
+import { StyleSheet, View } from "react-native";
 import { chartOf, type ChartPayload, type FileInfo, type LegacyChart } from "@web/chat";
 import { shareFile } from "@/lib/files";
 import { useTexts } from "@/lib/settings";
 import { useColors, useDark } from "@/lib/theme";
 import { useAsking } from "./Asking";
+import { FiguresTable } from "./FiguresTable";
 import { Icon, type IconName } from "./Icon";
 import { T, Tap } from "./ui";
 import VegaChart from "./VegaChart";
@@ -69,33 +70,12 @@ export function Chart({ chart, file }: { chart: NonNullable<ReturnType<typeof ch
           </Tap>
         )}
       </View>
-      {vega && data && <DataTable table={vega.table} />}
+      {vega && data && <FiguresTable table={vega.table} />}
     </View>
   );
 }
 
 const isVega = (chart: ChartPayload | LegacyChart): chart is ChartPayload => "kind" in chart;
-
-/** The figures behind a chart: columns as wide as their content, scrolling sideways. */
-function DataTable({ table }: { table: ChartPayload["table"] }) {
-  const c = useColors();
-  return (
-    <ScrollView horizontal style={{ borderTopWidth: 1, borderTopColor: c.border }}>
-      {table.columns.map((name, i) => (
-        <View key={i} style={{ alignItems: table.numeric[i] ? "flex-end" : "flex-start" }}>
-          <T size="small" bold soft numberOfLines={1} style={styles.cell}>
-            {name}
-          </T>
-          {table.rows.map((row, r) => (
-            <T key={r} size="small" numberOfLines={1} style={[styles.cell, styles.number]}>
-              {row[i]}
-            </T>
-          ))}
-        </View>
-      ))}
-    </ScrollView>
-  );
-}
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
@@ -105,6 +85,4 @@ const styles = StyleSheet.create({
   bar: { flexDirection: "row", alignItems: "center", borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 6 },
   type: { minWidth: 44, minHeight: 34, marginVertical: 5, alignItems: "center", justifyContent: "center", borderRadius: 10 },
   link: { paddingHorizontal: 10, justifyContent: "center" },
-  cell: { paddingHorizontal: 12, paddingVertical: 6 },
-  number: { fontVariant: ["tabular-nums"] },
 });

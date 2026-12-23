@@ -1,12 +1,13 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef } from "react";
-import { AccessibilityInfo, ScrollView, StyleSheet, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from "react-native";
+import { AccessibilityInfo, ScrollView, StyleSheet, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from "react-native";
 import { KeyboardAvoidingView, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AssistantMessage, UserMessage } from "@web/chat";
 import type { Period } from "@web/home";
 import { About } from "@/components/About";
 import { Answer } from "@/components/Answer";
+import { useAsking } from "@/components/Asking";
 import { Composer } from "@/components/Composer";
 import { Icon } from "@/components/Icon";
 import { column, IconButton, Loading, Problem, T } from "@/components/ui";
@@ -29,6 +30,7 @@ export default function Chat() {
   const { me } = useSession();
   const { hotels, hotel, period } = useHotels();
   const reports = useReports();
+  const { notice } = useAsking();
   const chat = useChat(id ?? null);
   const { messages, busy } = chat;
   const list = useRef<ScrollViewInstance>(null);
@@ -57,9 +59,23 @@ export default function Chat() {
   const follow = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
     following.current = contentSize.height - layoutMeasurement.height - contentOffset.y < NEAR_END;
   };
+  // The keyboard has just taken part of the screen: the field of an answer being typed in stays above it.
+  const toField = (height: number) => {
+    const inside = list.current?.getInnerViewRef();
+    if (!inside) return;
+    TextInput.State.currentlyFocusedInput()?.measureLayout(
+      inside,
+      (_x, y, _width, fieldHeight) => {
+        following.current = false;
+        list.current?.scrollTo({ y: Math.max(0, y + fieldHeight + 16 - height), animated: false });
+      },
+      () => {}, // it's the box to ask, below the conversation
+    );
+  };
   const askedFor = (m: AssistantMessage) =>
     m.asked && t.askedFor(hotels?.find((h) => h.hotel_code === m.asked?.hotel)?.name ?? m.asked.hotel ?? t.hotel, t.periods[m.asked.period as Period]);
   const send: Parameters<typeof Composer>[0]["onSend"] = (text, files) => {
+    if (busy) return notice(t.progressWriting); // a button of an earlier answer: one question at a time
     following.current = true;
     chat.ask(text, asked, { files });
   };
@@ -85,7 +101,10 @@ export default function Chat() {
         onScrollEndDrag={follow}
         onMomentumScrollEnd={follow}
         onContentSizeChange={toEnd}
-        onLayout={toEnd}
+        onLayout={({ nativeEvent }) => {
+          toEnd();
+          toField(nativeEvent.layout.height);
+        }}
       >
         {chat.loading && <Loading label={t.loading} />}
         {chat.failed && <Problem text={chat.failed} again={t.retry} onAgain={chat.reload} />}

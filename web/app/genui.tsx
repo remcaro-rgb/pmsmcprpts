@@ -13,8 +13,7 @@ import RecommendationItem from "@/components/RecommendationItem";
 import StatTileView from "@/components/StatTile";
 import { GENUI_ID, catalog, type DataTableProps, type HotelPickerProps, type RecommendationCardProps, type StatTileProps } from "@/lib/genui-catalog";
 import { chartPayload, type ChartProps } from "@/lib/genui-chart";
-import { mediumDate, money } from "@/lib/home";
-import { formatNumber, type Locale } from "@/lib/i18n";
+import { tableFigures } from "@/lib/genui-table";
 
 type Click = (args: Record<string, never>) => unknown;
 
@@ -26,31 +25,15 @@ function StatTile({ onSelect, ...props }: StatTileProps & { onSelect?: Click }) 
   );
 }
 
-function cell(value: string | number | null | undefined, format: DataTableProps["columns"][number]["format"], currency: string, locale: Locale): string {
-  if (value === null || value === undefined) return "–";
-  if (format === "date" && typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return mediumDate(value, locale);
-  if (typeof value !== "number") return value;
-  if (format === "money") return money(value, currency, locale, Infinity);
-  if (format === "percent") return `${formatNumber(value * 100, locale, 1)}%`;
-  return formatNumber(value, locale, 2);
-}
-
-function DataTable({ title, columns, rows, currency = "EUR" }: DataTableProps) {
+function DataTable({ title, ...table }: DataTableProps) {
   const { locale } = useI18n();
-  const numeric = columns.map((c) => c.format !== "text" && c.format !== "date" && rows.some((r) => typeof r[c.key] === "number"));
   return (
     <figure
       {...useGenerativeUIAccessibility()}
       className="w-full min-w-0 overflow-hidden rounded-xl border border-stone-200 bg-white text-stone-900 dark:border-stone-800 dark:bg-stone-900 dark:text-stone-100"
     >
       {title && <figcaption className="px-3 py-2 text-sm font-semibold">{title}</figcaption>}
-      <FiguresTable
-        table={{
-          columns: columns.map((c) => c.label),
-          rows: rows.map((r) => columns.map((c) => cell(r[c.key], c.format, /^[a-z]{3}$/i.test(currency) ? currency : "EUR", locale))),
-          numeric,
-        }}
-      />
+      <FiguresTable table={tableFigures(table, locale)} />
     </figure>
   );
 }

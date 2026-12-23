@@ -3,8 +3,8 @@ import { Linking, StyleSheet } from "react-native";
 import { EnrichedMarkdownText, type MarkdownStyle } from "react-native-enriched-markdown";
 import { useColors, type Colors } from "@/lib/theme";
 
-function markdownStyle(c: Colors): MarkdownStyle {
-  const text = { fontSize: 16, lineHeight: 25, color: c.text, marginBottom: 12 };
+function markdownStyle(c: Colors, fontSize: number, color: string): MarkdownStyle {
+  const text = { fontSize, lineHeight: Math.round(fontSize * 1.55), color, marginBottom: 12 };
   const heading = { color: c.text, fontWeight: "600", marginTop: 8, marginBottom: 8 };
   return {
     paragraph: text,
@@ -26,9 +26,9 @@ function markdownStyle(c: Colors): MarkdownStyle {
 }
 
 /** An answer's text as native text: it can be selected and follows the phone's text size. */
-export function Markdown({ text }: { text: string }) {
+export function Markdown({ text, size = 16, color }: { text: string; size?: number; color?: string }) {
   const c = useColors();
-  const style = useMemo(() => markdownStyle(c), [c]);
+  const style = useMemo(() => markdownStyle(c, size, color ?? c.text), [c, size, color]);
   return (
     <EnrichedMarkdownText
       markdown={withoutImages(text)}

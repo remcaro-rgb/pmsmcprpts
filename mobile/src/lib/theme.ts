@@ -6,6 +6,8 @@ const light = {
   card: "#ffffff",
   muted: "#f5f5f4", // chips, the question's bubble
   border: "#e7e5e4",
+  control: "#d6d3d1", // the outline of something to fill in
+  raised: "#ffffff", // the chosen one of a few, on muted
   text: "#1c1917",
   soft: "#57534e",
   faint: "#78716c",
@@ -29,6 +31,8 @@ const dark: typeof light = {
   card: "#1c1917",
   muted: "#292524",
   border: "#292524",
+  control: "#44403c",
+  raised: "#44403c",
   text: "#f5f5f4",
   soft: "#a8a29e",
   faint: "#a8a29e",
