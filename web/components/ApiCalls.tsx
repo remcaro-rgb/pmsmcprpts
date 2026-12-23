@@ -234,6 +234,18 @@ function Filters({ filters, page, onChange }: { filters: CallFilters; page: ApiC
       </Labelled>
       <Labelled text={names.request}><input type="search" maxLength={200} placeholder={t.callsContains} {...props("request")} /></Labelled>
       <Labelled text={names.reply}><input type="search" maxLength={200} placeholder={t.callsContains} {...props("reply")} /></Labelled>
+      <Labelled text={t.aiModel}>
+        <select {...props("model")}>
+          <option value="">{t.callsAny}</option>
+          {page?.models.map((m) => <option key={m} value={m}>{modelName(m)}</option>)}
+        </select>
+      </Labelled>
+      <Labelled text={t.aiEffort}>
+        <select {...props("effort")}>
+          <option value="">{t.callsAny}</option>
+          {page?.efforts.map((e) => <option key={e}>{e}</option>)}
+        </select>
+      </Labelled>
       {range("started")}
       {range("finished")}
       {between("seconds")}
@@ -275,6 +287,11 @@ function Line({ call, open, onToggle }: { call: ApiCall; open: boolean; onToggle
       ? <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-800 dark:bg-red-950 dark:text-red-200">{t.callsYes}</span>
       : t.callsNo,
     reply: <span className={`line-clamp-2 wrap-anywhere ${call.failed ? "text-red-800 dark:text-red-300" : ""}`}>{call.error || plain(call.reply)}</span>,
+    model: (
+      <>
+        <span className="wrap-anywhere">{modelName(call.model)}</span> <span className={`md:block ${muted}`}>{call.effort}</span>
+      </>
+    ),
     started: when(call.started),
     finished: when(call.finished),
     seconds: secs(call.seconds, locale),
@@ -282,7 +299,7 @@ function Line({ call, open, onToggle }: { call: ApiCall; open: boolean; onToggle
     cost: call.cost === null ? <span title={t.callsNoPrice}>—</span> : usd(call.cost, locale),
   };
   const width: Partial<Record<CallColumn, string>> = {
-    user: "md:max-w-48", hotel: "md:min-w-24", request: "md:min-w-48 md:max-w-80", reply: "md:min-w-48 md:max-w-96",
+    user: "md:max-w-48", hotel: "md:min-w-24", request: "md:min-w-40 md:max-w-80", reply: "md:min-w-40 md:max-w-96",
   };
   return (
     <>

@@ -408,6 +408,7 @@ test("administrators test the AI settings and look up every call to Claude in th
   await expect(result).toContainText("Opus 5.6 claude-opus-5-6");
   await expect(result).toContainText("Confirmed: model claude-opus-5-6 at high effort.");
   await expect(calls.first()).toContainText("Confirmed: model claude-opus-5-6 at high effort.");
+  await expect(calls.first().getByRole("cell", { name: "Opus 5.6 high" })).toBeVisible();
   await panel.getByRole("button", { name: "Discard" }).click();
   await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
 
@@ -431,6 +432,13 @@ test("administrators test the AI settings and look up every call to Claude in th
   await log.getByRole("combobox", { name: "User" }).selectOption(ACCOUNTS_ADMIN.email);
   await log.getByRole("spinbutton", { name: "Tokens, minimum" }).fill("13560");
   await expect(log.getByRole("button", { name: "Filters (3)" })).toBeVisible();
+
+  // The model and the effort have a filter each, and count as the one column they are.
+  await log.getByRole("combobox", { name: "Model" }).selectOption("Opus 5.6");
+  await expect(log).toContainText("No calls match these filters.");
+  await log.getByRole("combobox", { name: "Model" }).selectOption("Sonnet 5.5");
+  await log.getByRole("combobox", { name: "Effort" }).selectOption("medium");
+  await expect(log.getByRole("button", { name: "Filters (4)" })).toBeVisible();
 
   // The question took two requests, added up; opening it shows them and the whole answer.
   await expect(calls).toHaveCount(1);
