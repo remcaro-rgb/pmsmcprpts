@@ -12,7 +12,7 @@ appId: co.goliatt.app
 - extendedWaitUntil:
     visible:
       id: "message"
-    timeout: 10000
+    timeout: 30000
 - inputText: "how are we doing"
 - tapOn:
     id: "send"

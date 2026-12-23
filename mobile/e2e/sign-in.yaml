@@ -1,23 +1,16 @@
-# A fresh start, signed in, at the home screen.
+# From the sign-in screen to the first-time notice.
 appId: co.goliatt.app
 ---
-- launchApp:
-    clearState: true
-- extendedWaitUntil:
-    visible:
-      id: "login"
-    timeout: 90000
 - tapOn:
     id: "login"
 - inputText: "admin@accounts.test"
-- tapOn:
-    id: "password"
+- pressKey: Enter
 - inputText: "admin-password-e2e"
 - pressKey: Enter
 - extendedWaitUntil:
     visible:
       id: "agree"
-    timeout: 20000
+    timeout: 60000
 - runFlow:
     when:
       visible: "Not Now"

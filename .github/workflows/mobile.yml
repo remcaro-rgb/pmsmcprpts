@@ -31,6 +31,9 @@ env:
   EXPO_NO_TELEMETRY: "1"
   MAESTRO_CLI_NO_ANALYTICS: "1"
   MAESTRO_VERSION: 2.14.0
+  MAESTRO_DRIVER_STARTUP_TIMEOUT: "300000"
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
 
 jobs:
   check:
@@ -82,23 +85,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # Its first start keeps the machine busy for minutes: done by the time the app is built.
-      - name: Start the simulator
-        if: matrix.platform == 'ios'
-        run: |
-          PHONE=$(xcrun simctl create goliatt "iPhone 17")
-          xcrun simctl boot "$PHONE"
-          echo "PHONE=$PHONE" >> "$GITHUB_ENV"
-
       - name: Start PostgreSQL (iPhone)
         if: matrix.platform == 'ios'
         run: |
+          sudo mdutil -a -i off > /dev/null # no search index of what's built here: the machine is small
           brew install --quiet postgresql@16
           BIN="$(brew --prefix postgresql@16)/bin"
           echo "$BIN" >> "$GITHUB_PATH"
           echo pms > "$RUNNER_TEMP/password"
           "$BIN/initdb" -D "$RUNNER_TEMP/pg" -U pms --pwfile="$RUNNER_TEMP/password" -A scram-sha-256 -E UTF8 > /dev/null
-          "$BIN/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -o "-c shared_buffers=1GB -c jit=off" -w start
+          "$BIN/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -o "-c shared_buffers=512MB -c jit=off" -w start
           "$BIN/createdb" pms
       - name: Start PostgreSQL (Android)
         if: matrix.platform == 'android'
@@ -113,24 +109,36 @@ jobs:
           db/test_database.sh
           cd web && npm ci && npm run build
 
+      # The app is built again only when something in it changed.
+      - uses: actions/cache/restore@v4
+        id: app
+        with:
+          path: out
+          key: app-${{ matrix.platform }}-${{ hashFiles('mobile/**', '!mobile/e2e/**', 'web/lib/**', '.github/workflows/mobile.yml') }}
+
       - name: Install the app's dependencies
+        if: steps.app.outputs.cache-hit != 'true'
         working-directory: mobile
         run: npm ci
 
       # Compiled native code is kept for the next run, also when a later step fails.
+      # Xcode doesn't hand CCACHE_DIR on to the compiler, so on a Mac it's ccache's own folder.
       - name: Install ccache
+        if: steps.app.outputs.cache-hit != 'true'
         run: |
           ${{ matrix.platform == 'ios' && 'brew install --quiet ccache' || 'sudo apt-get install -y --no-install-recommends ccache' }}
-          echo "CCACHE_DIR=$RUNNER_TEMP/ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_DIR=${{ matrix.platform == 'ios' && '$HOME/Library/Caches/ccache' || '$RUNNER_TEMP/ccache' }}" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
+        if: steps.app.outputs.cache-hit != 'true'
         id: compiled
         with:
-          path: ${{ runner.temp }}/ccache
-          key: ccache-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
-          restore-keys: ccache-${{ matrix.platform }}-
+          path: ${{ env.CCACHE_DIR }}
+          key: compiled-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: compiled-${{ matrix.platform }}-
 
       - name: Build the app (iPhone)
-        if: matrix.platform == 'ios'
+        if: matrix.platform == 'ios' && steps.app.outputs.cache-hit != 'true'
         working-directory: mobile
         env:
           USE_CCACHE: "1"
@@ -142,11 +150,11 @@ jobs:
           mkdir -p ../out && ditto -c -k --keepParent build/Build/Products/Release-iphonesimulator/goliatt.app ../out/goliatt.app.zip
 
       - uses: gradle/actions/setup-gradle@v5
-        if: matrix.platform == 'android'
+        if: matrix.platform == 'android' && steps.app.outputs.cache-hit != 'true'
         with:
           cache-read-only: false
       - name: Build the app (Android)
-        if: matrix.platform == 'android'
+        if: matrix.platform == 'android' && steps.app.outputs.cache-hit != 'true'
         working-directory: mobile
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
@@ -157,11 +165,17 @@ jobs:
           mkdir -p ../../out && cp app/build/outputs/apk/release/app-release.apk ../../out/goliatt.apk
 
       - run: ccache --show-stats
+        if: steps.app.outputs.cache-hit != 'true'
       - uses: actions/cache/save@v4
-        if: steps.compiled.outputs.cache-hit != 'true'
+        if: steps.app.outputs.cache-hit != 'true' && steps.compiled.outputs.cache-hit != 'true'
         with:
-          path: ${{ runner.temp }}/ccache
-          key: ccache-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
+          path: ${{ env.CCACHE_DIR }}
+          key: compiled-${{ matrix.platform }}-${{ hashFiles('mobile/package-lock.json') }}
+      - uses: actions/cache/save@v4
+        if: steps.app.outputs.cache-hit != 'true'
+        with:
+          path: out
+          key: ${{ steps.app.outputs.cache-primary-key }}
 
       - name: Install Maestro
         run: |
@@ -176,11 +190,24 @@ jobs:
           for _ in $(seq 60); do grep -q "^Ready" "$RUNNER_TEMP/servers.log" && exit 0; sleep 2; done
           cat "$RUNNER_TEMP/servers.log"; exit 1
 
+      # Its first start keeps the machine busy for minutes, too busy to type and to answer: wait for it.
+      - name: Start the simulator
+        if: matrix.platform == 'ios'
+        run: |
+          killall SWBBuildService XCBBuildService 2> /dev/null || true
+          PHONE=$(xcrun simctl create goliatt "iPhone 17")
+          echo "PHONE=$PHONE" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$PHONE" -b | tail -1
+          for _ in $(seq 48); do
+            sleep 10
+            sysctl -n vm.loadavg
+            sysctl -n vm.loadavg | awk '{ exit !($2 < 4) }' && break
+          done
       - name: Walk through the app (iPhone)
         if: matrix.platform == 'ios'
         run: |
-          xcrun simctl bootstatus "$PHONE"
-          xcrun simctl install "$PHONE" mobile/build/Build/Products/Release-iphonesimulator/goliatt.app
+          ditto -x -k out/goliatt.app.zip "$RUNNER_TEMP"
+          xcrun simctl install "$PHONE" "$RUNNER_TEMP/goliatt.app"
           mobile/e2e/walk.sh ios "$PHONE" "$SERVERS"
 
       - name: Let the emulator use KVM

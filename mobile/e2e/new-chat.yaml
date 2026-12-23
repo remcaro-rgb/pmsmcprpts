@@ -1,14 +1,10 @@
-# Opens the app, still signed in, and a new chat in it.
+# Opens the app and a new chat in it.
 appId: co.goliatt.app
 ---
-- launchApp
-- extendedWaitUntil:
-    visible:
-      id: "ask"
-    timeout: 60000
+- runFlow: open.yaml
 - tapOn:
     id: "ask"
 - extendedWaitUntil:
     visible:
       id: "message"
-    timeout: 10000
+    timeout: 30000

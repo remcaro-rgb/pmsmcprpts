@@ -17,7 +17,7 @@ appId: co.goliatt.app
 - pressKey: Enter
 - extendedWaitUntil:
     visible: "Wrong email or password."
-    timeout: 20000
+    timeout: 60000
 - takeScreenshot: 02-wrong-password
 - tapOn:
     id: "password"
@@ -27,7 +27,7 @@ appId: co.goliatt.app
 - extendedWaitUntil:
     visible:
       id: "agree"
-    timeout: 20000
+    timeout: 60000
 - runFlow:
     when:
       visible: "Not Now"

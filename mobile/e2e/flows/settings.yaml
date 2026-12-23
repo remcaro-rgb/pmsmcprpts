@@ -1,7 +1,7 @@
 # In Spanish, and dark; then signing out.
 appId: co.goliatt.app
 ---
-- launchApp
+- runFlow: ../open.yaml
 - extendedWaitUntil:
     visible: "Occupancy today.*"
     timeout: 90000

@@ -1,0 +1,24 @@
+# Opens the app at the home screen, signing in if an earlier part didn't.
+appId: co.goliatt.app
+---
+- launchApp
+- extendedWaitUntil:
+    visible:
+      id: "login|agree|ask"
+    timeout: 90000
+- runFlow:
+    when:
+      visible:
+        id: "login"
+    file: sign-in.yaml
+- runFlow:
+    when:
+      visible:
+        id: "agree"
+    commands:
+      - tapOn:
+          id: "agree"
+- extendedWaitUntil:
+    visible:
+      id: "ask"
+    timeout: 60000
