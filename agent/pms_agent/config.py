@@ -34,15 +34,16 @@ class Settings:
     app_database_url: str | None = field(default_factory=lambda: os.environ.get("PMS_APP_DATABASE_URL") or None)
     # Hotels imported from FNSrooms (fns_hotels.py, the Admin page's FNS import): the FNS account of
     # the hotels without their own, and the key their own accounts' passwords are encrypted with
-    # (the same in the fns-sync service). That key also encrypts the Claude API key saved there.
+    # (the same in the fns-sync service). That key also encrypts the Claude and Resend API keys saved there.
     fns_user: str = field(default_factory=lambda: os.environ.get("FNS_USER") or "")
     fns_password: str = field(default_factory=lambda: os.environ.get("FNS_PASSWORD") or "", repr=False)
     fns_secret_key: str = field(default_factory=lambda: os.environ.get("FNS_SECRET_KEY") or "", repr=False)
     fns_base_url: str = field(default_factory=lambda: os.environ.get("FNS_BASE_URL") or "https://ms.fnsmanager.com")
     # When the day's recommendations are made again (the hotels' time zone).
     timezone: str = field(default_factory=lambda: os.environ.get("PMS_TIMEZONE", "UTC"))
-    # The daily email (digest.py): sent through this SMTP server at PMS_DIGEST_TIME (PMS_TIMEZONE)
-    # to the users who turn it on. Off without SMTP_HOST.
+    # The daily email (digest.py) goes out at PMS_DIGEST_TIME (PMS_TIMEZONE) to the users who turn it
+    # on. It and the scheduled tasks are sent through this SMTP server, until an administrator sets
+    # up Resend in the Admin page (mailer.py). Off without either.
     smtp_host: str | None = field(default_factory=lambda: os.environ.get("SMTP_HOST") or None)
     smtp_port: int = field(default_factory=lambda: int(os.environ.get("SMTP_PORT") or "587"))
     smtp_user: str | None = field(default_factory=lambda: os.environ.get("SMTP_USER") or None)

@@ -7,10 +7,11 @@ from mcp.server.mcpserver import MCPServer
 from mcp_types import CallToolResult, TextContent
 
 from fakes import FakeClient, tool_calls
-from pms_agent import digest as digest_module
+from pms_agent import mailer as mailer_module
 from pms_agent.app import create_app
 from pms_agent.config import Settings
 from pms_agent.digest import Digest, alerts, money, render
+from pms_agent.mailer import Mailer
 from pms_agent.recommend import SUBMIT
 
 pytestmark = pytest.mark.anyio
@@ -55,7 +56,7 @@ def test_render_in_spanish_escapes_and_has_every_part():
     assert "07:00" in text
     assert "Ingresos habitaciones del mes: COP 186.4 M" in text and "Gross Revenue del mes: COP 248.9 M (+16.7% vs 2025)" in text
     assert "Ocupación 30 días: 61.2%" in text and "Reservado 30 días" not in text
-    assert body.count("<tr>") == 3 + 3 and 'colspan="3"' in body  # 7 tiles: 3 + 3 + 1 across the full width
+    assert body.count('<td width="33%"') == 7 and 'colspan="3"' in body  # 7 tiles: 3 + 3 + 1 across the full width
 
 
 def test_next_run():
@@ -113,17 +114,17 @@ async def test_digest_sends_once_a_day():
         return "Ann"
 
     d = Digest(settings, store, Overviews(agent), DailyRecommendations(agent, "UTC"), names=names,
-               sender=lambda *a: sent.append(a))
+               mailer=Mailer(settings, smtp=lambda *a: sent.append(a)))
     assert await d.send_all() == 1
     assert await d.send_all() == 0  # not twice on the same day
-    (_, to, subject, text, body), = sent
+    (_, to, subject, text, body, _files), = sent
     assert to == "ann@hotel.example" and subject.startswith("Fragata <Cartagena> hoy")
     assert "Buenos días, Ann" in text and "Raise the holiday rate" in body
 
 
 async def test_test_email_endpoint(monkeypatch):
     sent = []
-    monkeypatch.setattr(digest_module, "send_email", lambda *a: sent.append(a))
+    monkeypatch.setattr(mailer_module, "send_smtp", lambda *a: sent.append(a))
     client = FakeClient(tool_calls(("s1", SUBMIT, {"recommendations": RECS})))
     settings = Settings(mcp_url="unused", conversations_db=":memory:", smtp_host="smtp.example")
     app = create_app(settings, client, overview_server())
@@ -156,10 +157,10 @@ def test_send_email_over_smtp(monkeypatch):
         def send_message(self, msg):
             calls.append(("send", msg["To"], msg["From"], msg.get_content_type()))
 
-    monkeypatch.setattr(digest_module.smtplib, "SMTP", FakeSMTP)
+    monkeypatch.setattr(mailer_module.smtplib, "SMTP", FakeSMTP)
     settings = Settings(mcp_url="unused", smtp_host="smtp.example", smtp_user="me@example.com",
                         smtp_password="secret", smtp_from="Hotel <hi@example.com>")
-    digest_module.send_email(settings, "ann@hotel.example", "Subject", "text", "<p>html</p>")
+    mailer_module.send_smtp(settings, "ann@hotel.example", "Subject", "text", "<p>html</p>")
     assert calls == [("connect", "smtp.example", 587), "starttls", ("login", "me@example.com"),
                      ("send", "ann@hotel.example", "Hotel <hi@example.com>", "multipart/alternative")]
     assert "secret" not in repr(settings)

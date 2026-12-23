@@ -8,10 +8,11 @@ import FnsLog from "./FnsLog";
 import FnsPanel from "./FnsPanel";
 import { useI18n } from "./I18n";
 import { GoliattMark } from "./Logo";
+import MailPanel from "./MailPanel";
 
 const MIN_PASSWORD = 10; // as the agent requires
 const MAX_ID = 2_147_483_647;
-const TABS = ["users", "hotels", "fns", "log", "ai"] as const;
+const TABS = ["users", "hotels", "fns", "log", "ai", "mail"] as const;
 type Tab = (typeof TABS)[number];
 
 type Form = {
@@ -135,18 +136,19 @@ export default function AdminPanel({ me }: { me: Account }) {
             }}
             className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-3 py-2 text-sm -outline-offset-2 ${tab === key ? "border-accent font-medium" : "border-transparent text-stone-500 hover:text-stone-800 dark:hover:text-stone-200"}`}
           >
-            {{ users: t.usersTab, hotels: t.hotelsTab, fns: t.fnsTab, log: t.logTab, ai: t.aiTab }[key]}
+            {{ users: t.usersTab, hotels: t.hotelsTab, fns: t.fnsTab, log: t.logTab, ai: t.aiTab, mail: t.mailTab }[key]}
           </button>
         ))}
       </div>
 
+      {/* In sight also when the button pressed is far down the page. */}
       {error && (
-        <p role="alert" className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+        <p role="alert" className="sticky top-2 z-10 mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
           {error}
         </p>
       )}
       {notice && !error && (
-        <p role="status" className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+        <p role="status" className="sticky top-2 z-10 mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
           {notice}
         </p>
       )}
@@ -156,6 +158,8 @@ export default function AdminPanel({ me }: { me: Account }) {
         <FnsLog api={api} />
       ) : tab === "ai" ? (
         <AiPanel api={api} onNotice={setNotice} />
+      ) : tab === "mail" ? (
+        <MailPanel api={api} email={me.email} onNotice={setNotice} />
       ) : tab === "fns" ? (
         <FnsPanel api={api} onNotice={setNotice} />
       ) : tab === "users" ? (

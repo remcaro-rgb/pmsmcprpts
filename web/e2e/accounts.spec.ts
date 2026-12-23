@@ -384,3 +384,89 @@ test("administrators choose the API key, model and effort", async ({ page }) => 
   await expect(key).toHaveValue("sk-ant-••••••••env1");
   await expect(panel.getByRole("radio", { name: "Sonnet 5.5 · default" })).toBeChecked();
 });
+
+test("administrators set up Resend, design the emails by hand and with AI, and send a test", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  await page.goto("/admin?tab=mail");
+  await expect(page.getByRole("tab", { name: "Notification settings" })).toHaveAttribute("aria-selected", "true");
+  const panel = page.getByTestId("mail-panel");
+  const status = panel.getByTestId("mail-status");
+  const key = panel.getByLabel("Resend API key");
+  const address = panel.getByLabel("Sender's address");
+  const save = panel.getByRole("button", { name: "Save", exact: true });
+  const saved = page.getByRole("status").filter({ hasText: "Saved." });
+  await expect(status).toContainText("the server's SMTP settings, from reports@accounts.test");
+
+  // A key Resend refuses changes nothing, and a test asks to save first.
+  await key.fill("re_refused_0123456789");
+  await expect(key).toHaveAttribute("type", "password");
+  await panel.getByLabel("Sender's name").fill("Goliatt");
+  await address.fill("hello@elsewhere.test");
+  await save.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Resend refused the API key. Nothing was changed." })).toBeVisible();
+  await panel.getByRole("button", { name: "Send test" }).click();
+  await expect(panel.getByText("Save your changes above first")).toBeVisible();
+
+  // The address needs a verified domain.
+  await key.fill("re_e2e_0123456789_new1");
+  await save.click();
+  await expect(saved).toBeVisible();
+  await expect(panel.getByText("Resend can't send from this address yet")).toBeVisible();
+  await address.fill("reports@accounts.test");
+  await save.click();
+  await expect(status).toHaveText("Emails go out through Resend, from Goliatt <reports@accounts.test>.");
+  await expect(panel.getByText("Resend can't send from this address yet")).toHaveCount(0);
+  await expect(key).toHaveValue("re_••••••••new1");
+
+  // The preview follows the template, as AI changes it...
+  const email = panel.frameLocator("[data-testid=mail-preview]");
+  const logo = email.getByAltText("goliatt");
+  await expect(email.getByText("Hotel Demo").first()).toBeVisible();
+  await expect(panel.getByText("Not saved yet")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Dark blue header with the logo in the center" }).click();
+  await panel.getByRole("button", { name: "Design", exact: true }).click();
+  await expect(panel.getByText("The header is dark blue now")).toBeVisible();
+  await expect(email.locator("td[bgcolor='#0B2545']", { has: logo })).toContainText("Hotel Demo");
+  await expect(panel.getByText("Not saved yet")).toBeVisible();
+
+  // ...and by hand: a text above the footer, moved with the keyboard.
+  await panel.getByRole("button", { name: "Text", exact: true }).click();
+  await panel.getByLabel("Text", { exact: false }).last().fill("**Questions?** Write to us.");
+  await expect(email.getByText("Questions? Write to us.")).toBeVisible();
+  const up = panel.getByRole("button", { name: "Move up: Text" });
+  await up.focus();
+  await page.keyboard.press("Enter");
+  await expect(up).toBeFocused();
+  const blocks = panel.getByTestId("mail-blocks").getByRole("listitem");
+  await expect(blocks.nth(3)).toContainText("Text");
+  await expect(blocks.nth(4)).toContainText("Button");
+  await expect(panel.getByRole("button", { name: "Remove: Logo" })).toHaveCount(0);
+  await panel.getByText("Scheduled task", { exact: true }).click();
+  await expect(email.getByText("Occupancy of the next 7 days").first()).toBeVisible();
+
+  // The test is the email of the preview, though the template isn't saved.
+  await expect(panel.getByLabel("Send a test email to")).toHaveValue(ACCOUNTS_ADMIN.email);
+  await panel.getByRole("button", { name: "Send test" }).click();
+  await expect(panel.getByText(`Sent to ${ACCOUNTS_ADMIN.email}.`)).toBeVisible();
+  const sent = JSON.parse(readFileSync(`${MAIL_FOLDER}/1.json`, "utf8"));
+  expect(sent).toMatchObject({ from: "Goliatt <reports@accounts.test>", to: [ACCOUNTS_ADMIN.email] });
+  expect(sent.subject).toContain("[Test] ");
+  expect(sent.html).toContain("<b>Questions?</b> Write to us.");
+  expect(sent.html).toContain("#0B2545");
+  expect(sent.attachments[0].content_id).toBe("goliatt-both-white");
+
+  // Kept once saved.
+  await panel.getByRole("button", { name: "Save template" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Template saved." })).toBeVisible();
+  await page.reload();
+  await expect(email.getByText("Questions? Write to us.")).toBeVisible();
+
+  // Back to how it was.
+  await panel.getByRole("button", { name: "Back to the original" }).click();
+  await panel.getByRole("button", { name: "Save template" }).click();
+  await expect(email.getByText("Questions? Write to us.")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Remove", exact: true }).click();
+  await save.click();
+  await expect(status).toContainText("the server's SMTP settings");
+});

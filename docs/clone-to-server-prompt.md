@@ -119,6 +119,8 @@ and tell me instead of improvising anything destructive.
      the server): the daily FNS import (fns-sync) and the daily emails (SMTP_* / digest). My
      default answer if I don't say otherwise: run the FNS import on the server too (it only reads
      from FNS), but leave SMTP_HOST empty on the server so people don't get every email twice.
+     Resend's key (Admin page, Notification settings) comes with the agentdata volume: if one was
+     saved on the Mac, tell me, so I remove it in one of the two Admin pages.
 
 7. Start and verify
    - Run `docker compose up -d --build` on the server (plus `--profile tunnel up -d tunnel`, and

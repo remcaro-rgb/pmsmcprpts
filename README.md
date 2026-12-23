@@ -482,6 +482,10 @@ Details:
 | `GET`/`POST /api/reports`, `PATCH`/`DELETE /api/reports/{id}` | Saved reports and scheduled tasks: `{title, question, hotel, period, language, schedule: none \| daily \| weekly \| monthly, weekday, time, timezone, recipients: [{channel, address}]}`; to make a chat's document again, also `conversation_id` and `document` (its file_id). `PATCH` also takes `paused` |
 | `GET`/`PATCH /api/admin/ai` | Administrators: the model, effort and API key in use (masked), and the choices; `{model?, effort?, api_key?}` changes them (`api_key: ""` goes back to the `.env`'s) |
 | `POST /api/admin/ai/key` | Administrators: the API key in use, in full (logged) |
+| `GET`/`PATCH /api/admin/mail` | Administrators: how emails are sent (Resend's key masked) and their design; `{api_key?, from_name?, from_address?}` changes the first (`api_key: ""` removes it) |
+| `PATCH /api/admin/mail/design` | Administrators: saves the design of the emails: `{design}` |
+| `POST /api/admin/mail/preview`, `/test` | Administrators: an example email in a design, as HTML or sent: `{design, kind: daily \| task, language, to?}` |
+| `POST /api/admin/mail/redesign` | Administrators: a design changed by Claude, not saved: `{design, instruction, language}` gives `{design, note}` |
 | `POST /api/reports/{id}/send` | Runs a report or task and sends it now (202; it takes a minute) |
 | `GET /files/{file_id}` | Downloads a generated chart or document |
 
@@ -568,8 +572,8 @@ makes it a scheduled task.
 ### Scheduled tasks ("Programar tareas")
 
 A task asks the assistant for something every day, every week on one weekday, or on the 1st of every
-month, and sends the answer with its charts and files attached. Tasks need sign-in and email (the
-SMTP settings below). There are three ways to make one:
+month, and sends the answer with its charts and files attached. Tasks need sign-in and email
+([Notification settings](#notification-settings) or the SMTP settings below). There are three ways to make one:
 
 - **In the chat:** "Envía a mi correo todos los días un informe de la ocupación de los 7 días
   siguientes", or, after the assistant made a presentation, "Envíame esta presentación actualizada
@@ -600,8 +604,9 @@ message. To send for real, add a class with `async send(to, text, files)` to `PR
 
 ### Daily email
 
-With an SMTP server set in `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`,
-`SMTP_FROM`, `SMTP_SECURITY`), signed-in users can turn on "Daily email" in the account menu. Every
+With Resend set up in the Admin page ([Notification settings](#notification-settings)) or an SMTP
+server in `.env` (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`,
+`SMTP_SECURITY`), signed-in users can turn on "Daily email" in the account menu. Every
 morning at `PMS_DIGEST_TIME` (default 07:00, in `PMS_TIMEZONE`) each of them gets their hotel's key
 figures, alerts (occupancy 5 points or more below last year, ADR 5% or revenue 10% below) and the
 day's recommendations, with a button back to the site (`WEB_PUBLIC_URL`). "Send me one now" in the
@@ -823,6 +828,37 @@ daily recommendations and the scheduled reports.
   written to the agent's log with who asked (as are changes, without the key).
 - The list of models is `MODELS` in `agent/pms_agent/ai_settings.py`.
 
+### Notification settings
+
+**Admin → Notification settings** ("Configuración de Notificaciones") sets how the emails are sent
+and how they look: the daily email and the scheduled tasks, from the next one on, without a restart.
+
+**Sending.** Paste an API key from [resend.com/api-keys](https://resend.com/api-keys) and enter the
+sender's name and address, whose domain must be verified at
+[resend.com/domains](https://resend.com/domains). From then on emails go out through Resend; without
+a key, through the `.env`'s SMTP server, if there is one.
+
+- The key is tried with Resend before it is saved, and a wrong one changes nothing. A key that can
+  only send works too, but then the page can't tell whether the domain is verified.
+- It is stored encrypted with `FNS_SECRET_KEY`, like the Anthropic key, and never shown again.
+- **Send test** sends an example email, with the template as it is on the page, to any address.
+- Each email is tried up to three times; the retries can't send it twice (they carry the same
+  idempotency key).
+
+**Template.** One design for every email, with a live preview of both kinds on a computer and a
+phone. It is a list of blocks (logo, title, texts, content, button, lines, footer) with their
+alignment, size and background, plus the colors, font and corners. The Goliatt logo, the content and
+why the email was sent can't be taken out. Text colors are worked out from each background so they
+can be read, and the logo turns white on dark ones.
+
+**Design with AI** changes the template as asked ("a dark blue header with the logo in the center"),
+with the key and model of the chat. Claude hands back a design, never HTML, and nothing is saved until
+**Save template**.
+
+The code is in `agent/pms_agent/mailer.py` (sending), `mail_design.py` (the template), `mail_ai.py`
+and `mail_samples.py` (the example emails). `mail_logos/` has PNG copies of `web/components/Logo.tsx`,
+since Gmail doesn't show SVG; they travel inside each email.
+
 ### Develop
 
 Develop locally (with the agent running on port 7001):
@@ -876,7 +912,8 @@ The browser tests start a second copy of the site with sign-in on, against a tes
 provider (`web/e2e/fake_oidc.py`) that signs in as whatever email is typed. With
 `PMS_TEST_APP_DATABASE_URL` set, a third copy runs with user accounts: an administrator creates a
 user for one hotel, and that user's answers include only that hotel. That copy sends its email to a
-test mail server (`web/e2e/fake_smtp.py`), which is how the scheduled task test gets its attachment.
+test mail server (`web/e2e/fake_smtp.py`), which is how the scheduled task test gets its attachment,
+or to a stand-in for Resend once an administrator sets it up.
 
 The browser tests start the stand-in agent and the production build, then check a starter
 question end to end (tool card, SQL, result table, Markdown answer), follow-up questions in one

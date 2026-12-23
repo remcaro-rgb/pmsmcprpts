@@ -16,6 +16,9 @@ from .config import Settings
 from .conversations import Conversation, ConversationStore
 from .google_files import GoogleFiles
 from .loop import ChatAgent
+from .mail_design import PLAIN, Design, Mail, Palette
+from .mail_design import render as render_design
+from .mail_design import render_text
 from .messages import Messenger, whatsapp_text
 from .prompts import MESSAGES
 from .tasks import recipe_note
@@ -54,7 +57,7 @@ def _inline(s: str) -> str:
     return re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
 
 
-def markdown_html(text: str) -> str:
+def markdown_html(text: str, c: Palette = PLAIN) -> str:
     """The Markdown the assistant writes (paragraphs, headings, lists, tables, bold) as email HTML."""
     out: list[str] = []
     blocks = re.split(r"\n\s*\n", text.strip())
@@ -66,10 +69,10 @@ def markdown_html(text: str) -> str:
             rows = [[c.strip() for c in ln.strip().strip("|").split("|")] for ln in lines]
             rows = [r for r in rows if not all(re.fullmatch(r":?-{2,}:?", c) for c in r)]
             head, *body = rows
-            th = "".join(f'<th style="text-align:left;padding:6px 10px;border-bottom:1px solid #e7e5e4;'
-                         f'color:#78716c;font-size:13px">{_inline(c)}</th>' for c in head)
-            trs = "".join("<tr>" + "".join(f'<td style="padding:6px 10px;border-bottom:1px solid #f0efed;'
-                                           f'font-size:14px">{_inline(c)}</td>' for c in r) + "</tr>" for r in body)
+            th = "".join(f'<th style="text-align:left;padding:6px 10px;border-bottom:1px solid {c.line};'
+                         f'color:{c.muted};font-size:13px">{_inline(cell)}</th>' for cell in head)
+            trs = "".join("<tr>" + "".join(f'<td style="padding:6px 10px;border-bottom:1px solid {c.line};'
+                                           f'font-size:14px">{_inline(cell)}</td>' for cell in r) + "</tr>" for r in body)
             out.append(f'<table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:8px 0">'
                        f"<tr>{th}</tr>{trs}</table>")
         elif all(BULLET.match(ln) for ln in lines):
@@ -133,26 +136,28 @@ async def run_report(agent: ChatAgent, settings: Settings, owner: str | None, re
     return answer, [f for file_id, f in files.items() if file_id not in embedded]
 
 
-def render(report: dict[str, Any], answer: str, files: list[tuple[str, str, bytes]], site_url: str,
-           today: str) -> tuple[str, str, str]:
+def compose(report: dict[str, Any], answer: str, files: list[tuple[str, str, bytes]], site_url: str,
+            today: str) -> Mail:
+    """What the email says."""
     t = TEXT.get(report["language"], TEXT["en"])
-    subject = t["subject"].format(title=report["title"], date=today)
     footer = t["footer_none"] if report["schedule"] == "none" else t["footer"].format(
         when=t[report["schedule"]].format(time=report["time"], day=t["days"][report["weekday"]]))
     attached = t["attached"].format(files=", ".join(f[0] for f in files)) if files else ""
+
+    def content(colors: Palette) -> str:
+        return markdown_html(answer, colors) + (
+            f'<p style="font-size:13px;color:{colors.muted}">📎 {html.escape(attached)}</p>' if attached else "")
+
     text = f"{report['title']}\n\n{answer}\n\n{attached}\n\n{t['open']}: {site_url}\n\n{footer}".replace("\n\n\n", "\n\n")
-    body = f"""<!doctype html><html><body style="margin:0;background:#eceae7;font-family:Inter,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#1c1917">
-<table width="100%" cellpadding="0" cellspacing="0" style="background:#eceae7;padding:24px 0"><tr><td align="center">
-<table width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%;background:#ffffff;border-radius:16px;padding:24px"><tr><td style="font-size:15px;line-height:1.5">
-<div style="font-size:15px;font-weight:700;margin-bottom:14px"><span style="display:inline-block;background:#1d4ed8;color:#fff;border-radius:8px;padding:4px 7px;margin-right:8px;font-size:13px">HS</span>Hotel Super Intelligence</div>
-<div style="font-size:20px;font-weight:700">{html.escape(report["title"])}</div>
-<div style="font-size:13px;color:#78716c;margin-bottom:8px">{html.escape(today)}</div>
-{markdown_html(answer)}
-{f'<p style="font-size:13px;color:#57534e">📎 {html.escape(attached)}</p>' if attached else ""}
-<div style="text-align:center;margin:20px 0 6px"><a href="{html.escape(site_url)}" style="display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:600;border-radius:10px;padding:11px 20px">{html.escape(t["open"])}</a></div>
-<div style="font-size:12px;color:#78716c;text-align:center;margin-top:14px">{html.escape(footer)}</div>
-</td></tr></table></td></tr></table></body></html>"""
-    return subject, text, body
+    return Mail(subject=t["subject"].format(title=report["title"], date=today), title=report["title"], subtitle=today,
+                content=content, text=text, button=t["open"], url=site_url, note=footer)
+
+
+def render(report: dict[str, Any], answer: str, files: list[tuple[str, str, bytes]], site_url: str,
+           today: str, design: Design | None = None) -> tuple[str, str, str]:
+    """The email's subject, plain text and HTML."""
+    mail = compose(report, answer, files, site_url, today)
+    return mail.subject, render_text(mail, design), render_design(mail, design)
 
 
 class Reports:
@@ -164,13 +169,13 @@ class Reports:
     RETRIES = 2  # after a failed run, before waiting for the next scheduled time
     RETRY_AFTER = 600.0
 
-    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent, sender=None,
+    def __init__(self, settings: Settings, store: ConversationStore, agent: ChatAgent,
                  messenger: Messenger | None = None, is_active=None, uploads: UploadStore | None = None,
                  google: GoogleFiles | None = None):
         self.settings = settings
         self.store = store
         self.agent = agent
-        self.messenger = messenger or Messenger(settings, email_sender=sender)  # sender replaces send_email (tests)
+        self.messenger = messenger or Messenger(settings)
         self.is_active = is_active  # async email -> bool, skips deactivated accounts
         self.uploads = uploads or UploadStore(settings.artifacts_dir)
         self.google = google  # opens the Google files a question links to
@@ -204,7 +209,8 @@ class Reports:
         if document and not any(name.rsplit(".", 1)[-1] == document["filename"].rsplit(".", 1)[-1] for name, _, _ in files):
             raise RunError("document", f"{document['filename']} wasn't made.")
         today = (now or datetime.now(UTC)).astimezone(ZoneInfo(report["timezone"])).date().isoformat()
-        subject, text, body = render(report, answer, files, self.settings.site_url, today)
+        subject, text, body = render(report, answer, files, self.settings.site_url, today,
+                                     self.messenger.mailer.design())
         chat = whatsapp_text(report["title"], answer, files, self.settings.site_url)
         failed: list[str] = []
         recipients = report["recipients"] or [{"channel": "email", "address": owner}]

@@ -8,6 +8,8 @@ from pms_agent.app import create_app
 from pms_agent.config import Settings
 from pms_agent.conversations import ConversationStore
 from pms_agent.loop import ChatAgent
+from pms_agent.mailer import Mailer
+from pms_agent.messages import Messenger
 from pms_agent.reports import Reports, markdown_html, render, strip_suggestions
 from test_loop import toy_server
 
@@ -58,7 +60,7 @@ async def test_due_reports_run_and_are_emailed_once():
     client = FakeClient(text_reply(answer), text_reply(answer))
     settings = Settings(mcp_url="unused", smtp_host="smtp.example", site_url="https://hotel.example")
     agent = ChatAgent(settings, client, toy_server())
-    reports = Reports(settings, store, agent, sender=lambda *a: sent.append(a))
+    reports = Reports(settings, store, agent, Messenger(settings, Mailer(settings, smtp=lambda *a: sent.append(a))))
     today = datetime.now(UTC)
     store.create_report("ann@hotel.example", "Every day", "How is it going?", "FRA", "en", "daily")
     store.create_report("ann@hotel.example", "Another day", "q", None, "en", "weekly", (today.weekday() + 3) % 7)
@@ -82,7 +84,8 @@ async def test_google_files_in_a_report_are_read_again_each_time(tmp_path):
     settings = Settings(mcp_url="unused", smtp_host="smtp.example")
     served = []
     store = ConversationStore(":memory:")
-    reports = Reports(settings, store, ChatAgent(settings, client, toy_server()), sender=lambda *a: None,
+    reports = Reports(settings, store, ChatAgent(settings, client, toy_server()),
+                      Messenger(settings, Mailer(settings, smtp=lambda *a: None)),
                       google=GoogleFiles(UploadStore(tmp_path), google(served)))
     report = store.create_report("ann@hotel.example", "Budget", f"Compare with {SHEET}/edit#gid=0", None, "en", "daily")
     for _ in range(2):
@@ -103,7 +106,7 @@ def test_markdown_html_and_render():
 
 
 def test_attachments(monkeypatch):
-    from pms_agent import digest
+    from pms_agent import mailer
 
     messages = []
 
@@ -123,8 +126,8 @@ def test_attachments(monkeypatch):
         def send_message(self, msg):
             messages.append(msg)
 
-    monkeypatch.setattr(digest.smtplib, "SMTP", FakeSMTP)
-    digest.send_email(Settings(mcp_url="unused", smtp_host="smtp.example"), "a@b.c", "S", "t", "<p>h</p>",
+    monkeypatch.setattr(mailer.smtplib, "SMTP", FakeSMTP)
+    mailer.send_smtp(Settings(mcp_url="unused", smtp_host="smtp.example"), "a@b.c", "S", "t", "<p>h</p>",
                       [("kpis.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", b"PK")])
     msg = messages[0]
     assert msg.get_content_type() == "multipart/mixed"

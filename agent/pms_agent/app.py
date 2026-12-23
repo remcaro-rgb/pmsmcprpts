@@ -25,11 +25,15 @@ from .conversations import ConversationStore
 from .digest import Digest
 from .fns_hotels import FnsHotels
 from .google_files import GoogleFiles
+from .mail_ai import DesignError, redesign
+from .mail_design import Design, for_browser, render, render_text
+from .mail_samples import PREFIX, Kind, sample
+from .mailer import MailError, Mailer
 from .prompts import MESSAGES
 from .loop import ChatAgent
 from .recommend import DailyRecommendations, Overviews
 from .reports import Reports
-from .messages import CHANNELS, Messenger
+from .messages import CHANNELS, Messenger, normalize_address
 from .scheduler import every_day, every_minute, valid_zone
 from .tasks import MAX_RECIPIENTS, MAX_REPORTS, TaskError, TaskTools
 from .uploads import MAX_BYTES, MAX_FILES_PER_MESSAGE, UploadError, UploadStore, attachment_note
@@ -244,6 +248,32 @@ class AiChange(BaseModel):
     language: Literal["en", "es"] = "en"
 
 
+class MailChange(BaseModel):
+    """How emails are sent (Admin page); only the fields sent change. An empty api_key removes it."""
+    api_key: str | None = Field(default=None, max_length=500)
+    from_name: str | None = Field(default=None, max_length=100)
+    from_address: str | None = Field(default=None, max_length=254)
+    language: Literal["en", "es"] = "en"
+
+
+class MailDesign(BaseModel):
+    design: Design
+
+
+class MailPreview(MailDesign):
+    kind: Kind = "daily"
+    language: Literal["en", "es"] = "en"
+
+
+class MailTest(MailPreview):
+    to: str = Field(min_length=3, max_length=254)
+
+
+class MailRedesign(MailDesign):
+    instruction: str = Field(min_length=1, max_length=2000)
+    language: Literal["en", "es"] = "en"
+
+
 class SignIn(BaseModel):
     login: str = Field(min_length=1, max_length=254)  # email or unique ID
     password: str = Field(min_length=1, max_length=200)
@@ -263,6 +293,7 @@ MAX_FAILURE_KEYS = 10_000
 FAILURE_WINDOW = 900.0
 FAILURE_LIMIT = 10
 EMAIL_RATE_LIMIT = 5
+TEST_EMAIL_LIMIT = 20  # an administrator trying the email settings
 EMAIL_RATE_WINDOW = 3600.0
 MAX_EMAIL_KEYS = 10_000
 MAX_BACKGROUND_REPORTS = 20
@@ -293,18 +324,21 @@ def _prune_window(buckets: dict[str, list[float]], now: float, window: float, ma
 
 
 def create_app(settings: Settings | None = None, client: Any = None, mcp_target: Any = None,
-               make_client: Callable[[str], Any] | None = None, google_transport: Any = None) -> FastAPI:
-    """`client`, `make_client` (an API key's client) and `google_transport` stand in for Anthropic
-    and Google in tests."""
+               make_client: Callable[[str], Any] | None = None, google_transport: Any = None,
+               resend_transport: Any = None) -> FastAPI:
+    """`client`, `make_client` (an API key's client), `google_transport` and `resend_transport` stand
+    in for Anthropic, Google and Resend in tests."""
     settings = settings or Settings()
     if settings.service_token and len(settings.service_token) < 32:
         raise ValueError("AGENT_SERVICE_TOKEN must be at least 32 characters.")
     client = client or anthropic.AsyncAnthropic()
-    messenger = Messenger(settings)
     store = ConversationStore(settings.conversations_db, default_time=settings.digest_time,
                               default_zone=settings.timezone)
     # Administrators exist only with accounts on; without them the .env decides.
-    ai = AiSettings(settings, client, store if settings.app_database_url else None, make_client)
+    admin_store = store if settings.app_database_url else None
+    ai = AiSettings(settings, client, admin_store, make_client)
+    mailer = Mailer(settings, admin_store, resend_transport)
+    messenger = Messenger(settings, mailer)
     agent = ChatAgent(settings, client, mcp_target, ai)
     uploads = UploadStore(settings.artifacts_dir)
     google = GoogleFiles(uploads, google_transport)
@@ -345,19 +379,19 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         return account.phone if account else None
 
     daily = DailyRecommendations(agent, settings.timezone, store, is_active=is_active_user)
-    digest = Digest(settings, store, overviews, daily, names=display_name, is_active=is_active_user)
+    digest = Digest(settings, store, overviews, daily, names=display_name, mailer=mailer, is_active=is_active_user)
     reports = Reports(settings, store, agent, messenger=messenger, is_active=is_active_user, uploads=uploads, google=google)
     tasks = agent.local_tools = TaskTools(store, messenger, uploads, contacts=own_phone)
     background: set[asyncio.Task] = set()  # reports being sent on request
     inflight_reports: set[tuple[str, str]] = set()
     report_sem = asyncio.Semaphore(REPORT_SEND_CONCURRENCY)
 
-    def check_email_rate(user: str) -> None:
+    def check_email_rate(user: str, limit: int = EMAIL_RATE_LIMIT) -> None:
         now = time.monotonic()
         if len(email_sends) >= MAX_EMAIL_KEYS // 2:
             _prune_window(email_sends, now, EMAIL_RATE_WINDOW, MAX_EMAIL_KEYS)
         recent = [t for t in email_sends.get(user, []) if now - t < EMAIL_RATE_WINDOW]
-        if len(recent) >= EMAIL_RATE_LIMIT:
+        if len(recent) >= limit:
             email_sends[user] = recent
             raise HTTPException(429, "Too many email requests. Try again later.")
         email_sends[user] = [*recent, now]
@@ -384,9 +418,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def lifespan(_app: FastAPI):
         jobs = [asyncio.create_task(every_day(daily.zone, settings.prepare_time, prepare,
                                               "preparing recommendations and key figures"))]
-        if digest.available:
-            jobs.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning,
-                                                      "daily email")))
+        # Also while email isn't set up: an administrator can do it at any time.
+        jobs.append(asyncio.create_task(every_day(daily.zone, settings.digest_time, morning, "daily email")))
         jobs.append(asyncio.create_task(every_minute(due_reports, "scheduled tasks")))
         try:
             yield
@@ -618,6 +651,67 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         except UserError as e:
             raise user_error(e) from None
 
+    def need_mail() -> Mailer:
+        """The email settings an administrator can change."""
+        need_directory()
+        return mailer
+
+    @app.get("/api/admin/mail")
+    async def get_mail(_: User = Depends(admin)) -> dict[str, Any]:
+        """How emails are sent (the API key masked), and their design."""
+        return need_mail().public()
+
+    @app.patch("/api/admin/mail")
+    async def update_mail(body: MailChange, acting: User = Depends(admin)) -> dict[str, Any]:
+        try:
+            return await need_mail().update(body.model_dump(exclude={"language"}, exclude_none=True), acting.email,
+                                            body.language)
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.patch("/api/admin/mail/design")
+    async def save_mail_design(body: MailDesign, acting: User = Depends(admin)) -> dict[str, Any]:
+        """Every email uses it from the next one on."""
+        need_mail().save_design(body.design, acting.email)
+        return mailer.public()
+
+    @app.post("/api/admin/mail/preview")
+    async def preview_mail(body: MailPreview, acting: User = Depends(admin)) -> dict[str, str]:
+        """An example email in a design that needn't be saved, as HTML with its images in it."""
+        mail = sample(body.kind, body.language, acting.name, settings.site_url, settings.digest_time)
+        return {"subject": mail.subject, "html": for_browser(render(mail, body.design))}
+
+    @app.post("/api/admin/mail/redesign")
+    async def redesign_mail(body: MailRedesign, acting: User = Depends(admin)) -> dict[str, Any]:
+        """The design changed by Claude as the instruction says, to preview; it isn't saved."""
+        text = MESSAGES[body.language]
+        try:
+            design, note = await redesign(agent, body.instruction, body.design, body.language)
+        except DesignError as e:
+            raise HTTPException(502, text[e.code]) from None
+        except Exception:
+            log.exception("designing the emails failed")
+            raise HTTPException(502, text["mail_design_failed"]) from None
+        log.info("email design proposed by Claude for %s", acting.email)
+        return {"design": design.model_dump(), "note": note}
+
+    @app.post("/api/admin/mail/test")
+    async def test_mail(body: MailTest, acting: User = Depends(admin)) -> dict[str, str]:
+        """Sends an example email with the saved settings, in the design given."""
+        try:
+            to = normalize_address("email", body.to)
+        except ValueError:
+            raise HTTPException(400, MESSAGES[body.language]["mail_test_address"]) from None
+        check_email_rate(f"test:{acting.email}", TEST_EMAIL_LIMIT)
+        mail = sample(body.kind, body.language, acting.name, settings.site_url, settings.digest_time)
+        try:
+            await need_mail().send(to, PREFIX[body.language] + mail.subject, render_text(mail, body.design),
+                                   render(mail, body.design))
+        except MailError as e:
+            raise HTTPException(502, e.say(body.language)) from None
+        log.info("test email sent to %s by %s", to, acting.email)
+        return {"to": to, "via": mailer.via}
+
     @app.get("/api/recommendations")
     async def recommendations(language: Literal["en", "es"] = Query(default="en"),
                               hotel: str | None = Query(default=None, pattern=HOTEL_CODE),
@@ -652,7 +746,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
 
     @app.get("/api/prefs")
     async def get_prefs(x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
-        """The signed-in user's settings: the daily email (available when SMTP is set up)."""
+        """The signed-in user's settings: the daily email (available when email is set up)."""
         user = await active_user(x_pms_user, "en")
         prefs = store.prefs(user) if user else {"digest": False, "language": "en", "hotel": None}
         return {"digest": prefs["digest"], "language": prefs["language"], "hotel": prefs["hotel"],
