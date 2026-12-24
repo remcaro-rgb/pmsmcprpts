@@ -170,6 +170,10 @@ successful answer the first 2,000 characters are kept, of a failed one 20,000.
 3. To check the API by hand (each method once for yesterday and today; only the structure of the
    answers is shown, no guest data): `docker compose run --rm fns-sync python -m fns_sync check
    --hotel FRA`.
+   To test it with curl instead, run `scripts/fns_curl_tests.sh` in the repository folder: it makes
+   one curl call per method with the addresses, bodies and dates of tonight's import (`--all`: every
+   call of the night; `--print`: only write the commands) and leaves the commands and their results,
+   without the password or guest data, in `fns-curl-tests-<hotel id>-<time>.txt`.
 
 4. In the website's **Admin** page, tick the hotel (e.g. Fragata, code `FRA`) for the users who
    should see it.
