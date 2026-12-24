@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pms_agent.security import Security, _hash, _totp, _typed
 from pms_agent.users import UserDirectory
 
-EMAIL, TEMPORARY, RECOVERY = "new@accounts.test", "Kq7m-Xw3p-Rt9z", "abcd-efgh-jkmn-pqrs"
+EMAIL, TEMPORARY, RECOVERY = "new@accounts.test", "kq7m-xw3p-rt9z", "abcd-efgh-jkmn-pqrs"
 
 
 async def main() -> None:

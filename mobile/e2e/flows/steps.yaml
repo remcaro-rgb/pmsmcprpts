@@ -11,7 +11,7 @@ appId: co.goliatt.app
     id: "login"
 - inputText: "new@accounts.test"
 - pressKey: Enter
-- inputText: "Kq7m-Xw3p-Rt9z"
+- inputText: "kq7m-xw3p-rt9z"
 - pressKey: Enter
 - runFlow: ../not-now.yaml
 - extendedWaitUntil:
