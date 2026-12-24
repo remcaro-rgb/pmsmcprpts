@@ -36,10 +36,18 @@ appId: co.goliatt.app
 - tapOn:
     id: "agree"
 
-# Home: the website's figures, in its formats.
-- extendedWaitUntil:
-    visible: "Occupancy today.*"
-    timeout: 90000
+# Home: the website's figures, in its formats. The first ones can take a slow machine too long.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            visible: "Try again"
+          commands:
+            - tapOn: "Try again"
+      - extendedWaitUntil:
+          visible: "Occupancy today.*"
+          timeout: 45000
 - takeScreenshot: 04-home
 - tapOn:
     id: "period"

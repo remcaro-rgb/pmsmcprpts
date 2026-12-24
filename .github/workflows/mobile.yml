@@ -195,7 +195,7 @@ jobs:
           xcrun simctl bootstatus "$PHONE" | tail -1
           for _ in $(seq 40); do
             sysctl -n vm.loadavg
-            if sysctl -n vm.loadavg | awk '{ exit !($2 < 25) }'; then break; fi
+            if sysctl -n vm.loadavg | awk '{ exit !($2 < 12) }'; then break; fi
             sleep 15
           done
           ps -Ao pcpu,rss,comm -r | head -12

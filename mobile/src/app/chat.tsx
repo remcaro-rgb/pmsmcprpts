@@ -1,7 +1,7 @@
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef } from "react";
 import { AccessibilityInfo, Keyboard, ScrollView, StyleSheet, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent, type ScrollViewInstance } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
+import { KeyboardEvents, useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { AssistantMessage, UserMessage } from "@web/chat";
 import type { Period } from "@web/home";
@@ -40,7 +40,7 @@ export default function Chat() {
   const following = useRef(true); // the newest words stay in view until they scroll up
   const wasBusy = useRef(false);
   const again = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const room = useRef(0); // the height the conversation has on screen
+  const typing = useRef(false); // from the keyboard's first move up to its first move down
   const asked = { hotel: hotel?.hotel_code ?? null, period };
 
   useEffect(() => {
@@ -56,6 +56,15 @@ export default function Chat() {
     }
     wasBusy.current = busy;
   }, [busy]);
+
+  useEffect(() => {
+    const up = KeyboardEvents.addListener("keyboardWillShow", () => (typing.current = true));
+    const down = KeyboardEvents.addListener("keyboardWillHide", () => (typing.current = false));
+    return () => {
+      up.remove();
+      down.remove();
+    };
+  }, []);
 
   // Now, and once more in a moment: Android scrolls before it has laid out what's new.
   const twice = (scroll: () => void) => {
@@ -114,14 +123,12 @@ export default function Chat() {
         onScrollEndDrag={follow}
         onMomentumScrollEnd={follow}
         onContentSizeChange={() => twice(toEnd)}
-        onLayout={({ nativeEvent: { layout } }) => {
-          const less = layout.height < room.current;
-          room.current = layout.height;
+        onLayout={({ nativeEvent: { layout } }) =>
           twice(() => {
             toEnd();
-            if (less) toField(layout.height);
-          });
-        }}
+            if (typing.current) toField(layout.height);
+          })
+        }
       >
         {chat.loading && <Loading label={t.loading} />}
         {chat.failed && <Problem text={chat.failed} again={t.retry} onAgain={chat.reload} />}
