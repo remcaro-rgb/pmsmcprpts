@@ -7,3 +7,4 @@ node_modules/
 artifacts/
 live-check/
 live-check-*.zip
+fns-curl-tests-*.txt
