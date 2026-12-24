@@ -5,8 +5,10 @@ appId: co.goliatt.app
 - retry:
     maxRetries: 3
     commands:
+      # At its end: erasing takes what's before the cursor.
       - tapOn:
           id: "login"
+          point: "95%,50%"
       - waitForAnimationToEnd:
           timeout: 3000
       - eraseText
