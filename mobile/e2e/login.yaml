@@ -1,4 +1,5 @@
-# Types ${LOGIN} in the sign-in form: a simulator that has just started can lose some letters.
+# Signs in as ${LOGIN} with ${PASSWORD}, up to leaving the form: a slow simulator can lose some of
+# the letters typed, and then it's done again.
 appId: co.goliatt.app
 ---
 - retry:
@@ -11,3 +12,14 @@ appId: co.goliatt.app
       - eraseText
       - inputText: ${LOGIN}
       - assertVisible: ${LOGIN}
+      - tapOn:
+          id: "password"
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - eraseText
+      - inputText: ${PASSWORD}
+      - pressKey: Enter
+      - extendedWaitUntil:
+          notVisible:
+            id: "login"
+          timeout: 30000

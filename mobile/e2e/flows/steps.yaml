@@ -11,9 +11,7 @@ appId: co.goliatt.app
     file: ../login.yaml
     env:
       LOGIN: "new@accounts.test"
-- pressKey: Enter
-- inputText: "kq7m-xw3p-rt9z"
-- pressKey: Enter
+      PASSWORD: "kq7m-xw3p-rt9z"
 - runFlow:
     file: ../not-now.yaml
     env:

@@ -8,10 +8,9 @@ appId: co.goliatt.app
       id: "login"
     timeout: 90000
 - takeScreenshot: 01-sign-in
-- runFlow:
-    file: ../login.yaml
-    env:
-      LOGIN: "admin@accounts.test"
+- tapOn:
+    id: "login"
+- inputText: "admin@accounts.test"
 - tapOn:
     id: "password"
 - inputText: "wrong"
@@ -20,11 +19,11 @@ appId: co.goliatt.app
     visible: "Wrong email or password."
     timeout: 60000
 - takeScreenshot: 02-wrong-password
-- tapOn:
-    id: "password"
-- eraseText
-- inputText: "admin-password-e2e"
-- pressKey: Enter
+- runFlow:
+    file: ../login.yaml
+    env:
+      LOGIN: "admin@accounts.test"
+      PASSWORD: "admin-password-e2e"
 - runFlow:
     file: ../not-now.yaml
     env:
