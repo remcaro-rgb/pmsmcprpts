@@ -15,8 +15,8 @@
 #   FNS_ALOJAMIENTO_ID=123 FNS_CENTRAL_ID=45 FNS_MONEDA_ID=3 scripts/fns_curl_tests.sh
 #
 # The results are also written to fns-curl-tests-<hotel id>-<time>.txt: each curl command, the HTTP
-# status, the time and the structure of the answer. Neither the password nor guest data is in it, so
-# it can be shared. The --bodies folder does have guest data: keep it private.
+# status, the time and the structure of the answer (or the message FNS sent, without emails or phones).
+# Neither the password nor guest data is in it, so it can be shared. The --bodies folder does have guest data: keep it private.
 #
 # Results: OK; NO DATA (FNS has nothing for those dates); NO RATE (no exchange rate for a day yet, the
 # import asks again the next nights); TOO LONG (the import asks again in 30-day parts); DENIED, ERROR
@@ -51,11 +51,12 @@ setting() {  # setting NAME [default]
   local v="${!1:-}"
   if [ -z "$v" ] && [ -f .env ]; then
     v="$(grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)"
-    case "$v" in
-      \"*\") v="${v#\"}"; v="${v%\"}" ;;
-      \'*\') v="${v#\'}"; v="${v%\'}" ;;
-      *) v="$(printf '%s' "$v" | sed -E 's/(^|[[:space:]]+)#.*$//; s/[[:space:]]+$//')" ;;
-    esac
+    # Quoted or not, with or without a comment after it, as Docker Compose reads it.
+    v="$(printf '%s\n' "$v" | sed -E \
+      -e "s/^[[:space:]]*'([^']*)'[[:space:]]*(#.*)?\$/\\1/; t" \
+      -e 's/^[[:space:]]*"(([^"\\]|\\.)*)"[[:space:]]*(#.*)?$/\1/; t unescape' \
+      -e 's/(^|[[:space:]]+)#.*$//; s/^[[:space:]]+//; s/[[:space:]]+$//' -e b \
+      -e ':unescape' -e 's/\\(["\\$])/\1/g')"
   fi
   printf '%s' "${v:-${2:-}}"
 }
@@ -122,7 +123,19 @@ try:
 except ValueError:
     data = None
 message = next((str(data[k]) for k in ("mensaje", "error", "message") if data.get(k)), "") if isinstance(data, dict) else ""
-said = message or " ".join(raw.split())[:300] or "empty answer"
+
+def clean(text):  # the results are shared: no emails or phones (dates stay)
+    text = re.sub(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}", "[REDACTED]", " ".join(text.split()))
+    return re.sub(r"(?<![\d-])(?!\d{4}-\d\d-\d\d)\+?\d[\d\s().-]{7,18}\d(?!\d)", "[REDACTED]", text)[:300]
+
+# What to show of an answer that isn't data: its message or, for an error page, its text. JSON without
+# a message, or cut short, could have guests in it, whatever its status: only its structure is shown.
+if data is not None:
+    said = clean(message) if message and not re.search(r"[{\[]", message) else "no message: " + shape(data)
+elif raw.lstrip()[:1] in ("{", "["):
+    said = "incomplete JSON"
+else:
+    said = clean(raw) or "empty answer"
 
 def is_(pattern):
     return re.search(pattern, message, re.I)
@@ -140,8 +153,7 @@ elif status >= 400:
 elif not raw.strip():
     print("NO DATA", "empty answer", sep="\t")
 elif data is None:
-    # Data cut short could have guest names in it: only an error page is quoted.
-    print("ERROR", "the answer is " + ("incomplete JSON" if raw.lstrip()[0] in "{[" else "not JSON: " + said), sep="\t")
+    print("ERROR", "the answer is not JSON: " + said, sep="\t")
 elif isinstance(data, dict) and data and set(data) <= {"error", "@attributes", "mensaje"}:
     print("ERROR", said, sep="\t")
 else:

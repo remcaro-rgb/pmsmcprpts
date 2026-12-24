@@ -63,11 +63,11 @@ def fake(monkeypatch):
     server.server_close()
 
 
-def run(fake, folder, *args, **settings):
+def run(fake, folder, *args, password=f"'{PASSWORD}'", **settings):
     env = {k: v for k, v in os.environ.items() if not k.startswith("FNS_") and k.lower() not in ("http_proxy", "all_proxy")}
     values = {"FNS_USER": USER, "FNS_ALOJAMIENTO_ID": ALOJ, "FNS_BASE_URL": fake.url, "FNS_PAUSE": 0, **settings}
     (folder / ".env").write_text("".join(f"{k}={v}  # a comment\n" for k, v in values.items())
-                                 + f"FNS_PASSWORD='{PASSWORD}'\n", encoding="utf-8")
+                                 + f"FNS_PASSWORD={password}\n", encoding="utf-8")
     done = subprocess.run([SCRIPT, "--date", TODAY.isoformat(), *args], cwd=folder, env=env, capture_output=True,
                           text=True, timeout=120)
     files = list(folder.glob("fns-curl-tests-*.txt"))
@@ -142,6 +142,38 @@ def test_failures_and_what_the_import_can_go_on_without(fake, tmp_path):
     assert "incomplete JSON" in results and "Prieto" not in results
     assert "-> DENIED (optional)  HTTP 403" in results
     assert "-> TOO LONG  HTTP 422" in results
+
+
+GUESTS = {  # method: (path, an answer with a guest in it, what the results show of it)
+    "pos": ("/v1/ventas/pos.php", '{"nombre": "Jorge Prieto", "email": "jorge@example.com", "tel', "incomplete JSON"),
+    "revenue": ("/v1/ventas/revenue.php", '{"cliente": {"nombre": "Jorge Prieto", "email": "jorge@example.com"}}',
+                "{cliente} -> {nombre, email}"),
+    "payments": ("/v1/contabilidad/cobros.php", '[{"nombre": "Jorge Prieto"}]', "[1 x {nombre} -> str]"),
+    "invoices": ("/v1/contabilidad/facturacion.php", '{"error": {"nombre": "Jorge Prieto"}}', "{error} -> {nombre}"),
+    "reservations": ("/v1/reservas/listado.php",
+                     '{"mensaje": "Reserva de jorge@example.com (+34 984 200 328) el 2026-10-13"}',
+                     "Reserva de [REDACTED] ([REDACTED]) el 2026-10-13"),
+    "production": ("/v1/ventas/produccion.php", "<p>jorge@example.com, 984 200 328</p>", "<p>[REDACTED], [REDACTED]</p>"),
+}
+
+
+@pytest.mark.parametrize("status", [200, 403, 422, 500])
+def test_guest_data_never_reaches_the_results(fake, tmp_path, status):
+    answers = {path: answer for path, answer, _ in GUESTS.values()}
+    fake.handle = lambda request: httpx2.Response(status, text=answers[request.url.path])
+    done, results = run(fake, tmp_path, *GUESTS)
+    assert results.count(f"HTTP {status}") == len(GUESTS)
+    assert not [shown for _, _, shown in GUESTS.values() if shown not in results], results
+    assert not any(guest in results + done.stdout + done.stderr for guest in ("Prieto", "jorge@", "984 200"))
+
+
+@pytest.mark.parametrize("line", [
+    "'{0}'", "'{0}' # the account's \"password\"", '"{1}"', '"{1}"  # the "password"', "{0}", "{0}  # password", "  '{0}'  ",
+])
+def test_password_is_read_as_docker_compose_reads_it(fake, tmp_path, line):
+    escaped = PASSWORD.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$")
+    done, _ = run(fake, tmp_path, "pos", password=line.format(PASSWORD, escaped))
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_wrong_account_is_denied(fake, tmp_path, monkeypatch):
