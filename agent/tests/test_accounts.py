@@ -417,6 +417,72 @@ async def test_a_new_password_does_not_skip_two_factor(site):
 
 @needs_db
 @pytest.mark.anyio
+async def test_phones_stay_signed_in_until_they_should_not(site, monkeypatch):
+    di, session = await site.member("Di", "my-own-password")
+    renew = lambda token: site.post("auth/devices/renew", {"token": token})  # noqa: E731
+
+    async def sign_in(password="my-own-password") -> str:
+        r = await site.post("auth/verify", {"login": di["email"], "password": password, "device": "iPhone 17"})
+        assert r.status_code == 200 and r.json()["next"] is None, r.text
+        return r.json()["token"]
+
+    assert "token" not in (await site.post("auth/verify", {"login": di["email"], "password": "my-own-password"})).json()
+    first = await sign_in()
+    r = (await renew(first)).json()
+    assert r == {"email": di["email"], "session": session["x-pms-session"], "token": r["token"]}
+    second = r["token"]
+    # The reply with the second one got lost: the first still works, and what it brings replaces both.
+    third = (await renew(first)).json()["token"]
+    assert len({first, second, third}) == 3
+    fourth = (await renew(third)).json()["token"]
+    # An old copy ends the sign-in for everyone holding it.
+    assert (await renew(first)).status_code == 401
+    assert (await renew(fourth)).status_code == 401
+
+    # Signing out ends that phone's only.
+    phone, tablet = await sign_in(), await sign_in()
+    assert (await site.post("auth/devices/sign-out", {"token": phone})).status_code == 204
+    assert (await renew(phone)).status_code == 401
+    tablet = (await renew(tablet)).json()["token"]
+
+    # So do a new password, deactivating the account, and two months without use.
+    r = await site.post("account/password", {"current": "my-own-password", "password": "my-next-password"}, session)
+    assert r.status_code == 200 and (await renew(tablet)).status_code == 401
+    phone = await sign_in("my-next-password")
+    await site.http.patch(f"/api/admin/users/{di['id']}", headers=site.boss, json={"active": False})
+    assert (await renew(phone)).status_code == 401
+    await site.http.patch(f"/api/admin/users/{di['id']}", headers=site.boss, json={"active": True})
+    phone = await sign_in("my-next-password")
+    later = time.time() + 61 * 86400
+    monkeypatch.setattr("pms_agent.devices.time.time", lambda: later)
+    assert (await renew(phone)).status_code == 401
+    for nonsense in ("x", "a.b", f"{phone.split('.')[0]}."):
+        assert (await renew(nonsense)).status_code == 401
+
+
+@needs_db
+@pytest.mark.anyio
+async def test_a_phone_gets_its_token_after_the_last_step(site):
+    ann, session = await site.member("Ann", "my-own-password")
+    secret, _ = await site.two_factor(session, "my-own-password")
+    await site.post(f"admin/users/{ann['id']}/reset-password", who=site.boss)
+    temporary = PASSWORD.search((await site.mails(3))[2]["text"])[1]
+    phone = {"device": "Pixel 10"}
+    r = (await site.post("auth/verify", {"login": ann["email"], "password": temporary, **phone})).json()
+    assert r["next"] == "code" and "token" not in r
+    step = {"email": ann["email"], "session": r["session"], **phone}
+    r = await site.post("auth/code", {**step, "code": "000000"})
+    assert r.status_code == 401 and "token" not in r.json()
+    r = (await site.post("auth/code", {**step, "code": app_code(secret)})).json()
+    assert r["next"] == "password" and "token" not in r
+    r = (await site.post("auth/password/first", {**step, "password": "one-of-my-own"})).json()
+    assert r["next"] is None
+    renewed = (await site.post("auth/devices/renew", {"token": r["token"]})).json()
+    assert renewed["session"] == r["session"] != step["session"]
+
+
+@needs_db
+@pytest.mark.anyio
 async def test_administrators_reset_passwords_and_two_factor(site):
     ann, session = await site.member("Ann", "my-own-password")
     await site.two_factor(session, "my-own-password")

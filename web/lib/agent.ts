@@ -65,6 +65,31 @@ export async function relay(
   });
 }
 
+/** An answer's server-sent events, relayed as the agent sends them. The answer goes on in the agent
+ * when this connection closes. */
+export async function followStream(req: Request, path: string, body?: string): Promise<Response> {
+  let upstream: Response;
+  try {
+    upstream = await fetch(`${AGENT_URL}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: agentHeaders(req.headers, body === undefined ? {} : { "content-type": "application/json" }),
+      body,
+      signal: req.signal,
+    });
+  } catch {
+    return Response.json({ detail: messages(requestLocale(req)).serviceUnreachable }, { status: 502 });
+  }
+  if (upstream.status === 401) return signedOut(req);
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: {
+      "content-type": upstream.headers.get("content-type") ?? "application/json",
+      "cache-control": "no-cache, no-transform",
+      "x-accel-buffering": "no",
+    },
+  });
+}
+
 /** The signed-in user's account in the user directory, or null (accounts off, or not a user). For
  * pages, with their request's headers: goes to sign in and back to `path` if the session ended. */
 export async function currentAccount(from: Headers, path: string): Promise<Account | null> {

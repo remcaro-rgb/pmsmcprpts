@@ -1,0 +1,8 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "To attach a photo to your question.",
+    "NSPhotoLibraryUsageDescription": "To attach a picture to your question.",
+    "NSMicrophoneUsageDescription": "To write your question from your voice.",
+    "NSSpeechRecognitionUsageDescription": "To write your question from your voice."
+  }
+}

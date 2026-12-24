@@ -1,0 +1,37 @@
+# In Spanish, and dark; then signing out.
+appId: co.goliatt.app
+---
+- runFlow: ../open.yaml
+- extendedWaitUntil:
+    visible: "Occupancy today.*"
+    timeout: 90000
+- tapOn: "Account"
+- takeScreenshot: 24-account
+- tapOn:
+    id: "language"
+- takeScreenshot: 25-language
+- tapOn: "Español"
+- tapOn:
+    id: "appearance"
+- tapOn: "Oscura"
+- waitForAnimationToEnd
+- takeScreenshot: 26-cuenta
+- tapOn: "Inicio"
+- extendedWaitUntil:
+    visible: "Ocupación hoy.*"
+    timeout: 20000
+- takeScreenshot: 27-inicio
+- tapOn: "Cuenta"
+- scrollUntilVisible:
+    element:
+      id: "sign-out"
+- tapOn:
+    id: "sign-out"
+- tapOn:
+    text: "Cerrar sesión"
+    index: 0 # the question's button, above the one just tapped
+- extendedWaitUntil:
+    visible:
+      id: "login"
+    timeout: 20000
+- takeScreenshot: 28-signed-out

@@ -1,61 +1,15 @@
 "use client";
 
 import { useState } from "react";
-import { change, longDate, mediumDate, money, pct, pp, stamp, trend, type HotelOverview, type Period } from "@/lib/home";
+import { kpiTiles, longDate, mediumDate, stamp, type HotelOverview, type Period } from "@/lib/home";
 import type { StarterCategory } from "@/lib/i18n";
 import { useI18n } from "./I18n";
 import Recommendations from "./Recommendations";
-import StatTile, { type Tone } from "./StatTile";
-
-type Tile = {
-  key: string;
-  label: string;
-  value: string;
-  sub: string | null;
-  tone: Tone;
-  series?: (number | null)[];
-  ask: string;
-  wide?: boolean; // two columns on tablets and up, last on phones (so the rest pair up)
-};
+import StatTile from "./StatTile";
 
 function KpiGrid({ hotel, stale, onAsk }: { hotel: HotelOverview; stale: boolean; onAsk: (q: string) => void }) {
   const { locale, t } = useI18n();
-  const year = Number(hotel.today.slice(0, 4)) - 1;
-  const vs = (s: string | null) => (s ? t.vsYear(s, year) : null);
-  const m = (v: number | null) => money(v, hotel.currency, locale);
-  const h = hotel.name;
-  const p = t.periodShort[hotel.period.key];
-  const tiles: Tile[] = [
-    {
-      key: "occupancy", label: t.kpiOccupancyToday, value: pct(hotel.occupancy_today, locale),
-      sub: vs(pp(hotel.occupancy_today_change_pp, locale)), tone: trend(hotel.occupancy_today_change_pp),
-      series: hotel.series.occupancy, ask: t.kpiAsk.occupancy(h),
-    },
-    {
-      key: "moves", label: t.kpiMoves, value: `${hotel.arrivals_today ?? "–"} · ${hotel.departures_today ?? "–"}`,
-      sub: t.kpiMovesSub, tone: "flat", ask: t.kpiAsk.moves(h),
-    },
-    {
-      key: "adr", label: t.kpiAdr(p), value: m(hotel.adr_period), sub: vs(change(hotel.adr_period_change, locale)),
-      tone: trend(hotel.adr_period_change), series: hotel.series.adr, ask: t.kpiAsk.adr(h, p),
-    },
-    {
-      key: "revpar", label: t.kpiRevpar(p), value: m(hotel.revpar_period), sub: vs(change(hotel.revpar_period_change, locale)),
-      tone: trend(hotel.revpar_period_change), series: hotel.series.revpar, ask: t.kpiAsk.revpar(h, p),
-    },
-    {
-      key: "revenue", label: t.kpiRevenue(p), value: m(hotel.revenue_period), sub: vs(change(hotel.revenue_period_change, locale)),
-      tone: trend(hotel.revenue_period_change), series: hotel.series.revenue_period, ask: t.kpiAsk.revenue(h, p),
-    },
-    {
-      key: "gross", label: t.kpiGrossRevenue(p), value: m(hotel.gross_revenue_period), sub: vs(change(hotel.gross_revenue_period_change, locale)),
-      tone: trend(hotel.gross_revenue_period_change), series: hotel.series.gross_revenue_period, ask: t.kpiAsk.gross(h, p), wide: true,
-    },
-    {
-      key: "next30", label: t.kpiNext30, value: pct(hotel.occupancy_next_30, locale), sub: t.kpiOnBooks(money(hotel.revenue_next_30, hotel.currency, locale, 100_000)),
-      tone: "flat", series: hotel.series.occupancy_next_30, ask: t.kpiAsk.next30(h),
-    },
-  ];
+  const tiles = kpiTiles(hotel, t, locale);
   return (
     <ul
       className={`grid grid-cols-2 gap-2 transition-opacity sm:grid-cols-4 sm:gap-2.5 ${stale ? "opacity-60" : ""}`}

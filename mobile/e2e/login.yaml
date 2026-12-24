@@ -1,0 +1,27 @@
+# Signs in as ${LOGIN} with ${PASSWORD}, up to leaving the form: a slow simulator can lose some of
+# the letters typed, and then it's done again.
+appId: co.goliatt.app
+---
+- retry:
+    maxRetries: 3
+    commands:
+      # At its end: erasing takes what's before the cursor.
+      - tapOn:
+          id: "login"
+          point: "95%,50%"
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - eraseText
+      - inputText: ${LOGIN}
+      - assertVisible: ${LOGIN}
+      - tapOn:
+          id: "password"
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - eraseText
+      - inputText: ${PASSWORD}
+      - pressKey: Enter
+      - extendedWaitUntil:
+          notVisible:
+            id: "login"
+          timeout: 30000

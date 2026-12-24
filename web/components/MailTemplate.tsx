@@ -9,7 +9,7 @@ import Chevron from "./Chevron";
 import { useI18n } from "./I18n";
 import { Icon, type IconName } from "./Icons";
 
-export type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
+export type Api = (path: string, method?: string, body?: unknown, background?: boolean) => Promise<any>;
 
 export const button = "rounded-lg border border-stone-200 px-3 py-1.5 text-sm hover:bg-stone-100 disabled:opacity-50 disabled:hover:bg-transparent dark:border-stone-700 dark:hover:bg-stone-900";
 export const primary = "rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50";
@@ -418,7 +418,7 @@ function Preview({ api, design, kind, onKind, busy }: {
   useEffect(() => {
     let current = true;
     const timer = setTimeout(async () => {
-      const d = await api("mail/preview", "POST", JSON.parse(request));
+      const d = await api("mail/preview", "POST", JSON.parse(request), true);
       if (d && current) setMail(d);
     }, 200);
     return () => {

@@ -46,6 +46,24 @@ export function chartOf(result: unknown): ChartPayload | LegacyChart | null {
 
 export const fileUrl = (f: FileInfo) => `/api/files/${f.file_id}`;
 
+export type FileKind = "xlsx" | "pptx" | "docx" | "pdf" | "png" | "other";
+
+const FILE_KINDS: Record<string, FileKind> = {
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/pdf": "pdf",
+  "image/png": "png",
+};
+
+export const fileKind = (f: FileInfo): FileKind => FILE_KINDS[f.mime] ?? "other";
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
 export type ToolPart = {
   kind: "tool";
   id: string;
@@ -148,6 +166,8 @@ export function applyEvent(msg: AssistantMessage, ev: SseEvent): AssistantMessag
       return { ...msg, status: "refused", error: d.message };
     case "error":
       return { ...msg, status: "error", error: d.message };
+    case "stopped":
+      return { ...msg, status: "stopped" };
     default:
       return msg;
   }
@@ -220,9 +240,11 @@ export function groupConversations(
   return (Object.keys(groups) as GroupKey[]).filter((k) => groups[k].length).map((key) => ({ key, items: groups[key] }));
 }
 
-/** A saved conversation: each turn's question and the events its answer streamed. */
+/** A saved conversation: each turn's question and the events its answer streamed, and the question
+ * it's answering right now, if any (followed with lib/answer.ts). */
 export type SavedConversation = ConversationSummary & {
   turns: { user: string; events: SseEvent[]; feedback?: "up" | "down" | null }[];
+  answering?: { answer_id: string; user: string };
 };
 
 /** Rebuilds the messages of a saved conversation by replaying each answer's events. */

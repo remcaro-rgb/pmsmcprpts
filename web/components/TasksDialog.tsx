@@ -2,10 +2,17 @@
 
 import { useEffect, useRef } from "react";
 import type { Messages } from "@/lib/i18n";
-import { runTime, scheduleText, zoneCity, type Report } from "@/lib/reports";
+import { lastRun, runTime, scheduleText, zoneCity, type Report, type RunOutcome } from "@/lib/reports";
 import { Icon, type IconName } from "./Icons";
 import { useI18n } from "./I18n";
 import Modal from "./Modal";
+
+const OUTCOME: Record<RunOutcome, { tone: string; icon: IconName }> = {
+  never: { tone: "text-stone-600 dark:text-stone-400", icon: "clock" },
+  ok: { tone: "text-green-700 dark:text-green-400", icon: "check" },
+  partial: { tone: "text-amber-800 dark:text-amber-300", icon: "bell" },
+  error: { tone: "text-red-700 dark:text-red-400", icon: "close" },
+};
 
 export type TaskExample = Messages["taskExamples"][number];
 
@@ -47,16 +54,6 @@ export default function TasksDialog({
     return () => clearInterval(timer);
   }, []);
 
-  function lastRun(task: Report): { text: string; tone: string; icon: IconName } | null {
-    if (!task.last_run) return { text: t.taskNever, tone: "text-stone-600 dark:text-stone-400", icon: "clock" };
-    if (!task.last_status) return null; // sent before results were kept
-    const when = runTime(task.last_run, task.timezone, locale);
-    if (task.last_status === "ok") return { text: t.taskLastOk(when), tone: "text-green-700 dark:text-green-400", icon: "check" };
-    if (task.last_status === "partial")
-      return { text: t.taskLastPartial(when, task.last_detail ?? ""), tone: "text-amber-800 dark:text-amber-300", icon: "bell" };
-    return { text: t.taskLastFailed(when, t.taskErrors[task.last_detail ?? ""] ?? t.taskErrors.answer), tone: "text-red-700 dark:text-red-400", icon: "close" };
-  }
-
   const action =
     "inline-flex items-center gap-1.5 rounded-lg border border-stone-200 px-2.5 py-1 text-sm text-stone-700 max-sm:min-h-11 max-sm:px-3 hover:bg-stone-100 dark:border-stone-700 dark:text-stone-200 dark:hover:bg-stone-800";
 
@@ -94,7 +91,7 @@ export default function TasksDialog({
           ) : tasks.length ? (
             <ul className="space-y-3">
               {tasks.map((task) => {
-                const last = lastRun(task);
+                const last = lastRun(task, t, locale);
                 return (
                   <li key={task.id} className="space-y-2 rounded-xl border border-stone-200 p-4 dark:border-stone-800" data-testid="task">
                     <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -123,8 +120,8 @@ export default function TasksDialog({
                         </div>
                       )}
                       {last && (
-                        <div className={`flex items-start gap-2 ${last.tone}`}>
-                          <dt><Icon name={last.icon} className="mt-0.5 size-4" /></dt>
+                        <div className={`flex items-start gap-2 ${OUTCOME[last.outcome].tone}`}>
+                          <dt><Icon name={OUTCOME[last.outcome].icon} className="mt-0.5 size-4" /></dt>
                           <dd className="min-w-0 break-words" data-testid="last-run">{last.text}</dd>
                         </div>
                       )}

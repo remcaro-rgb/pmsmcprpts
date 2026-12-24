@@ -178,7 +178,7 @@ async def test_attached_files(tmp_path):
 
         r = await http.post("/api/chat", json={"message": "A report like this", "files": [file["file_id"]]}, headers=ana)
         events = parse_sse(r.text)
-        assert [e for e, _ in events] == ["conversation", "text", "done"]
+        assert [e for e, _ in events] == ["conversation", "files", "text", "done"]
         asked = client.messages.requests[-1]["messages"][0]["content"]
         assert asked == ("A report like this\n\n<attached_files>\n"
                          f'- "Plantilla mensual.xlsx" (file_id {file["file_id"]}, xlsx, 1 KB)\n</attached_files>')

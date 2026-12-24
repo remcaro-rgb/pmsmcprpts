@@ -1,0 +1,51 @@
+# A document, scheduled as a report; then the reports and the saved chats.
+appId: co.goliatt.app
+---
+- runFlow: ../new-chat.yaml
+- tapOn:
+    id: "message"
+- inputText: "excel"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible: ".*Monthly KPIs.*xlsx.*" # an iPhone reads out "Open: " first
+    timeout: 120000
+- waitForAnimationToEnd:
+    timeout: 3000
+- takeScreenshot: 17-excel
+- tapOn: "Schedule"
+- extendedWaitUntil:
+    visible:
+      id: "report-name"
+    timeout: 10000
+- takeScreenshot: 18-schedule
+- scrollUntilVisible:
+    element:
+      id: "save"
+- takeScreenshot: 19-schedule-end
+- tapOn:
+    id: "save"
+- extendedWaitUntil:
+    visible: "Scheduled. Next.*"
+    timeout: 20000
+- takeScreenshot: 20-scheduled
+- runFlow: ../back.yaml
+- tapOn: "Reports"
+- extendedWaitUntil:
+    visible: "Hasn't run yet"
+    timeout: 20000
+- takeScreenshot: 21-reports
+- tapOn: "Chats"
+- extendedWaitUntil:
+    visible: "bar chart of occupancy.*"
+    timeout: 20000
+- takeScreenshot: 22-chats
+- tapOn:
+    id: "conversation"
+    index: 0
+- extendedWaitUntil:
+    visible:
+      id: "answer-more"
+    timeout: 30000
+- takeScreenshot: 23-saved-chat
+- runFlow: ../back.yaml

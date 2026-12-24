@@ -450,6 +450,14 @@ stream of server-sent events:
 | `text` | `{text}`: answer text, streamed |
 | `done` | `{stop_reason, usage, requests, model}`: `usage` is summed over all `requests` Claude API calls of the turn; `model` is the model that answered |
 | `refusal` / `error` | `{message, ...}`: the turn failed and is not kept in the history |
+| `stopped` | `{}`: someone stopped it; not kept either |
+| `files`, `asked` | `{files}` attached to the question, and `{hotel, period}` it was asked about |
+
+Every event has a number (its `id`). The answer goes on when the connection closes (a phone that sleeps,
+a page that reloads): `GET /api/chat/{answer_id}?after=12` sends the events after number 12 and the rest
+as they happen, up to 15 minutes after the answer ended. `answer_id` is a name the asker makes up and
+sends with the question (8 to 64 letters, digits and hyphens); the same one sent twice asks once. Only
+`POST /api/chat/{answer_id}/stop` ends an answer early.
 
 Details:
 - **Model:** `claude-sonnet-5-5` at `medium` effort (`PMS_CLAUDE_MODEL`, `PMS_CLAUDE_EFFORT`) until an
@@ -472,7 +480,7 @@ Details:
 | Endpoint | |
 |---|---|
 | `GET /api/conversations` | `{conversations: [{id, title, updated, pinned}]}`, pinned first, then newest |
-| `GET /api/conversations/{id}` | `{id, title, updated, turns: [{user, events, feedback}]}` |
+| `GET /api/conversations/{id}` | `{id, title, updated, turns: [{user, events, feedback}]}`, plus `answering: {answer_id, user}` while it answers a question |
 | `PATCH /api/conversations/{id}` | `{title?, pinned?}`: rename or pin |
 | `DELETE /api/conversations/{id}` | 204; 409 while it is answering |
 | `GET /api/overview?hotel=&period=` | The home screen's key figures and alerts (MCP `get_overview`), kept 5 minutes per user |
@@ -503,7 +511,8 @@ with its input (the SQL, or the KPI parameters) and the result table. Charts app
 interactive (tooltips on every mark), fitted to the column at any width, with a "Show data" table
 and a PNG download. Spreadsheets, decks and reports appear as download cards. There's a Stop button and
 starter questions, and it works at phone width. It starts in light colors; the sun/moon button in the header switches to dark (remembered in the `pms_theme` cookie). A sidebar (a drawer on
-phones) lists saved conversations to reopen or delete; the open one is kept in the address (`?c=…`). The browser only talks
+phones) lists saved conversations to reopen or delete; the open one is kept in the address (`?c=…`). An answer goes on through a
+reload or a lost connection (`web/lib/answer.ts`); only Stop ends it. The browser only talks
 to the site's own `/api/chat` and `/api/files/{id}` routes, which proxy the agent (`AGENT_URL`).
 
 ### Home screen
@@ -564,7 +573,8 @@ asks the next question. The text under it says the main figures on its own, for 
 - **Adding a component:** describe its props with Zod and say when to use it in
   `web/lib/genui-catalog.ts`, give it its React component in `web/app/genui.tsx`, and run
   `npm test -- -u` in `web/`, which writes the list that the assistant reads
-  (`agent/pms_agent/genui_catalog.json`). The tests fail while the two differ.
+  (`agent/pms_agent/genui_catalog.json`). The phone app draws the same ones with its own components:
+  add it to `mobile/src/components/Interface.tsx` too. The tests fail while any of them differ.
 
 ### Saved reports
 
@@ -837,6 +847,51 @@ assignments (the hotels are recreated), but keeps the accounts. For
 Claude Desktop on the same machine (stdio), `PMS_LOCAL_USER=you@example.com` makes the MCP server
 act as that account.
 
+### Sign-in for the mobile app
+
+With `WEB_AUTH=password`, the app signs in with the same accounts, through the website:
+
+| Endpoint | |
+|---|---|
+| `GET /api/app-config` | Public: `{min_version, sign_in: "password" \| "oidc" \| "none", uploads: {max_bytes, max_files, extensions}}` |
+| `POST /auth/device` | `{login, password, device}` gives `{access_token, expires_in, refresh_token}`; `device` is the phone's name. With 2FA on, or a temporary password, it gives `{next: "code" \| "password", step, email}` instead |
+| `POST /auth/device/code` | `{step, code, lost}`: the second step with 2FA; `lost: "yes"` with a recovery code turns 2FA off |
+| `POST /auth/device/password` | `{step, password}`: a password of their own in place of the temporary one |
+| `POST /auth/device/renew` | `{refresh_token}` gives new ones of both; 401 when the phone has to sign in again |
+| `POST /auth/device/sign-out` | `{refresh_token}` cancels that phone's sign-in |
+| `GET /api/me` | `{email, name, is_admin}` of who is signed in |
+
+Each step answers like the first one: with the tokens, or with what is still missing. A `step` lasts 10
+minutes; 410 means starting again. The app sends the access token as `Authorization: Bearer` to the same
+`/api` routes the website uses. It lasts 15 minutes. The renewal token works once, and also while its
+replacement hasn't been used, in case the reply got lost; an older copy cancels the sign-in. A sign-in also
+ends after 60 days without use, with a new password, and when the account is deactivated or deleted. The
+agent keeps only hashes of these tokens, next to the conversations (`agent/pms_agent/devices.py`). A server
+with `WEB_PASSWORD` can't be used from the app, because both need the `Authorization` header.
+
+### iOS and Android app
+
+`mobile/` is the app for phones: the same sign-in, key figures, recommendations, chat, files, saved reports
+and scheduled tasks as the website, in English and Spanish. Administration, and turning 2FA on or off, stay
+on the website. It's one React Native project ([Expo](https://docs.expo.dev)) for both systems, and it
+imports `web/lib` directly (`@web/…`), so the chat's logic, texts and number formats are the same code:
+changing them there changes both.
+
+To try it on a Mac, install Xcode (iPhone simulator) or Android Studio (emulator), then:
+
+```bash
+cd mobile
+npm ci
+GOLIATT_SERVER_URL=http://localhost:3000 npx expo run:ios       # your own website, with WEB_AUTH=password
+npx expo run:android                                            # without the variable: the demo server
+adb reverse tcp:3000 tcp:3000                                   # lets the emulator reach this machine's localhost
+```
+
+`mobile/e2e/servers.sh` starts every server with test data on port 3102, for trying the app without a
+Claude API key. An answer goes on when the phone sleeps or loses its connection, and the app picks it up
+again on coming back. The phone keeps the renewal token in its secure storage (Keychain or Keystore) and
+the last key figures seen; signing out erases both. App Store and Google Play aren't set up yet.
+
 ### AI model
 
 **Admin → AI model** sets what the assistant answers with, for everyone: the Anthropic API key, the
@@ -973,11 +1028,23 @@ or to a stand-in for Resend once an administrator sets it up.
 
 The browser tests start the stand-in agent and the production build, then check a starter
 question end to end (tool card, SQL, result table, Markdown answer), follow-up questions in one
-conversation, Stop, refusals, interactive charts (tooltips, bars with a trend line and a second
+conversation, Stop, reloading during an answer, refusals, interactive charts (tooltips, bars with a trend line and a second
 axis, data table, PNG download) and downloading a generated .xlsx, .pptx and .pdf. The stand-in
-understands "trend", "chart", "excel", "deck", "report", "every day" and "every Sunday" in a question, and
+understands "trend", "chart", "excel", "deck", "report", "slow", "every day" and "every Sunday" in a question, and
 draws interfaces for "dashboard", "compare dates" and "tabs" (and a faulty one first for "broken"). If Playwright's own Chromium isn't installed, set
 `PW_CHROMIUM_PATH` to a Chromium binary.
+
+App:
+
+```bash
+cd mobile
+npm run typecheck && npm test
+```
+
+`.github/workflows/mobile.yml` also builds the app on every pull request that touches it, and walks
+through it on an iPhone simulator and an Android emulator with [Maestro](https://maestro.dev)
+(`mobile/e2e/walk.sh`), also in large text and with no connection. The run's artifacts have a picture
+of each screen and the built app.
 
 ### Live check against the Claude API
 

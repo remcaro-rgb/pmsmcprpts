@@ -5,8 +5,9 @@ import hmac
 import json
 import logging
 import re
+import secrets
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from datetime import time as dt_time
@@ -22,9 +23,11 @@ from pydantic import BaseModel, Field, field_validator
 from .accounts import TEXT as ACCOUNT_TEXT
 from .accounts import Accounts
 from .ai_settings import AiSettings
+from .answers import Answer, Answers
 from .api_log import ApiLog, CallQuery
 from .config import Settings
 from .conversations import ConversationStore
+from .devices import Devices
 from .digest import Digest
 from .fns_hotels import LOG_SORTS, FnsHotels
 from .google_files import GoogleFiles
@@ -48,6 +51,7 @@ FILE_ID = re.compile(r"^[0-9a-f]{32}$")
 
 
 HOTEL_CODE = r"^[A-Za-z0-9_-]{1,12}$"
+ANSWER_ID = r"^[A-Za-z0-9-]{8,64}$"
 Period = Literal["mtd", "last_month", "last_7", "last_30", "ytd"]
 
 
@@ -65,6 +69,8 @@ class ChatRequest(BaseModel):
     period: Period | None = None
     # The browser's time zone (IANA name): the clock of the tasks scheduled in the chat.
     timezone: str | None = Field(default=None, max_length=64)
+    # Names the answer, to follow it again or stop it. Sending the same one twice asks once.
+    answer_id: str | None = Field(default=None, pattern=ANSWER_ID)
 
 
 class ConversationChange(BaseModel):
@@ -274,15 +280,25 @@ class InLanguage(BaseModel):
     language: Literal["en", "es"] = "en"
 
 
+# What a phone calls itself when it signs in to the mobile app; null: it's the website.
+Device = Annotated[str | None, Field(max_length=100)]
+
+
 class SignIn(BaseModel):
     login: str = Field(min_length=1, max_length=254)  # email or unique ID
     password: str = Field(min_length=1, max_length=200)
+    device: Device = None
+
+
+class DeviceToken(BaseModel):
+    token: str = Field(min_length=1, max_length=200)
 
 
 class SignInStep(InLanguage):
-    """What the website kept, sealed, when the password was right: whose sign-in it is."""
+    """What the website or the phone kept, sealed, when the password was right: whose sign-in it is."""
     email: str = Field(min_length=3, max_length=254)
     session: str = Field(min_length=1, max_length=40)
+    device: Device = None
 
 
 class SignInCode(SignInStep):
@@ -317,10 +333,6 @@ class Confirm(InLanguage):
 
 class Code(InLanguage):
     code: str = Field(min_length=1, max_length=40)
-
-
-def _sse(event: str, data: Any) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False, default=str)}\n\n"
 
 
 def _user(header: str | None) -> str | None:
@@ -383,10 +395,12 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     mailer = Mailer(settings, admin_store, resend_transport)
     messenger = Messenger(settings, mailer)
     agent = ChatAgent(settings, client, mcp_target, ai, calls=calls)
+    answers = Answers()
     uploads = UploadStore(settings.artifacts_dir)
     google = GoogleFiles(uploads, google_transport)
     overviews = Overviews(agent)
     directory = UserDirectory(settings.app_database_url) if settings.app_database_url else None
+    devices = Devices(store, directory) if directory else None
     failures: dict[str, list[float]] = {}  # sign-in failures per login / user id, for lockout
     email_sends: dict[str, list[float]] = {}  # manual email triggers per user, rate-limited
 
@@ -498,6 +512,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         finally:
             for task in [*jobs, *background, *mailing, *reports.running.values()]:
                 task.cancel()
+            answers.close()
             if directory is not None:
                 await directory.close()
             if fns is not None:
@@ -579,15 +594,16 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         """What the sign-in page can offer."""
         return {"password_reset": accounts is not None and await accounts.can_reset()}
 
-    def signed_in(account: User, code_given: bool = False) -> dict[str, Any]:
+    async def signed_in(account: User, device: str | None, code_given: bool = False) -> dict[str, Any]:
         """The account, and what is left before the website opens its session: `code` (2FA) or
-        `password` (they have a temporary one)."""
+        `password` (they have a temporary one). With nothing left, a phone gets its renewal token."""
         left = "code" if account.two_factor and not code_given else "password" if account.temporary_until else None
-        return {**account.public(), "session": account.session, "next": left}
+        token = {} if left or device is None else {"token": await devices.sign_in(account, device.strip())}
+        return {**account.public(), "session": account.session, "next": left, **token}
 
     @app.post("/api/auth/verify")
     async def verify(body: SignIn) -> dict[str, Any]:
-        """Password sign-in for the website. At most 10 failures per login/account in 15 minutes."""
+        """Password sign-in. At most 10 failures per login/account in 15 minutes."""
         directory = need_directory()
         uid = await directory.resolve_login_id(body.login)
         keys = [body.login.strip().lower(), *([] if uid is None else [f"uid:{uid}"])]
@@ -598,7 +614,7 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         forgive(*keys, account.email.lower())
         if account.temporary_until and account.temporary_until < datetime.now(UTC):
             raise HTTPException(410, "This temporary password has expired.")
-        return signed_in(account)
+        return await signed_in(account, body.device)
 
     async def at_step(body: SignInStep) -> User:
         account = await need_directory().get_by_email(body.email)
@@ -620,14 +636,14 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         """The second step, with 2FA on. `recovery`: they used one of their recovery codes."""
         account = await at_step(body)
         if not account.two_factor:  # turned off meanwhile
-            return {**signed_in(account), "recovery": False}
+            return {**await signed_in(account, body.device), "recovery": False}
         recovery = await check_code(account, body.code, body.language) == "recovery"
         if recovery:
             log.info("%s signed in with a recovery code", account.email)
         if recovery and body.turn_off:
             await turn_off_two_factor(account, body.language)
             account = await at_step(body)
-        return {**signed_in(account, code_given=True), "recovery": recovery}
+        return {**await signed_in(account, body.device, code_given=True), "recovery": recovery}
 
     @app.post("/api/auth/password/first")
     async def first_password(body: FirstPassword) -> dict[str, Any]:
@@ -641,7 +657,22 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             raise user_error(e) from None
         if changed is None:
             raise HTTPException(410, "Sign in again.")
-        return signed_in(changed, code_given=True)
+        return await signed_in(changed, body.device, code_given=True)
+
+    @app.post("/api/auth/devices/renew")
+    async def renew_device(body: DeviceToken) -> dict[str, str]:
+        """The next token of a phone, for one it has."""
+        need_directory()
+        renewed = await devices.renew(body.token)
+        if renewed is None:
+            raise HTTPException(401, "Sign in again.")
+        account, token = renewed
+        return {"email": account.email, "session": account.session, "token": token}
+
+    @app.post("/api/auth/devices/sign-out", status_code=204)
+    async def sign_out_device(body: DeviceToken) -> None:
+        need_directory()
+        devices.sign_out(body.token)
 
     @app.post("/api/auth/password/forgot", status_code=202)
     async def forgot_password(body: Forgot) -> dict[str, bool]:
@@ -1217,9 +1248,17 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         except UploadError as e:
             raise HTTPException(e.status, MESSAGES[body.language][e.code]) from None
 
+    def follow(answer: Answer, after: int = 0) -> StreamingResponse:
+        return StreamingResponse(answer.follow(after), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
     @app.post("/api/chat")
     async def chat(req: ChatRequest, x_pms_user: str | None = Header(default=None)) -> StreamingResponse:
+        """Asks a question and streams its answer. The answer goes on if the connection closes: GET
+        /api/chat/{answer_id} follows it again, and POST /api/chat/{answer_id}/stop ends it."""
         user = await active_user(x_pms_user, req.language)
+        if req.answer_id and (asked_before := answers.get(user, req.answer_id)):
+            return follow(asked_before)
         files = [uploads.get(file_id, user) for file_id in dict.fromkeys(req.files)]
         if not all(files):
             raise HTTPException(410, MESSAGES[req.language]["upload_missing"])
@@ -1235,29 +1274,49 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
         if conv.lock.locked():
             raise HTTPException(409, MESSAGES[req.language]["busy"])
 
-        async def stream() -> AsyncIterator[str]:
-            async with conv.lock:
-                yield _sse("conversation", {"id": conv.id})
-                copies, unopened = await google.attach(user, message, files)
-                attached = [*files, *copies]
-                # Saved with the turn, so the attachments show again when the conversation is reopened.
-                events = [{"event": "files", "data": {"files": attached}}] if attached else []
-                if req.hotel or req.period:  # and what it was asked about, for the answer's own line
-                    events.append({"event": "asked", "data": {"hotel": req.hotel, "period": req.period}})
-                if copies:  # the browser knows the files it sent, not the ones read from links
-                    yield _sse("files", {"files": attached})
-                reasons = MESSAGES[req.language]
-                asked = shown + attachment_note(attached, [(link, reasons[code]) for link, code in unopened])
-                async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period,
-                                               req.timezone, shown=shown):
-                    events.append(ev)
-                    yield _sse(ev["event"], ev["data"])
-                # Only completed turns are kept, matching the history (failed turns are rolled back).
-                if events and events[-1]["event"] == "done":
+        async def write(answer: Answer) -> None:
+            answer.add("conversation", {"id": conv.id})
+            copies, unopened = await google.attach(user, message, files)
+            attached = [*files, *copies]
+            # Saved with the turn, so the attachments show again when the conversation is reopened.
+            events = [{"event": "files", "data": {"files": attached}}] if attached else []
+            if req.hotel or req.period:  # and what it was asked about, for the answer's own line
+                events.append({"event": "asked", "data": {"hotel": req.hotel, "period": req.period}})
+            for ev in events:
+                answer.add(ev["event"], ev["data"])
+            reasons = MESSAGES[req.language]
+            asked = shown + attachment_note(attached, [(link, reasons[code]) for link, code in unopened])
+            async for ev in agent.run_turn(conv, asked, user, req.language, req.hotel, req.period,
+                                           req.timezone, shown=shown):
+                events.append(ev)
+                # Only completed turns are kept, matching the history (failed turns are rolled
+                # back), and before anyone hears it's done.
+                if ev["event"] == "done":
                     store.save_turn(conv, shown, events)
+                answer.add(ev["event"], ev["data"])
 
-        return StreamingResponse(stream(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+        await conv.lock.acquire()  # free, as checked above, so nothing else gets in between
+        answer = answers.start(user, Answer(req.answer_id or secrets.token_hex(16), conv.id, shown), write,
+                               MESSAGES[req.language]["failed"])
+        answer.task.add_done_callback(lambda _: conv.lock.release())
+        return follow(answer)
+
+    async def own_answer(answer_id: str, user_header: str | None) -> Answer:
+        answer = answers.get(await active_user(user_header, "en"), answer_id)
+        if answer is None:
+            raise HTTPException(404, "Answer not found.")
+        return answer
+
+    @app.get("/api/chat/{answer_id}")
+    async def follow_answer(answer_id: str, after: int = Query(default=0, ge=0),
+                            x_pms_user: str | None = Header(default=None)) -> StreamingResponse:
+        """The answer's events after number `after` (each event's id), then the rest as they happen.
+        404 a while after it finished: a completed one is in its conversation."""
+        return follow(await own_answer(answer_id, x_pms_user), after)
+
+    @app.post("/api/chat/{answer_id}/stop", status_code=204)
+    async def stop_answer(answer_id: str, x_pms_user: str | None = Header(default=None)) -> None:
+        await answers.stop(await own_answer(answer_id, x_pms_user))
 
     @app.get("/api/conversations")
     async def list_conversations(x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
@@ -1268,6 +1327,10 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def get_conversation(conversation_id: str, x_pms_user: str | None = Header(default=None)) -> dict[str, Any]:
         user = await active_user(x_pms_user, "en")
         conv = store.load(conversation_id, user)
+        answer = answers.running(user, conversation_id)
+        if answer is not None:  # its question isn't saved yet, nor is a conversation that starts with it
+            conv = conv or {"id": conversation_id, "title": answer.question, "updated": time.time(), "turns": []}
+            conv["answering"] = {"answer_id": answer.id, "user": answer.question}
         if conv is None:
             raise HTTPException(404, "Conversation not found.")
         return conv

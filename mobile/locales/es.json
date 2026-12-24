@@ -1,0 +1,8 @@
+{
+  "ios": {
+    "NSCameraUsageDescription": "Para adjuntar una foto a tu pregunta.",
+    "NSPhotoLibraryUsageDescription": "Para adjuntar una imagen a tu pregunta.",
+    "NSMicrophoneUsageDescription": "Para escribir tu pregunta con la voz.",
+    "NSSpeechRecognitionUsageDescription": "Para escribir tu pregunta con la voz."
+  }
+}

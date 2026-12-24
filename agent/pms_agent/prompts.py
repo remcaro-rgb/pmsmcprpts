@@ -266,6 +266,7 @@ MESSAGES = {
         "test_ask": "This is a test request, sent with the model {model} at {effort} effort. "
                     "Confirm the model and the effort in one short sentence.",
         "not_found": "Conversation not found.",
+        "failed": "An internal error occurred while processing the request.",
         "busy": "This conversation is already answering a message.",
         "sign_in": "Sign in to continue.",
         "no_account": "Your account isn't active. Ask an administrator.",
@@ -309,6 +310,7 @@ MESSAGES = {
         "test_ask": "Esta es una solicitud de prueba, enviada con el modelo {model} y esfuerzo {effort}. "
                     "Confirma el modelo y el esfuerzo en una frase corta.",
         "not_found": "No se encontró la conversación.",
+        "failed": "Ocurrió un error interno al procesar la solicitud.",
         "busy": "Esta conversación todavía está respondiendo un mensaje.",
         "sign_in": "Inicia sesión para continuar.",
         "no_account": "Tu cuenta no está activa. Consulta a un administrador.",

@@ -1,0 +1,10 @@
+# Opens the app and a new chat in it.
+appId: co.goliatt.app
+---
+- runFlow: open.yaml
+- tapOn:
+    id: "ask"
+- extendedWaitUntil:
+    visible:
+      id: "message"
+    timeout: 30000

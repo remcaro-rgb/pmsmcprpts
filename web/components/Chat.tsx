@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AnswerRefused, followAnswer } from "@/lib/answer";
 import {
   applyEvent,
+  formatSize,
   httpErrorMessage,
   messagesFromSaved,
   type AssistantMessage,
@@ -14,16 +16,27 @@ import {
 import { PERIODS, type HotelOverview, type Period } from "@/lib/home";
 import { Dictation, keyboardOnly, rememberKeyboardOnly, speechRecognition } from "@/lib/dictation";
 import { INTL_LOCALE } from "@/lib/i18n";
-import { browserTimezone, requestOf, runTime, TASK_TOOLS, weekdayToday, type Report, type ReportList } from "@/lib/reports";
-import { readSse } from "@/lib/sse";
+import {
+  answerDraft,
+  browserTimezone,
+  changesOf,
+  draftOf,
+  newDraft,
+  newReportOf,
+  runTime,
+  TASK_TOOLS,
+  type Report,
+  type ReportDraft,
+  type ReportList,
+  type ReportMode,
+} from "@/lib/reports";
 import type { Theme } from "@/lib/theme";
 import { MAX_FILES_PER_MESSAGE, UPLOAD_ACCEPT, pastedFiles, uploadProblem, type Attachment } from "@/lib/uploads";
 import AlertsBell from "./AlertsBell";
-import { formatSize } from "./ArtifactCard";
 import AssistantMessageView from "./AssistantMessageView";
 import AttachMenu from "./AttachMenu";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
-import ReportDialog, { type ReportDraft, type ReportMode } from "./ReportDialog";
+import ReportDialog from "./ReportDialog";
 import Home from "./Home";
 import HotelPicker from "./HotelPicker";
 import { Icon } from "./Icons";
@@ -82,7 +95,8 @@ export default function Chat({
   const [pending, setPending] = useState<PendingFile[]>([]);
   const [dragging, setDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
+  // The answer being written: how to leave it, and Stop's request while it's on its way.
+  const answeringRef = useRef<{ id: string; controller: AbortController; stopping?: Promise<unknown> } | null>(null);
   const scrollRef = useRef<HTMLElement>(null);
   const stickToBottom = useRef(true);
   const [conversations, setConversations] = useState<ConversationSummary[] | null>(null);
@@ -109,6 +123,11 @@ export default function Chat({
   async function openConversation(id: string) {
     setSidebarOpen(false);
     if (busy || id === conversationId) return;
+    await loadConversation(id);
+  }
+
+  /** Shows a saved conversation and, if it's answering a question, the rest of that answer. */
+  async function loadConversation(id: string) {
     try {
       const res = await fetch(`/api/conversations/${id}`, { cache: "no-store" });
       if (!res.ok) {
@@ -121,6 +140,17 @@ export default function Chat({
       setMessages(messagesFromSaved(saved));
       setConversationId(saved.id);
       showInAddressBar(saved.id);
+      if (saved.answering) {
+        const { answer_id, user: text } = saved.answering;
+        const [questionId, assistantId] = [crypto.randomUUID(), crypto.randomUUID()];
+        setMessages((m) => [
+          ...m,
+          { role: "user", id: questionId, text },
+          { role: "assistant", id: assistantId, parts: [], status: "streaming", turn: saved.turns.length, feedback: null },
+        ]);
+        follow(answer_id, questionId, assistantId, (after, signal) =>
+          fetch(`/api/chat/${answer_id}?after=${after}`, { cache: "no-store", signal }));
+      }
     } catch {
       flash(t.openFailed); // the current view stays
     }
@@ -366,42 +396,47 @@ export default function Chat({
     ]);
     setInput("");
     if (files.length) setPending([]);
+    const answerId = crypto.randomUUID();
+    const question = JSON.stringify({
+      message: text, conversation_id: askConversation, language: locale, hotel: forHotel ?? hotel, period,
+      files: files.map((f) => f.file_id), timezone: browserTimezone(), answer_id: answerId,
+    });
+    await follow(answerId, questionId, assistantId, (after, signal) =>
+      after === 0
+        ? fetch("/api/chat", { method: "POST", headers: { "content-type": "application/json" }, body: question, signal })
+        : fetch(`/api/chat/${answerId}?after=${after}`, { cache: "no-store", signal }));
+  }
+
+  /** Shows an answer as it's written, until it ends; `open` asks for its events after a number. */
+  async function follow(
+    answerId: string,
+    questionId: string,
+    assistantId: string,
+    open: (after: number, signal: AbortSignal) => Promise<Response>,
+  ) {
     setBusy(true);
     stickToBottom.current = true;
     const update = (fn: (m: AssistantMessage) => AssistantMessage) =>
       setMessages((ms) => ms.map((m) => (m.id === assistantId ? fn(m as AssistantMessage) : m)));
 
     const controller = new AbortController();
-    abortRef.current = controller;
-    try {
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          message: text, conversation_id: askConversation, language: locale, hotel: forHotel ?? hotel, period,
-          files: files.map((f) => f.file_id), timezone: browserTimezone(),
-        }),
-        signal: controller.signal,
-      });
-      if (!res.ok || !res.body) {
-        const body = await res.text();
-        update((m) => ({ ...m, status: "error", error: httpErrorMessage(res.status, body, t) }));
-        return;
+    answeringRef.current = { id: answerId, controller };
+    let id: string | null = null; // the conversation, once the agent says which
+    let pendingDelta: { event: "text" | "thinking"; text: string } | null = null;
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    const flushDelta = () => {
+      if (flushTimer !== null) {
+        clearTimeout(flushTimer);
+        flushTimer = null;
       }
-      let pendingDelta: { event: "text" | "thinking"; text: string } | null = null;
-      let flushTimer: ReturnType<typeof setTimeout> | null = null;
-      const flushDelta = () => {
-        if (flushTimer !== null) {
-          clearTimeout(flushTimer);
-          flushTimer = null;
-        }
-        if (!pendingDelta) return;
-        const batch = pendingDelta;
-        pendingDelta = null;
-        update((m) => applyEvent(m, { event: batch.event, data: { text: batch.text } }));
-      };
+      if (!pendingDelta) return;
+      const batch = pendingDelta;
+      pendingDelta = null;
+      update((m) => applyEvent(m, { event: batch.event, data: { text: batch.text } }));
+    };
+    try {
       try {
-        for await (const ev of readSse(res.body)) {
+        for await (const ev of followAnswer((after) => open(after, controller.signal), { signal: controller.signal })) {
           if (ev.event === "text" || ev.event === "thinking") {
             const chunk = String((ev.data as { text?: string }).text ?? "");
             if (pendingDelta && pendingDelta.event === ev.event) {
@@ -416,13 +451,16 @@ export default function Chat({
           } else {
             flushDelta();
             if (ev.event === "conversation") {
-              const id = (ev.data as { id: string }).id;
+              id = (ev.data as { id: string }).id;
               setConversationId(id);
               showInAddressBar(id);
             } else if (ev.event === "files") {
-              // The message links to Google files: copies of them are now attached to it.
+              // Also copies of the Google files the message links to.
               const attached = (ev.data as { files: Attachment[] }).files;
               setMessages((ms) => ms.map((m) => (m.id === questionId && m.role === "user" ? { ...m, files: attached } : m)));
+            } else if (ev.event === "asked") {
+              const asked = ev.data as { hotel: string | null; period: string | null };
+              if (asked.period) update((m) => ({ ...m, asked: { hotel: asked.hotel, period: asked.period! } }));
             } else {
               update((m) => applyEvent(m, ev));
               if (ev.event === "tool_result" && TASK_TOOLS.includes((ev.data as { name?: string }).name ?? "")) loadReports();
@@ -432,19 +470,29 @@ export default function Chat({
       } finally {
         flushDelta();
       }
-      update((m) =>
-        m.status === "streaming"
-          ? { ...m, status: "error", error: t.connectionClosed }
-          : m,
-      );
-    } catch {
+    } catch (e) {
       if (controller.signal.aborted) update((m) => ({ ...m, status: "stopped" }));
-      else update((m) => ({ ...m, status: "error", error: t.assistantUnreachable }));
+      else if (id && e instanceof AnswerRefused) {
+        // It ended while this page was away (a laptop asleep), too long ago to follow: show what was saved.
+        await loadConversation(id);
+      } else {
+        const error = e instanceof AnswerRefused ? httpErrorMessage(e.status, e.body, t) : id ? t.connectionClosed : t.assistantUnreachable;
+        update((m) => ({ ...m, status: "error", error }));
+      }
     } finally {
-      abortRef.current = null;
+      await answeringRef.current?.stopping; // until then the conversation takes no other question
+      answeringRef.current = null;
       setBusy(false);
       refreshConversations();
     }
+  }
+
+  /** Ends the answer in the agent too: closing the connection alone leaves it going. */
+  function stop() {
+    const answer = answeringRef.current;
+    if (!answer) return;
+    answer.stopping ??= fetch(`/api/chat/${answer.id}/stop`, { method: "POST", signal: AbortSignal.timeout(5000) }).catch(() => {});
+    answer.controller.abort();
   }
 
   async function loadReports() {
@@ -460,40 +508,15 @@ export default function Chat({
     setTimeout(() => setNotice((n) => (n === text ? null : n)), Math.max(5000, text.length * 70));
   }
 
-  /** A new report or task: at the usual time on this browser's clock, to the user's own email. */
-  function newDraft(draft: Partial<ReportDraft>): ReportDraft {
-    return {
-      title: "", question: "", schedule: "daily", weekday: weekdayToday(), time: reportList?.send_time ?? "07:00",
-      timezone: browserTimezone(), recipients: user ? [{ channel: "email", address: user.toLowerCase() }] : [], ...draft,
-    };
-  }
+  const sendTime = reportList?.send_time;
 
   function editReport(r: Report) {
-    const own = newDraft({}).recipients;
-    setDialog({
-      mode: r.schedule === "none" ? "save" : "edit",
-      report: r,
-      draft: {
-        title: r.title, question: r.question, schedule: r.schedule, weekday: r.weekday, time: r.time, timezone: r.timezone,
-        recipients: r.recipients.length ? r.recipients : own, ...(r.document ? { document: { filename: r.document } } : {}),
-      },
-    });
+    setDialog({ mode: r.schedule === "none" ? "save" : "edit", report: r, draft: draftOf(r, user) });
   }
 
   /** Keeps the answer at `index` as a report, or schedules it or a document it made (the quick actions). */
   function keepAnswer(mode: "save" | "schedule", index: number, document?: FileInfo) {
-    const answer = messages[index] as AssistantMessage;
-    setDialog({
-      mode,
-      report: null,
-      draft: newDraft({
-        title: document ? document.filename.replace(/\.[a-z]+$/i, "") : (messages[index - 1] as { text: string }).text.slice(0, 200),
-        question: requestOf(messages, index, t),
-        schedule: mode === "save" ? "none" : document ? "weekly" : "daily",
-        ...(answer.asked ? { asked: answer.asked } : {}),
-        ...(document ? { document } : {}),
-      }),
-    });
+    setDialog({ mode, report: null, draft: newDraft(answerDraft(mode, messages, index, document, t), user, sendTime) });
   }
 
   async function pauseTask(task: Report) {
@@ -511,20 +534,7 @@ export default function Chat({
     const r = await fetch(editing ? `/api/reports/${editing.id}` : "/api/reports", {
       method: editing ? "PATCH" : "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(
-        editing
-          ? {
-              title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
-              // A report kept for the sidebar has no clock or recipients of its own until it's scheduled.
-              ...(draft.schedule !== "none" ? { time: draft.time, recipients: draft.recipients } : {}),
-            }
-          : {
-              title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
-              time: draft.time, timezone: draft.timezone, recipients: draft.schedule === "none" ? [] : draft.recipients,
-              ...(draft.asked ?? { hotel }), language: locale,
-              ...(draft.document?.file_id ? { document: draft.document.file_id, conversation_id: conversationId } : {}),
-            },
-      ),
+      body: JSON.stringify(editing ? changesOf(draft) : newReportOf(draft, { hotel, language: locale, conversationId })),
     }).catch(() => null);
     if (!r?.ok) return r ? httpErrorMessage(r.status, await r.text(), t) : t.assistantUnreachable;
     const saved: Report = await r.json();
@@ -878,7 +888,7 @@ export default function Chat({
             {busy ? (
               <button
                 type="button"
-                onClick={() => abortRef.current?.abort()}
+                onClick={stop}
                 className="flex h-11 shrink-0 items-center gap-1.5 rounded-xl border border-stone-300 px-3 sm:h-9 text-sm font-medium hover:bg-stone-100 dark:border-stone-700 dark:hover:bg-stone-800"
               >
                 <Icon name="stop" className="size-3.5" />
@@ -912,7 +922,7 @@ export default function Chat({
             setDialog({
               mode: "schedule",
               report: null,
-              draft: newDraft(example ? { title: example.title, question: example.text, schedule: example.schedule } : {}),
+              draft: newDraft(example ? { title: example.title, question: example.text, schedule: example.schedule } : {}, user, sendTime),
             })
           }
           onEdit={editReport}

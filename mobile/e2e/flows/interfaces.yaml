@@ -1,0 +1,61 @@
+# Interfaces the assistant draws: a dashboard whose button asks the next question, and a form.
+appId: co.goliatt.app
+---
+- runFlow: ../new-chat.yaml
+- tapOn:
+    id: "message"
+- inputText: "show me a dashboard"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible: "Occupancy and rates moved together.*"
+    timeout: 120000
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 10-dashboard-end
+- scrollUntilVisible:
+    element: "Performance of all hotels"
+    direction: UP
+    timeout: 60000
+- takeScreenshot: 11-dashboard
+- scrollUntilVisible:
+    element: "See cancellations by channel"
+    centerElement: true # not behind the box to ask
+    timeout: 60000
+- tapOn: "See cancellations by channel"
+- extendedWaitUntil:
+    visible: ".*walk_in.*"
+    timeout: 120000
+- takeScreenshot: 12-asked-by-a-button
+- tapOn:
+    id: "message"
+- inputText: "compare dates"
+- tapOn:
+    id: "send"
+- extendedWaitUntil:
+    visible: "Tell me what to compare."
+    timeout: 120000
+- takeScreenshot: 13-form
+- tapOn: "Hotel: Lisbon"
+- takeScreenshot: 14-form-hotels
+- tapOn: "Barcelona"
+- tapOn: "ADR"
+- tapOn:
+    id: "note"
+- inputText: "weekends only"
+- takeScreenshot: 15-form-typing
+- swipe:
+    start: 50%, 40%
+    end: 50%, 25%
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 15-form-without-keyboard
+- tapOn: "Compare"
+- extendedWaitUntil:
+    visible: "Compare these dates with last year[\\s\\S]*Hotel: BCN[\\s\\S]*Note: weekends only"
+    timeout: 20000
+- extendedWaitUntil:
+    visible:
+      id: "answer-more"
+    timeout: 120000
+- takeScreenshot: 16-form-sent

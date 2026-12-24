@@ -1,0 +1,62 @@
+# Signing in, the first-time notice, and the home screen.
+appId: co.goliatt.app
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: "login"
+    timeout: 90000
+- takeScreenshot: 01-sign-in
+- tapOn:
+    id: "login"
+- inputText: "admin@accounts.test"
+- tapOn:
+    id: "password"
+- inputText: "wrong"
+- pressKey: Enter
+- extendedWaitUntil:
+    visible: "Wrong email or password."
+    timeout: 60000
+- takeScreenshot: 02-wrong-password
+- runFlow:
+    file: ../login.yaml
+    env:
+      LOGIN: "admin@accounts.test"
+      PASSWORD: "admin-password-e2e"
+- runFlow:
+    file: ../not-now.yaml
+    env:
+      NEXT: "agree"
+- extendedWaitUntil:
+    visible:
+      id: "agree"
+    timeout: 60000
+- takeScreenshot: 03-notice
+- tapOn:
+    id: "agree"
+
+# Home: the website's figures, in its formats. The first ones can take a slow machine too long.
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            visible: "Try again"
+          commands:
+            - tapOn: "Try again"
+      - extendedWaitUntil:
+          visible: "Occupancy today.*"
+          timeout: 45000
+- takeScreenshot: 04-home
+- tapOn:
+    id: "period"
+- takeScreenshot: 05-period
+- tapOn: "Last month"
+- extendedWaitUntil:
+    visible: "ADR · last month.*"
+    timeout: 60000
+- scrollUntilVisible:
+    element: "Cut OTA cancellations"
+    timeout: 60000
+- takeScreenshot: 06-recommendations

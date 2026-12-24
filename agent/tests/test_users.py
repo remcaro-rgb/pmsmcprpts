@@ -171,4 +171,5 @@ async def test_accounts_off_by_default():
         assert (await http.get("/api/me")).json() == {"directory": False, "user": None}
         assert (await http.get("/api/admin/users", headers={"x-pms-user": "a@b.c"})).status_code == 404
         assert (await http.post("/api/auth/verify", json={"login": "a", "password": "b"})).status_code == 404
+        assert (await http.post("/api/auth/devices/renew", json={"token": "a.b"})).status_code == 404
         assert (await http.post("/api/chat", json={"message": "Hi"})).status_code == 200

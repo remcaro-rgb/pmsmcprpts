@@ -1,7 +1,7 @@
 // Saved reports and scheduled tasks (the agent's /api/reports): a question asked again on fresh
 // data, from the sidebar, or by itself every day, week or month with the answer sent by email.
 
-import type { Message } from "./chat";
+import type { AssistantMessage, FileInfo, Message, UserMessage } from "./chat";
 import { INTL_LOCALE, type Locale, type Messages } from "./i18n";
 import type { Attachment } from "./uploads";
 
@@ -86,6 +86,18 @@ export function runTime(when: number | string, timezone: string, locale: Locale)
   }
 }
 
+export type RunOutcome = "never" | "ok" | "partial" | "error";
+
+/** How a task's last run went, or null for one sent before results were kept. */
+export function lastRun(task: Report, t: Messages, locale: Locale): { text: string; outcome: RunOutcome } | null {
+  if (!task.last_run) return { text: t.taskNever, outcome: "never" };
+  if (!task.last_status) return null;
+  const when = runTime(task.last_run, task.timezone, locale);
+  if (task.last_status === "ok") return { text: t.taskLastOk(when), outcome: "ok" };
+  if (task.last_status === "partial") return { text: t.taskLastPartial(when, task.last_detail ?? ""), outcome: "partial" };
+  return { text: t.taskLastFailed(when, t.taskErrors[task.last_detail ?? ""] ?? t.taskErrors.answer), outcome: "error" };
+}
+
 /** "America/Mexico_City" as people say it: "Mexico City". */
 export const zoneCity = (timezone: string) => (timezone.split("/").pop() ?? timezone).replaceAll("_", " ");
 
@@ -124,3 +136,73 @@ export function taskOf(result: unknown): ChatTask | null {
 
 /** The assistant's tools that change the user's tasks. */
 export const TASK_TOOLS = ["schedule_task", "change_scheduled_task", "cancel_scheduled_task"];
+
+/** A report or task being written, before it's saved. */
+export type ReportDraft = {
+  title: string;
+  question: string;
+  schedule: Schedule;
+  weekday: number;
+  time: string;
+  timezone: string | null;
+  recipients: Recipient[];
+  document?: { file_id?: string; filename: string }; // the document a task makes again
+  asked?: { hotel: string | null; period: string }; // what the answer it comes from was about
+};
+
+/** How the form is used: keeping an answer's question as a report (emailing it is optional), or a
+ * scheduled task: a new one, or one being changed. */
+export type ReportMode = "save" | "schedule" | "edit";
+
+/** A new report or task: at the usual time on this device's clock, to the user's own email. */
+export function newDraft(part: Partial<ReportDraft>, user: string | null, sendTime = "07:00"): ReportDraft {
+  return {
+    title: "", question: "", schedule: "daily", weekday: weekdayToday(), time: sendTime, timezone: browserTimezone(),
+    recipients: user ? [{ channel: "email", address: user.toLowerCase() }] : [], ...part,
+  };
+}
+
+/** The answer at `index` kept as a report, or scheduled (it, or a document it made). */
+export function answerDraft(
+  mode: "save" | "schedule",
+  messages: Message[],
+  index: number,
+  document: FileInfo | undefined,
+  t: Messages,
+): Partial<ReportDraft> {
+  const { asked } = messages[index] as AssistantMessage;
+  return {
+    title: document ? document.filename.replace(/\.[a-z]+$/i, "") : (messages[index - 1] as UserMessage).text.slice(0, 200),
+    question: requestOf(messages, index, t),
+    schedule: mode === "save" ? "none" : document ? "weekly" : "daily",
+    ...(asked ? { asked } : {}),
+    ...(document ? { document } : {}),
+  };
+}
+
+/** A saved report or task, to change it. */
+export function draftOf(r: Report, user: string | null): ReportDraft {
+  return {
+    title: r.title, question: r.question, schedule: r.schedule, weekday: r.weekday, time: r.time, timezone: r.timezone,
+    recipients: r.recipients.length ? r.recipients : newDraft({}, user).recipients,
+    ...(r.document ? { document: { filename: r.document } } : {}),
+  };
+}
+
+/** What the server is sent to change a report. */
+export const changesOf = (draft: ReportDraft) => ({
+  title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
+  // A report that isn't emailed has no clock or recipients of its own until it's scheduled.
+  ...(draft.schedule !== "none" ? { time: draft.time, recipients: draft.recipients } : {}),
+});
+
+/** What the server is sent to save a new report. */
+export const newReportOf = (
+  draft: ReportDraft,
+  { hotel, language, conversationId }: { hotel: string | null; language: Locale; conversationId: string | null },
+) => ({
+  title: draft.title, question: draft.question, schedule: draft.schedule, weekday: draft.weekday,
+  time: draft.time, timezone: draft.timezone, recipients: draft.schedule === "none" ? [] : draft.recipients,
+  ...(draft.asked ?? { hotel }), language,
+  ...(draft.document?.file_id ? { document: draft.document.file_id, conversation_id: conversationId } : {}),
+});
