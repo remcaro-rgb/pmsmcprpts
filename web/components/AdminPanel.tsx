@@ -77,10 +77,11 @@ export default function AdminPanel({ me }: { me: Account }) {
     [t, tab],
   );
 
-  /** Calls the admin API; returns the JSON body, or null after showing the error. */
+  /** Calls the admin API; returns the JSON body, or null after showing the error. A call nobody asked
+      for, in the background, leaves the error in sight. */
   const api = useCallback(
-    async (path: string, method = "GET", body?: unknown) => {
-      setError(null);
+    async (path: string, method = "GET", body?: unknown, background = false) => {
+      if (!background) setError(null);
       try {
         const r = await fetch(`/api/admin/${path}`, {
           method,
