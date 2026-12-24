@@ -40,6 +40,7 @@ export default function Chat() {
   const following = useRef(true); // the newest words stay in view until they scroll up
   const wasBusy = useRef(false);
   const again = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const room = useRef(0); // the height the conversation has on screen
   const asked = { hotel: hotel?.hotel_code ?? null, period };
 
   useEffect(() => {
@@ -113,12 +114,14 @@ export default function Chat() {
         onScrollEndDrag={follow}
         onMomentumScrollEnd={follow}
         onContentSizeChange={() => twice(toEnd)}
-        onLayout={({ nativeEvent: { layout } }) =>
+        onLayout={({ nativeEvent: { layout } }) => {
+          const less = layout.height < room.current;
+          room.current = layout.height;
           twice(() => {
             toEnd();
-            toField(layout.height);
-          })
-        }
+            if (less) toField(layout.height);
+          });
+        }}
       >
         {chat.loading && <Loading label={t.loading} />}
         {chat.failed && <Problem text={chat.failed} again={t.retry} onAgain={chat.reload} />}

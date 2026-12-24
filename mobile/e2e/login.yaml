@@ -1,0 +1,13 @@
+# Types ${LOGIN} in the sign-in form: a simulator that has just started can lose some letters.
+appId: co.goliatt.app
+---
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "login"
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - eraseText
+      - inputText: ${LOGIN}
+      - assertVisible: ${LOGIN}

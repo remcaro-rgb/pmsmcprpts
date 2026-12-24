@@ -53,7 +53,15 @@ function Screens() {
       <StatusBar style={dark ? "light" : "dark"} />
       <HotelsProvider on={inside}>
         <ReportsProvider>
-          <Stack screenOptions={{ headerShadowVisible: false, headerBackButtonDisplayMode: "minimal", contentStyle: { backgroundColor: c.page } }}>
+          <Stack
+            screenOptions={{
+              headerShadowVisible: false,
+              headerBackButtonDisplayMode: "minimal",
+              contentStyle: { backgroundColor: c.page },
+              // Said here too: after an alert, an iPhone asks the screen and not <StatusBar>.
+              statusBarStyle: dark ? "light" : "dark",
+            }}
+          >
             <Stack.Protected guard={outdated}>
               <Stack.Screen name="update" options={{ headerShown: false }} />
             </Stack.Protected>

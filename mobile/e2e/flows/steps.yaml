@@ -7,13 +7,17 @@ appId: co.goliatt.app
     visible:
       id: "login"
     timeout: 90000
-- tapOn:
-    id: "login"
-- inputText: "new@accounts.test"
+- runFlow:
+    file: ../login.yaml
+    env:
+      LOGIN: "new@accounts.test"
 - pressKey: Enter
 - inputText: "kq7m-xw3p-rt9z"
 - pressKey: Enter
-- runFlow: ../not-now.yaml
+- runFlow:
+    file: ../not-now.yaml
+    env:
+      NEXT: "code"
 - extendedWaitUntil:
     visible:
       id: "code"
@@ -43,7 +47,10 @@ appId: co.goliatt.app
 - inputText: "one-of-my-own"
 - takeScreenshot: 32-new-password
 - pressKey: Enter
-- runFlow: ../not-now.yaml
+- runFlow:
+    file: ../not-now.yaml
+    env:
+      NEXT: "agree"
 - extendedWaitUntil:
     visible:
       id: "agree"

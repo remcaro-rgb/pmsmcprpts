@@ -47,6 +47,9 @@ appId: co.goliatt.app
 - swipe:
     start: 50%, 40%
     end: 50%, 25%
+- waitForAnimationToEnd:
+    timeout: 5000
+- takeScreenshot: 15-form-without-keyboard
 - tapOn: "Compare"
 - extendedWaitUntil:
     visible: "Compare these dates with last year[\\s\\S]*Hotel: BCN[\\s\\S]*Note: weekends only"

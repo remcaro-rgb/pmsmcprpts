@@ -1,13 +1,17 @@
 # From the sign-in screen to the first-time notice.
 appId: co.goliatt.app
 ---
-- tapOn:
-    id: "login"
-- inputText: "admin@accounts.test"
+- runFlow:
+    file: login.yaml
+    env:
+      LOGIN: "admin@accounts.test"
 - pressKey: Enter
 - inputText: "admin-password-e2e"
 - pressKey: Enter
-- runFlow: not-now.yaml
+- runFlow:
+    file: not-now.yaml
+    env:
+      NEXT: "agree"
 - extendedWaitUntil:
     visible: "Before you start"
     timeout: 60000

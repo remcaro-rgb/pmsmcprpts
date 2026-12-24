@@ -8,9 +8,10 @@ appId: co.goliatt.app
       id: "login"
     timeout: 90000
 - takeScreenshot: 01-sign-in
-- tapOn:
-    id: "login"
-- inputText: "admin@accounts.test"
+- runFlow:
+    file: ../login.yaml
+    env:
+      LOGIN: "admin@accounts.test"
 - tapOn:
     id: "password"
 - inputText: "wrong"
@@ -24,7 +25,10 @@ appId: co.goliatt.app
 - eraseText
 - inputText: "admin-password-e2e"
 - pressKey: Enter
-- runFlow: ../not-now.yaml
+- runFlow:
+    file: ../not-now.yaml
+    env:
+      NEXT: "agree"
 - extendedWaitUntil:
     visible:
       id: "agree"
