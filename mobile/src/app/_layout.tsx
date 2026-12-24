@@ -52,7 +52,7 @@ function Screens() {
     <ThemeProvider value={theme}>
       <StatusBar style={dark ? "light" : "dark"} />
       <HotelsProvider on={inside}>
-        <ReportsProvider>
+        <ReportsProvider on={inside}>
           <Stack
             screenOptions={{
               headerShadowVisible: false,

@@ -1,7 +1,7 @@
 // Saved reports and scheduled tasks, for the Reports tab, the chat and the form that writes them.
 
 import { useRouter } from "expo-router";
-import { createContext, use, useCallback, useMemo, useState, type ReactNode } from "react";
+import { createContext, use, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   answerDraft,
   changesOf,
@@ -17,7 +17,7 @@ import {
 import type { FileInfo, Message } from "@web/chat";
 import { useAsking } from "@/components/Asking";
 import { useHotels } from "./hotels";
-import { call, ServerError } from "./server";
+import { call, ServerError, SignedOut } from "./server";
 import { useSession } from "./session";
 import { useSettings } from "./settings";
 
@@ -40,7 +40,8 @@ type Reports = {
 
 const Context = createContext<Reports | null>(null);
 
-export function ReportsProvider({ children }: { children: ReactNode }) {
+/** `on`: someone is signed in; when they leave, their reports go with them. */
+export function ReportsProvider({ on, children }: { on: boolean; children: ReactNode }) {
   const { t, locale } = useSettings();
   const router = useRouter();
   const { me } = useSession();
@@ -56,12 +57,21 @@ export function ReportsProvider({ children }: { children: ReactNode }) {
       setList(await call<ReportList>("/api/reports"));
       setFailed(null);
     } catch (e) {
-      setFailed(e instanceof ServerError ? e.message : String(e));
+      if (!(e instanceof SignedOut)) setFailed(e instanceof ServerError ? e.message : String(e));
     }
   }, []);
 
+  useEffect(() => {
+    if (on) return;
+    setList(null);
+    setFailed(null);
+    setForm(null);
+  }, [on]);
+
   const value = useMemo<Reports>(() => {
-    const say = (e: unknown) => notice(e instanceof ServerError ? e.message : t.changeFailed);
+    const say = (e: unknown) => {
+      if (!(e instanceof SignedOut)) notice(e instanceof ServerError ? e.message : t.changeFailed);
+    };
     const open = (next: Form) => {
       setForm(next);
       router.push("/report");

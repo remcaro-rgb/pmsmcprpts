@@ -94,6 +94,15 @@ test("a refused renewal signs this phone out", async () => {
   expect(await stored()).toBeNull();
 });
 
+test("what one person asked for doesn't reach the next one on this phone", async () => {
+  await signedIn();
+  const reports = server.call("/api/reports"); // on its way while they sign out and someone else signs in
+  await server.signOut();
+  await signedIn();
+  await expect(reports).rejects.toBeInstanceOf(server.SignedOut);
+  expect(await server.call("/api/reports")).toEqual({ ok: true });
+});
+
 test("without a connection the sign-in stays", async () => {
   const ended = jest.fn();
   server.whenEnded(ended);

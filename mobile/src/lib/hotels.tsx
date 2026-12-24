@@ -4,7 +4,7 @@
 import { createContext, use, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppState } from "react-native";
 import type { HotelOverview, Period } from "@web/home";
-import { call, ServerError } from "./server";
+import { call, ServerError, SignedOut } from "./server";
 import { read, write } from "./store";
 
 type Hotels = {
@@ -47,6 +47,7 @@ export function HotelsProvider({ on, children }: { on: boolean; children: ReactN
       setFailed(null);
       loadedAt.current = Date.now();
     } catch (e) {
+      if (e instanceof SignedOut) return;
       if (wanted.current === forPeriod) setFailed(e instanceof ServerError ? e.message : String(e));
     }
   }, []);

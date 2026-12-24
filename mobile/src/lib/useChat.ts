@@ -3,7 +3,7 @@
 // picks it up where it was (web/lib/answer.ts).
 
 import { randomUUID } from "expo-crypto";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { AnswerRefused, followAnswer } from "@web/answer";
 import {
@@ -24,7 +24,8 @@ import { useTexts, useSettings } from "./settings";
 const DRAW_MS = 80;
 
 type Asked = { hotel: string | null; period: Period };
-type Question = { answerId: string; questionId: string; assistantId: string; body?: string };
+/** `turn`: the answer's place in the saved conversation. `body` asks it, once; without it, it's already asked. */
+type Question = { answerId: string; questionId: string; assistantId: string; turn: number; conversationId?: string; body?: string };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -54,104 +55,114 @@ export function useChat(savedId: string | null) {
   const left = useRef(false);
 
   /** Shows an answer as it's written, until it ends. */
-  const follow = useCallback(
-    async (question: Question) => {
-      const { answerId, questionId, assistantId, body } = question;
-      const leave = new AbortController();
-      const answer = { id: answerId, leave, connection: new AbortController(), stopping: undefined as Promise<unknown> | undefined };
-      answering.current = answer;
-      lost.current = null;
-      setBusy(true);
-      const update = (fn: (m: AssistantMessage) => AssistantMessage) =>
-        setMessages((all) => all.map((m) => (m.id === assistantId ? fn(m as AssistantMessage) : m)));
+  async function follow(question: Question) {
+    const { answerId, questionId, assistantId, body } = question;
+    const leave = new AbortController();
+    const answer = { id: answerId, leave, connection: new AbortController(), stopping: undefined as Promise<unknown> | undefined };
+    answering.current = answer;
+    lost.current = null;
+    setBusy(true);
+    const update = (fn: (m: AssistantMessage) => AssistantMessage) =>
+      setMessages((all) => all.map((m) => (m.id === assistantId ? fn(m as AssistantMessage) : m)));
 
-      const open = (after: number) => {
-        answer.connection = new AbortController();
-        const signal = answer.connection.signal;
-        return after === 0 && body
-          ? request("/api/chat", { method: "POST", body, signal })
-          : request(`/api/chat/${answerId}?after=${after}`, { signal });
-      };
+    const open = (after: number) => {
+      answer.connection = new AbortController();
+      const signal = answer.connection.signal;
+      return after === 0 && body
+        ? request("/api/chat", { method: "POST", body, signal })
+        : request(`/api/chat/${answerId}?after=${after}`, { signal });
+    };
 
-      let id: string | null = null; // the conversation, once the server says which
-      let waiting = null as { event: "text" | "thinking"; text: string } | null;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const draw = () => {
-        if (timer !== null) clearTimeout(timer);
-        timer = null;
-        const piece = waiting;
-        waiting = null;
-        if (piece) update((m) => applyEvent(m, { event: piece.event, data: { text: piece.text } }));
-      };
-      try {
-        for await (const ev of followAnswer(open, { signal: leave.signal, wait: (ms) => sleep(ms).then(onScreen) })) {
-          if (ev.event === "text" || ev.event === "thinking") {
-            const text = String((ev.data as { text?: string }).text ?? "");
-            if (waiting && waiting.event !== ev.event) draw();
-            waiting = { event: ev.event, text: (waiting?.text ?? "") + text };
-            timer ??= setTimeout(draw, DRAW_MS);
-            continue;
-          }
-          draw();
-          if (ev.event === "conversation") {
-            id = (ev.data as { id: string }).id;
-            setConversationId(id);
-          } else if (ev.event === "files") {
-            const files = (ev.data as { files: Attachment[] }).files;
-            setMessages((all) => all.map((m) => (m.id === questionId && m.role === "user" ? { ...m, files } : m)));
-          } else if (ev.event === "asked") {
-            const { hotel, period } = ev.data as { hotel: string | null; period: string | null };
-            if (period) update((m) => ({ ...m, asked: { hotel, period } }));
-          } else update((m) => applyEvent(m, ev));
+    let id = question.conversationId; // once the server says which
+    let waiting = null as { event: "text" | "thinking"; text: string } | null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const draw = () => {
+      if (timer !== null) clearTimeout(timer);
+      timer = null;
+      const piece = waiting;
+      waiting = null;
+      if (piece) update((m) => applyEvent(m, { event: piece.event, data: { text: piece.text } }));
+    };
+    try {
+      for await (const ev of followAnswer(open, { signal: leave.signal, wait: (ms) => sleep(ms).then(onScreen) })) {
+        if (ev.event === "text" || ev.event === "thinking") {
+          const text = String((ev.data as { text?: string }).text ?? "");
+          if (waiting && waiting.event !== ev.event) draw();
+          waiting = { event: ev.event, text: (waiting?.text ?? "") + text };
+          timer ??= setTimeout(draw, DRAW_MS);
+          continue;
         }
         draw();
-      } catch (e) {
-        draw();
-        if (leave.signal.aborted) update((m) => ({ ...m, status: "stopped" }));
-        else if (e instanceof AnswerRefused) {
-          update((m) => ({ ...m, status: "error", error: httpErrorMessage(e.status, e.body, t) }));
-        } else {
-          // Trying again asks for this same answer, which may well be finished by then.
-          lost.current = question;
-          update((m) => ({ ...m, status: "error", error: e instanceof ServerError ? e.message : t.app.offline }));
-        }
-      } finally {
-        await answer.stopping; // until then the conversation takes no other question
-        if (answering.current === answer) {
-          answering.current = null;
-          setBusy(false);
+        if (ev.event === "conversation") {
+          id = (ev.data as { id: string }).id;
+          setConversationId(id);
+        } else if (ev.event === "files") {
+          const files = (ev.data as { files: Attachment[] }).files;
+          setMessages((all) => all.map((m) => (m.id === questionId && m.role === "user" ? { ...m, files } : m)));
+        } else if (ev.event === "asked") {
+          const { hotel, period } = ev.data as { hotel: string | null; period: string | null };
+          if (period) update((m) => ({ ...m, asked: { hotel, period } }));
+        } else update((m) => applyEvent(m, ev));
+      }
+      draw();
+    } catch (e) {
+      draw();
+      const fail = (error: string) => update((m) => ({ ...m, status: "error", error }));
+      const lose = (why: unknown) => {
+        // Trying again looks for this same answer, which may well be finished by then.
+        lost.current = id ? { ...question, conversationId: id, body: undefined } : question;
+        fail(why instanceof ServerError ? why.message : t.app.offline);
+      };
+      if (leave.signal.aborted) update((m) => ({ ...m, status: "stopped" }));
+      else if (!(e instanceof AnswerRefused)) lose(e);
+      else if (e.status !== 404 || !id) fail(httpErrorMessage(e.status, e.body, t));
+      else {
+        // It ended while the phone was asleep, too long ago to follow: the conversation has it, unless it failed.
+        try {
+          const saved = await call<SavedConversation>(`/api/conversations/${id}`);
+          if (saved.turns.length > question.turn) show(saved);
+          else fail(t.connectionClosed);
+        } catch (why) {
+          if (why instanceof ServerError && why.status === 404) fail(t.connectionClosed);
+          else lose(why);
         }
       }
-    },
-    [t],
-  );
+    } finally {
+      await answer.stopping; // until then the conversation takes no other question
+      if (answering.current === answer) {
+        answering.current = null;
+        setBusy(false);
+      }
+    }
+  }
 
-  const load = useCallback(
-    async (id: string) => {
-      setLoading(true);
-      setFailed(null);
-      try {
-        const saved = await call<SavedConversation>(`/api/conversations/${id}`);
-        if (left.current) return;
-        setTitle(saved.title);
-        const shown = messagesFromSaved(saved);
-        const running = saved.answering;
-        if (running) {
-          const [questionId, assistantId] = [randomUUID(), randomUUID()];
-          shown.push(
-            { role: "user", id: questionId, text: running.user },
-            { role: "assistant", id: assistantId, parts: [], status: "streaming", turn: saved.turns.length, feedback: null },
-          );
-          follow({ answerId: running.answer_id, questionId, assistantId });
-        }
-        setMessages(shown);
-      } catch (e) {
-        setFailed(e instanceof ServerError && e.status !== 404 ? e.message : t.openFailed);
-      }
-      setLoading(false);
-    },
-    [follow, t],
-  );
+  /** Shows a saved conversation, and goes on with the answer being written in it. */
+  function show(saved: SavedConversation) {
+    if (left.current) return;
+    setTitle(saved.title);
+    const shown = messagesFromSaved(saved);
+    const running = saved.answering;
+    if (running) {
+      const [questionId, assistantId, turn] = [randomUUID(), randomUUID(), saved.turns.length];
+      shown.push(
+        { role: "user", id: questionId, text: running.user },
+        { role: "assistant", id: assistantId, parts: [], status: "streaming", turn, feedback: null },
+      );
+      follow({ answerId: running.answer_id, questionId, assistantId, turn, conversationId: saved.id });
+    }
+    setMessages(shown);
+  }
+
+  async function load(id: string) {
+    setLoading(true);
+    setFailed(null);
+    try {
+      show(await call<SavedConversation>(`/api/conversations/${id}`));
+    } catch (e) {
+      setFailed(e instanceof ServerError && e.status !== 404 ? e.message : t.openFailed);
+    }
+    setLoading(false);
+  }
 
   useEffect(() => {
     left.current = false;
@@ -193,7 +204,7 @@ export function useChat(savedId: string | null) {
       message: text, conversation_id: conversationId, language: locale, ...asked,
       files: files.map((f) => f.file_id), timezone: browserTimezone(), answer_id: answerId,
     });
-    follow({ answerId, questionId, assistantId, body });
+    follow({ answerId, questionId, assistantId, turn, body });
   }
 
   /** Asks the last question once more, or for the same answer when only the connection failed. */

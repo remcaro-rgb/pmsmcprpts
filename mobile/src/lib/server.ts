@@ -22,6 +22,13 @@ export class ServerError extends Error {
   }
 }
 
+/** Whoever asked is no longer signed in. The sign-in screen says so; nothing else needs to. */
+export class SignedOut extends ServerError {
+  constructor(message = texts(language).signInToContinue) {
+    super(401, message);
+  }
+}
+
 const KEY = "goliatt.sign-in";
 const KEEP: SecureStore.SecureStoreOptions = { keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY };
 // Renewed this long before it runs out, so a request never carries one that ends on the way.
@@ -31,6 +38,7 @@ let language: Locale = "en";
 let access: { token: string; until: number } | null = null;
 let renewal: string | null = null;
 let renewing: Promise<string> | null = null;
+let visit = 0; // one more each time someone signs out: what was asked before that isn't for the next one
 let open = false; // the server asks nobody to sign in
 let onEnded: () => void = () => {};
 
@@ -64,6 +72,7 @@ async function keep(tokens: Tokens): Promise<string> {
 }
 
 async function forget(): Promise<void> {
+  visit++;
   access = null;
   renewal = null;
   await SecureStore.deleteItemAsync(KEY, KEEP).catch(() => {});
@@ -71,18 +80,18 @@ async function forget(): Promise<void> {
 
 async function renew(): Promise<string> {
   const token = renewal;
-  if (!token) throw new ServerError(401, texts(language).signInToContinue);
+  if (!token) throw new SignedOut();
   const res = await raw("/auth/device/renew", { method: "POST", body: JSON.stringify({ refresh_token: token }) });
   if (res.status === 401) {
     if (renewal === token) {
       await forget();
       onEnded();
     }
-    throw new ServerError(401, texts(language).app.signedOutElsewhere);
+    throw new SignedOut(texts(language).app.signedOutElsewhere);
   }
   if (!res.ok) throw new ServerError(res.status, httpErrorMessage(res.status, await res.text(), texts(language)));
   const tokens = (await res.json()) as Tokens;
-  if (renewal !== token) throw new ServerError(401, texts(language).signInToContinue); // signed out meanwhile
+  if (renewal !== token) throw new SignedOut(); // meanwhile
   return keep(tokens);
 }
 
@@ -96,8 +105,10 @@ function accessToken(): Promise<string> {
 /** A request as the signed-in user. Fails like fetch does when there's no connection. */
 export async function request(path: string, init: RequestInit = {}): Promise<Response> {
   if (open) return raw(path, init);
+  const asked = visit;
   const token = await accessToken();
   const res = await raw(path, init, token);
+  if (asked !== visit) throw new SignedOut();
   if (res.status !== 401) return res;
   // Turned down before its time (the server's secret changed, say): one more try with a new one.
   if (access?.token === token) access = null;
@@ -119,9 +130,12 @@ async function json<T>(send: (signal: AbortSignal) => Promise<Response>, timeout
   }
 }
 
-/** Calls the server and returns its JSON; throws ServerError otherwise. */
-export function call<T = unknown>(path: string, method = "GET", body?: unknown, timeoutMs = 30_000): Promise<T> {
-  return json<T>((signal) => request(path, { method, signal, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), timeoutMs);
+/** Calls the server and returns its JSON; throws ServerError otherwise, also when they signed out meanwhile. */
+export async function call<T = unknown>(path: string, method = "GET", body?: unknown, timeoutMs = 30_000): Promise<T> {
+  const asked = visit;
+  const answer = await json<T>((signal) => request(path, { method, signal, ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), timeoutMs);
+  if (asked !== visit) throw new SignedOut();
+  return answer;
 }
 
 /** Sends a file's bytes. */
