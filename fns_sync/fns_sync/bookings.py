@@ -50,7 +50,7 @@ def active_bookings(cfg: Config, client: FNSClient, today: date, created_days: i
         body = {"filter": without_none({
             "central_id": cfg.central, "alojamiento_id": cfg.alojamiento_id, "start_date": a.isoformat(),
             "end_date": b.isoformat(), "estado": "activas", "verTitular": 1, "verHuespedes": 1,
-            "pms_id": cfg.pms_id})}  # some accounts refuse the search without pms_id (0 included)
+            **cfg.scope})}  # some accounts refuse the search without pms_id (0 included)
         payload = client.call("reservations", body)
         bookings = parse.reservations(payload)[0] if payload is not None else []
         for bk in bookings:

@@ -224,6 +224,7 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
   await expect(page.getByLabel("Central ID (optional)")).not.toHaveAttribute("required", "");
   // 0 in an optional ID means none.
   await page.getByLabel("PMS ID (optional)").fill("0");
+  await page.getByLabel("Zona (optional)").fill("park10");
   // The server's account is used when none is entered (the password field stays off).
   await expect(page.getByText("Leave both empty to use the server's FNS account.")).toBeVisible();
   await expect(page.getByLabel("FNS password")).toBeDisabled();
@@ -266,6 +267,41 @@ test("administrators add a hotel from FNS and see its import waiting to start", 
   await expect(card.getByRole("button", { name: "Resume" })).toBeVisible();
   await card.getByRole("button", { name: "Resume" }).click();
   await expect(card.getByRole("button", { name: "Pause" })).toBeVisible();
+});
+
+test("administrators set the web service URL of several hotels at once", async ({ page }) => {
+  const stamp = Date.now() % 1_000_000;
+  const codes = ["A", "B", "C"].map((x) => `U${x}${stamp % 100000}`);
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  for (const [i, code] of codes.entries()) {
+    const added = await page.request.post("/api/admin/fns/hotels", {
+      data: { alojamiento_id: 700_000_000 + stamp * 10 + i, code, name: `Url ${code}`, timezone: "UTC", enabled: false, zona: "park10" },
+    });
+    expect(added.status()).toBe(201);
+  }
+  await page.goto("/admin?tab=fns");
+  await page.getByRole("button", { name: "Set URL for several hotels" }).click();
+  await expect(page.getByRole("button", { name: "Save for 0 hotels" })).toBeDisabled();
+  const url = page.getByLabel("Web service URL (optional)");
+  await url.fill("https://example.com");
+  await page.getByRole("checkbox", { name: new RegExp(codes[0]) }).check();
+  await page.getByRole("checkbox", { name: new RegExp(codes[1]) }).check();
+  await page.getByRole("button", { name: "Save for 2 hotels" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "must be on fnsmanager.com" })).toBeVisible();
+  await url.fill("https://ms2.fnsmanager.com");
+  await page.getByRole("button", { name: "Save for 2 hotels" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "URL saved for 2 hotels." })).toBeVisible();
+  const { hotels } = await (await page.request.get("/api/admin/fns/hotels")).json();
+  const saved = codes.map((c) => hotels.find((h: { code: string }) => h.code === c));
+  expect(saved.map((h) => h.base_url)).toEqual(["https://ms2.fnsmanager.com", "https://ms2.fnsmanager.com", null]);
+
+  // One hotel's form shows both, and saving it keeps them.
+  await page.getByRole("button", { name: `Edit ${codes[0]}` }).click();
+  await expect(page.getByLabel("Zona (optional)")).toHaveValue("park10");
+  await expect(url).toHaveValue("https://ms2.fnsmanager.com");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByTestId(`fns-hotel-${codes[0]}`)).toBeVisible();
 });
 
 test("administrators sort, filter and page through the import log", async ({ page }) => {

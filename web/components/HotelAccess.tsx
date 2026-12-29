@@ -6,9 +6,9 @@ import { matches, sorted } from "@/lib/grid";
 import { useI18n } from "./I18n";
 import { Icon } from "./Icons";
 
-/** The hotels a user can see: a list to tick, with a filter, and a first box that ticks or unticks
+/** Hotels to choose (the ones a user can see, or to change at once): a list to tick, with a filter, and a first box that ticks or unticks
  * all the hotels in the list (the ones that match, when it's filtered). */
-export default function HotelAccess({ hotels, value, onChange }: { hotels: Hotel[]; value: number[]; onChange: (ids: number[]) => void }) {
+export default function HotelAccess({ hotels, value, onChange }: { hotels: Pick<Hotel, "id" | "code" | "name" | "city">[]; value: number[]; onChange: (ids: number[]) => void }) {
   const { t } = useI18n();
   const [search, setSearch] = useState("");
   const chosen = new Set(value);

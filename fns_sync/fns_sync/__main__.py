@@ -93,11 +93,10 @@ def check(cfg: Config, day: date | None = None) -> int:
         "blocks": {"filter": {**common, "central_id": c}},
         "availability": {"filter": {**common, "central_id": c}},
     }
-    if cfg.pms_id is not None:  # as the import sends it, to every method
-        for body in bodies.values():
-            (body["filter"] if "filter" in body else body)["pms_id"] = cfg.pms_id
+    for body in bodies.values():  # as the import sends them, to every method
+        (body["filter"] if "filter" in body else body).update(cfg.scope)
     failures = 0
-    print(f"FNS API check for alojamiento {a} (central {c or 'none'}), {y} to {t}:")
+    print(f"FNS API check at {cfg.base_url} for alojamiento {a} (central {c or 'none'}), {y} to {t}:")
     for name in ENDPOINTS:
         try:
             result = client.call(name, without_none(bodies[name]))

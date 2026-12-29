@@ -29,6 +29,8 @@ export type FnsHotel = {
   alojamiento_id: number;
   central_id: number | null;
   pms_id: number | null;
+  zona: string | null;
+  base_url: string | null; // null: the server's (FnsList.default_url)
   code: string;
   name: string;
   city: string;
@@ -54,6 +56,7 @@ export type FnsList = {
   hotels: FnsHotel[];
   default_account: boolean;
   can_save_passwords: boolean;
+  default_url: string;
   history_steps: number;
 };
 

@@ -7,9 +7,11 @@ a hotel's FNS account before it is saved."""
 import asyncio
 import base64
 import hashlib
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx2
@@ -21,6 +23,8 @@ from psycopg_pool import AsyncConnectionPool
 from .users import UserError
 
 FNS_URL = "https://ms.fnsmanager.com"
+FNS_DOMAIN = "fnsmanager.com"
+URL_CHARS = re.compile(r"[A-Za-z0-9.:/_~-]+")
 MASTER = "/v1/maestros/alojamiento.php"
 REVENUE = "/v1/ventas/revenue.php"
 RESERVATIONS = "/v1/reservas/listado.php"
@@ -58,7 +62,7 @@ CHECK_TEXT = {
 HISTORY_STEPS = ("revenue", "production_cc", "sales_reservations", "reservations", "pos", "pos_tickets", "accounting",
                  "exchange", "production")
 FIELDS = ("alojamiento_id", "central_id", "pms_id", "code", "name", "city", "country", "timezone", "moneda_id",
-          "currency", "sync_time", "backfill_days", "enabled")
+          "currency", "sync_time", "backfill_days", "enabled", "zona", "base_url")
 COLUMNS = ", ".join(f"f.{c}" for c in (*FIELDS, "id", "fns_user", "run_requested_at", "hotel_id", "created_at"))
 UNIQUE = {"fns_hotels_alojamiento_id_key": "alojamiento_id", "fns_hotels_code_key": "code"}
 LOG_LEVELS = ("error", "warning", "info")
@@ -110,6 +114,32 @@ def _summary(run: dict | None) -> dict | None:
     return {**run, "calls": len(calls), "rows": sum(c.get("rows", 0) for c in calls),
             "errors": [f"{c.get('method')} {c.get('window', '')}".strip() + f": {c.get('error')}" for c in failed[:8]],
             "failed_calls": len(failed)}
+
+
+def service_url(value: str, default: str) -> str | None:
+    """The address of an FNS web service as it is stored (None: the server's), or a UserError. It is
+    sent the FNS account, so only FNS's own servers and the one in .env are accepted, over https."""
+    url = value.strip().rstrip("/")
+    if not url or url == default:
+        return None
+    try:
+        parts = urlsplit(url)
+        host, _ = parts.hostname or "", parts.port
+    except ValueError:
+        host, parts = "", urlsplit("")
+    if not host or not URL_CHARS.fullmatch(url) or parts.scheme not in ("http", "https"):
+        raise UserError("Enter the web service URL like https://ms2.fnsmanager.com.")
+    own = urlsplit(default)
+    if (parts.scheme, parts.netloc.lower()) != (own.scheme, own.netloc.lower()):
+        if host != FNS_DOMAIN and not host.endswith("." + FNS_DOMAIN):
+            raise UserError(f"The web service URL must be on {FNS_DOMAIN}: the FNS user and password are sent to it. "
+                            "For another server, set FNS_BASE_URL in the server's .env.")
+        if parts.scheme != "https":
+            raise UserError("The web service URL must start with https://.")
+    if re.search(r"/v\d+(/|$)|\.php$", parts.path):
+        raise UserError("Enter only the start of the web service URL, without the method (the part from /v1 on), "
+                        "like https://ms2.fnsmanager.com: the app adds each method.")
+    return url
 
 
 class FnsHotels:
@@ -201,7 +231,8 @@ class FnsHotels:
                 "h.total_rooms FROM pms.fns_hotels f LEFT JOIN pms.hotels h ON h.id = f.hotel_id ORDER BY f.id")).fetchall()
             await self._attach_statuses(conn, rows, now)
         return {"hotels": rows, "default_account": bool(self.user and self.password),
-                "can_save_passwords": bool(self.secret_key), "history_steps": len(HISTORY_STEPS)}
+                "can_save_passwords": bool(self.secret_key), "default_url": self.base_url,
+                "history_steps": len(HISTORY_STEPS)}
 
     @staticmethod
     def _apply_status(row: dict, runs: list[dict], steps: list[dict], last_ok: datetime | None, now: datetime) -> None:
@@ -320,6 +351,10 @@ class FnsHotels:
         for k in ("name", "city", "country", "timezone"):
             if isinstance(values.get(k), str):
                 values[k] = values[k].strip()
+        if isinstance(values.get("zona"), str):
+            values["zona"] = values["zona"].strip() or None
+        if values.get("base_url") is not None:
+            values["base_url"] = service_url(values["base_url"], self.base_url)
         if values.get("timezone"):
             zone(values["timezone"])
         if "fns_user" in data:
@@ -377,6 +412,19 @@ class FnsHotels:
                         raise UserError("Hotel not found.", 404)
         return await self.get(fns_hotel_id)
 
+    async def set_url(self, fns_hotel_ids: list[int], base_url: str) -> int:
+        """The same web service URL for several hotels ("": the server's); all of them or none."""
+        ids = sorted(set(fns_hotel_ids))
+        url = service_url(base_url, self.base_url)
+        async with self._connect() as conn:
+            await self._ready(conn)
+            async with conn.transaction():
+                done = await conn.execute("UPDATE pms.fns_hotels SET base_url = %s, updated_at = now() "
+                                          "WHERE id = ANY(%s)", (url, ids))
+                if done.rowcount != len(ids):
+                    raise UserError("Hotel not found.", 404)
+        return len(ids)
+
     async def request_run(self, fns_hotel_id: int) -> dict[str, Any]:
         async with self._connect() as conn:
             await self._ready(conn)
@@ -427,11 +475,14 @@ class FnsHotels:
         today = datetime.now().date()
         days = {"start_date": (today - timedelta(days=1)).isoformat(), "end_date": today.isoformat()}
         extra = {"pms_id": data["pms_id"]} if data.get("pms_id") is not None else {}  # 0 too
+        if (data.get("zona") or "").strip():
+            extra["zona"] = data["zona"].strip()
+        url = service_url(data.get("base_url") or "", self.base_url) or self.base_url
         # Some accounts refuse central_id "" or 0 as wrong credentials: left out when there is none.
         blank = {"central_id": ""} if central else {}
         checks: list[dict[str, Any]] = []
         try:
-            async with httpx2.AsyncClient(base_url=self.base_url, auth=(user, password), transport=self.transport,
+            async with httpx2.AsyncClient(base_url=url, auth=(user, password), transport=self.transport,
                                          timeout=httpx2.Timeout(60, connect=15),
                                          headers={"Accept": "application/json"}) as http:
                 async def ask(path: str, filt: dict) -> tuple[bool, Any, str]:

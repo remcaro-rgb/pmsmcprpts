@@ -5,6 +5,7 @@ import os
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx2
 import psycopg
 import pytest
 from psycopg.rows import dict_row
@@ -97,6 +98,25 @@ def test_a_pms_id_of_0_is_sent():
         sent.clear()
     assert Config.from_env({"FNS_PMS_ID": "0"}, require_hotel=False).pms_id == 0
     assert Config.from_env({"FNS_PMS_ID": ""}, require_hotel=False).pms_id is None
+
+
+def test_zona_and_the_web_service_url_of_a_hotel():
+    hosts = []
+    fake = FakeFNS(ALOJ, TODAY)
+
+    def answer(request):
+        hosts.append(request.url.host)
+        return fake.handle(request)
+
+    cfg = BASE.for_hotel({**ROW, "zona": "park10", "pms_id": 0, "base_url": "https://ms2.fnsmanager.com/"})
+    client = FNSClient(cfg, transport=httpx2.MockTransport(answer), sleep=lambda s: None)
+    s = Sync(cfg, client, sleep=lambda s: None)
+    s._call("master", {"filter": s._filter(alojamiento_id=ALOJ, listado="th")})
+    assert hosts == ["ms2.fnsmanager.com"] and "'https://ms2.fnsmanager.com/v1/maestros/" in client.last["command"]
+    assert fake.calls[-1][1]["filter"] == {"alojamiento_id": ALOJ, "listado": "th", "pms_id": 0, "zona": "park10"}
+    # Without them: the URL in .env, and no zona in the calls.
+    plain = BASE.for_hotel({**ROW, "zona": None, "base_url": None})
+    assert plain.base_url == BASE.base_url and plain.scope == {}
 
 
 def test_each_hotel_uses_its_account_or_the_one_in_env():

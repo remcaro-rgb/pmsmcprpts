@@ -37,6 +37,7 @@ def fake_fns(request: httpx2.Request) -> httpx2.Response:
     """Like a real account that refuses central_id "" and needs the central for reservations."""
     body = json.loads(request.content)["filter"]
     seen.append((request.url.path, body))
+    hosts.append(request.url.host)
     if request.headers.get("authorization") != httpx2.BasicAuth("fns-user", "fns-secret")._auth_header \
             or body.get("central_id") == "":
         return httpx2.Response(403, json={"mensaje": "Los datos de acceso no son válidos"})
@@ -52,6 +53,7 @@ def fake_fns(request: httpx2.Request) -> httpx2.Response:
 
 
 seen: list[tuple[str, dict]] = []
+hosts: list[str] = []
 
 
 TEST_SECRET = "test-secret-key-at-least-32-chars!"
@@ -176,8 +178,53 @@ async def test_progress_of_a_running_import_and_import_now(site):
 
 @needs_db
 @pytest.mark.anyio
+async def test_zona_and_the_web_service_url(site):
+    http, as_admin, fns = site
+    ms2 = "https://ms2.fnsmanager.com"
+    one = (await http.post("/api/admin/fns/hotels", headers=as_admin, json={**NEW, "zona": " park10 ", "base_url": ms2 + "/"})).json()
+    assert (one["zona"], one["base_url"]) == ("park10", ms2)
+    two = (await http.post("/api/admin/fns/hotels", headers=as_admin,
+                           json={**NEW, "alojamiento_id": ALOJ + 1, "code": "TWO"})).json()
+    assert (two["zona"], two["base_url"]) == (None, None)
+    listed = (await http.get("/api/admin/fns/hotels", headers=as_admin)).json()
+    assert listed["default_url"] == "https://ms.fnsmanager.com"
+
+    async def many(ids, url):
+        return await http.post("/api/admin/fns/url", headers=as_admin, json={"ids": ids, "base_url": url})
+
+    async def urls():
+        return [(await fns.get(h["id"]))["base_url"] for h in (one, two)]
+
+    # The account is sent there: only FNS's servers, over https, and without the method.
+    for bad in ("https://evil.test", "https://fnsmanager.com.evil.test", "https://ms2.fnsmanager.com@evil.test",
+                "http://ms2.fnsmanager.com", "ms2.fnsmanager.com", "https://ms2.fnsmanager.com/'$(id)",
+                "https://ms2.fnsmanager.com:x", "https://[", "https://ms2.fnsmanager.com?x=1",
+                ms2 + "/reservas/v1/reservas/reservas/listar"):
+        r = await many([one["id"]], bad)
+        assert r.status_code == 400 and "web service URL" in r.json()["detail"], bad
+    assert (await many([one["id"], two["id"], 999_999], "https://ms3.fnsmanager.com")).status_code == 404
+    assert await urls() == [ms2, None]  # all or none
+    assert (await many([], ms2)).status_code == 422
+    assert (await http.post("/api/admin/fns/url", json={"ids": [one["id"]], "base_url": ms2})).status_code == 403
+    r = await many([one["id"], two["id"], two["id"]], ms2 + "/api")
+    assert r.json() == {"updated": 2} and await urls() == [ms2 + "/api"] * 2
+    await many([one["id"], two["id"]], "")
+    assert await urls() == [None, None] and (await fns.get(one["id"]))["zona"] == "park10"
+
+    # The check asks the URL given, with the zona.
+    seen.clear()
+    hosts.clear()
+    assert (await fns.verify({"alojamiento_id": ALOJ, "central_id": 4284, "zona": "park10", "base_url": ms2}))["ok"]
+    assert set(hosts) == {"ms2.fnsmanager.com"} and all(body["zona"] == "park10" for _, body in seen)
+    cleared = await http.patch(f"/api/admin/fns/hotels/{one['id']}", headers=as_admin, json={"zona": ""})
+    assert cleared.json()["zona"] is None
+
+
+@needs_db
+@pytest.mark.anyio
 async def test_checking_the_account_with_fns(site):
     _, _, fns = site
+    seen.clear()
     ok = await fns.verify({"alojamiento_id": ALOJ})  # the account in .env, no central ID
     assert ok["ok"] and ok["room_types"] == 2 and ok["message"].startswith("The account works, but not for everything")
     assert ok["checks"] == [

@@ -114,12 +114,18 @@ stops answering (3 calls in a row), the run stops and tries again `FNS_RETRY_MIN
 resuming with the steps whose history isn't loaded yet; `fns_sync status` lists them.
 
 **Add hotels in the website.** In **Admin → FNS import**, an administrator adds a hotel with
-the same details Fragata needs: its FNS alojamiento ID (and central and PMS IDs if it has them),
+the same details Fragata needs: its FNS alojamiento ID (and central ID, PMS ID and `zona` if it has
+them; each is sent in every call), its web service URL if it isn't the server's (`FNS_BASE_URL`),
 its name and short code for the reports, city, country, time zone, currency (FNS currency ID and
 code; empty: taken from its accounting), the daily import time and how much history to load. Its
 FNS user and password are optional: left empty, the account in `.env` (`FNS_USER`,
 `FNS_PASSWORD`) is used; entered, the password is saved encrypted with `FNS_SECRET_KEY` and never
 shown again. **Check connection** asks FNS for the hotel's room types before anything is saved.
+
+The web service URL is only the start of the address, e.g. `https://ms2.fnsmanager.com`: the importer
+adds each method's path (`/v1/ventas/revenue.php`...). The FNS account is sent to it, so it must be an
+`https` address on `fnsmanager.com`, or the server's own `FNS_BASE_URL`. **Set URL for several hotels**
+gives the same URL to the hotels ticked, or takes them back to the server's when left empty.
 
 Within a minute the importer starts the new hotel's first import: its whole history, as Fragata's
 first import did, then a daily import at its time (hotel time), refreshing the last 7 days and the
