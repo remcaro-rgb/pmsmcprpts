@@ -198,6 +198,8 @@ class FnsHotelFields(BaseModel):
     fns_user: str | None = Field(default=None, max_length=200)
     fns_password: str | None = Field(default=None, max_length=200)
     enabled: bool | None = None
+    zona: str | None = Field(default=None, max_length=100)
+    base_url: str | None = Field(default=None, max_length=300)  # empty: the server's
 
     @field_validator("currency", "fns_user", "city", "country")
     @classmethod
@@ -222,6 +224,12 @@ class NewFnsHotel(FnsHotelFields):
     timezone: str = Field(min_length=1, max_length=64)
 
 
+class FnsUrl(BaseModel):
+    """The web service URL for several hotels (their ids in the FNS import); empty: the server's."""
+    ids: list[int] = Field(min_length=1, max_length=10_000)
+    base_url: str = Field(max_length=300)
+
+
 class FnsCheck(BaseModel):
     alojamiento_id: int = Field(gt=0, le=2_147_483_647)
     central_id: int | None = Field(default=None, gt=0, le=2_147_483_647)
@@ -229,6 +237,8 @@ class FnsCheck(BaseModel):
     language: Literal["en", "es"] = "en"
     fns_user: str | None = Field(default=None, max_length=200)
     fns_password: str | None = Field(default=None, max_length=200)
+    zona: str | None = Field(default=None, max_length=100)
+    base_url: str | None = Field(default=None, max_length=300)
     hotel: int | None = Field(default=None, gt=0)  # a saved hotel: its account when none is given
 
     @field_validator("central_id", mode="before")
@@ -907,6 +917,13 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def update_fns_hotel(hotel_id: int, body: FnsHotelFields, _: User = Depends(admin)) -> dict[str, Any]:
         try:
             return await need_fns().update(hotel_id, body.model_dump(exclude_unset=True))
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/admin/fns/url")
+    async def set_fns_url(body: FnsUrl, _: User = Depends(admin)) -> dict[str, Any]:
+        try:
+            return {"updated": await need_fns().set_url(body.ids, body.base_url)}
         except UserError as e:
             raise user_error(e) from None
 

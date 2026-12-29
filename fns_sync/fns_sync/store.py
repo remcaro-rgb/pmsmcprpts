@@ -209,7 +209,7 @@ def last_runs(conn: psycopg.Connection, limit: int = 10) -> list[tuple]:
 # --- the hotels to import (pms.fns_hotels, managed in the Admin page) -------------------------------
 
 HOTEL_COLUMNS = ("id, alojamiento_id, central_id, pms_id, code, name, city, country, timezone, moneda_id, currency, "
-                 "sync_time, backfill_days, fns_user, fns_password, enabled, run_requested_at, hotel_id")
+                 "sync_time, backfill_days, fns_user, fns_password, enabled, run_requested_at, hotel_id, zona, base_url")
 
 
 def add_env_hotel(conn: psycopg.Connection, cfg: Config) -> None:
