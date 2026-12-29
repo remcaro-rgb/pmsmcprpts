@@ -327,15 +327,19 @@ def daemon(base: Config, poll: float = POLL_SECONDS) -> None:
                     started = True
                     log.info("importing %s", ", ".join(r["code"] for r in store.fns_hotels(conn)) or
                              "no hotels yet: add one in the website's Admin page (FNS import)")
+                asked = False  # the last import was of days asked for
                 while not stop["now"]:
-                    request = days.next_request(conn) if days.available(conn) else None
-                    if request:  # days asked for in the Admin page: someone is waiting for them
+                    # Days asked for in the Admin page go first (someone is waiting for them), but in turns
+                    # with the hotels that are due: years of missing days don't hold up the daily imports.
+                    found = next_due(base, conn, datetime.now().astimezone())
+                    request = days.next_request(conn) if not (asked and found) and days.available(conn) else None
+                    asked = request is not None
+                    if request:
                         try:
                             import_days(base, conn, request)
                         except (OSError, RuntimeError, ValueError) as e:
                             log.error("importing the days asked for failed: %s", e)
                         continue
-                    found = next_due(base, conn, datetime.now().astimezone())
                     if found is None:
                         wait(poll)
                         continue

@@ -407,6 +407,18 @@ test("administrators see which days are imported and import the ones they choose
   await expect(second).toContainText("Waiting");
   await second.getByRole("button", { name: `Cancel the import of ${code}` }).click();
   await expect(second).toContainText("Cancelled");
+
+  // All the missing days since one: no choice between skipping and replacing.
+  await section.getByRole("button", { name: "Import days" }).click();
+  await form.getByText("All missing days", { exact: true }).click();
+  await expect(form.getByText("Import it again and replace it")).toHaveCount(0);
+  await expect(form.getByTestId("import-preview")).toHaveText(/^No days are missing/); // its first import brings its history
+  await form.getByLabel("Starting on (optional)").fill(new Date(Date.UTC(now.getFullYear() - 2, now.getMonth(), now.getDate())).toISOString().slice(0, 10));
+  await expect(form.getByTestId("import-preview")).toHaveText(/^73\d days to import: 0 partial, 73\d not imported\.$/);
+  await form.getByRole("button", { name: /^Import 73\d days$/ }).click();
+  await expect(section.getByText("2 imports waiting or running")).toBeVisible();
+  await section.getByRole("button", { name: "Cancel all" }).click();
+  await expect(section.getByText("2 imports waiting or running")).toHaveCount(0);
 });
 
 test("a partly imported day names the web services that failed", async ({ page }) => {

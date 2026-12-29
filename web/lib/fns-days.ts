@@ -49,6 +49,7 @@ export type ImportRequest = {
   error: string | null;
   progress: FnsProgress | null;
 };
+export type ImportRequests = { requests: ImportRequest[]; going: number; service_silent: boolean }; // going: waiting or running, listed or not
 export type Preview = Record<DayStatus | "days", number>;
 
 export const DAY_COLUMNS = ["day", "hotel", "status", "pending"] as const;

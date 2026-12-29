@@ -18,7 +18,7 @@ import anthropic
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .accounts import TEXT as ACCOUNT_TEXT
 from .accounts import Accounts
@@ -249,10 +249,19 @@ class DayRange(BaseModel):
 
 class FnsImport(BaseModel):
     """Days to import for some hotels (their ids in the FNS import): all their data again (replace), or
-    only what each day hasn't got yet."""
+    only what each day hasn't got yet. missing: instead of days, every day not fully imported, from
+    since or else from where each hotel's history starts."""
     hotels: list[int] = Field(min_length=1, max_length=1000)
-    days: list[DayRange] = Field(min_length=1, max_length=366)
+    days: list[DayRange] = Field(default=[], max_length=366)
     replace: bool = False
+    missing: bool = False
+    since: date | None = None
+
+    @model_validator(mode="after")
+    def days_or_missing(self):
+        if self.missing == bool(self.days) or (self.missing and self.replace) or (self.since and not self.missing):
+            raise ValueError("send either days, or missing (without replace)")
+        return self
 
 
 class AiChange(BaseModel):
@@ -968,6 +977,8 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     @app.post("/api/admin/fns/imports", status_code=201)
     async def import_fns_days(body: FnsImport, acting: User = Depends(admin)) -> dict[str, Any]:
         try:
+            if body.missing:
+                return await need_fns_days().ask_missing(body.hotels, body.since, acting.email)
             return await need_fns_days().ask(body.hotels, [(d.start, d.end) for d in body.days], body.replace, acting.email)
         except UserError as e:
             raise user_error(e) from None
@@ -976,7 +987,16 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
     async def preview_fns_import(body: FnsImport, _: User = Depends(admin)) -> dict[str, Any]:
         """How many of these days are already imported, before asking for them."""
         try:
-            return await need_fns_days().preview(body.hotels, [(d.start, d.end) for d in body.days])
+            return await need_fns_days().preview(body.hotels, [(d.start, d.end) for d in body.days],
+                                                 body.missing, body.since)
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/admin/fns/imports/cancel")
+    async def cancel_fns_imports(_: User = Depends(admin)) -> dict[str, Any]:
+        """All the ones waiting or running."""
+        try:
+            return {"cancelled": await need_fns_days().cancel_all()}
         except UserError as e:
             raise user_error(e) from None
 

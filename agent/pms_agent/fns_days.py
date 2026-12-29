@@ -16,6 +16,7 @@ DAY_SORTS = {"day": "day", "hotel": "code", "status": "array_position(ARRAY['ok'
              "pending": "cardinality(pending)", "last_at": "last_at"}
 MAX_LISTED = 3660  # days in the list at once
 MAX_ASKED = 366  # days in one request: a year of production is a call per day
+MAX_MISSING = 3660  # how far back all the missing days go
 LATEST = 20
 
 # Each hotel's days that have ended, among %(days)s, with the web services not imported yet. A hotel
@@ -99,10 +100,40 @@ class FnsDays:
             found.setdefault(r["hotel"], {})[r["day"]] = r["status"]
         return found
 
-    async def preview(self, hotels: list[int], ranges: list[tuple[date, date]]) -> dict[str, int]:
+    async def _missing(self, conn, hotels: list[int], since: date | None) -> dict[int, dict[date, str]]:
+        """{hotel: {day: its status}} for every day not fully imported, from `since` or else from where each
+        hotel's history starts (one without history gets it from its first import), except the days that
+        are already waiting to be imported."""
+        today = datetime.now().astimezone().date()
+        earliest = today - timedelta(days=MAX_MISSING - 2)
+        if since and since < earliest:
+            raise UserError(f"Choose a first day after {earliest - timedelta(days=1)}.")
+        starts = {r["id"]: max(r["start"], earliest) for r in await (await conn.execute(
+            "SELECT f.id, coalesce(%s::date, least("
+            "(SELECT min(history_from) FROM pms.fns_sync_steps s WHERE s.hotel_id = f.hotel_id), "
+            "(SELECT min(day) FROM pms.fns_sync_days d WHERE d.hotel_id = f.hotel_id))) AS start "
+            "FROM pms.fns_hotels f WHERE f.id = ANY(%s)", (since, hotels))).fetchall() if r["start"]}
+        if not starts or min(starts.values()) > today:
+            return {}
+        rows = await (await conn.execute(
+            f"{DAYS} SELECT d.hotel, d.day, d.status FROM days d "
+            "JOIN unnest(%(ids)s::int[], %(starts)s::date[]) AS h(id, start) ON h.id = d.hotel AND d.day >= h.start "
+            "WHERE d.status <> 'ok' AND NOT EXISTS (SELECT 1 FROM pms.fns_import_requests q WHERE q.fns_hotel_id = d.hotel "
+            "AND q.status IN ('queued', 'running') AND d.day = ANY(q.days)) ORDER BY d.hotel, d.day", {
+                # A day more, for the hotels whose date is ahead of the server's.
+                "days": _expand([(min(starts.values()), today + timedelta(days=1))], MAX_MISSING),
+                "hotels": list(starts), "services": list(SERVICES),
+                "ids": list(starts), "starts": list(starts.values())})).fetchall()
+        found: dict[int, dict[date, str]] = {}
+        for r in rows:
+            found.setdefault(r["hotel"], {})[r["day"]] = r["status"]
+        return found
+
+    async def preview(self, hotels: list[int], ranges: list[tuple[date, date]], missing: bool = False,
+                      since: date | None = None) -> dict[str, int]:
         async with self.fns._connect() as conn:
             await self._ready(conn)
-            chosen = await self._chosen(conn, hotels, ranges)
+            chosen = await (self._missing(conn, hotels, since) if missing else self._chosen(conn, hotels, ranges))
         statuses = [s for days in chosen.values() for s in days.values()]
         return {"days": len(statuses), **{s: statuses.count(s) for s in DAY_STATUSES}}
 
@@ -124,6 +155,23 @@ class FnsDays:
                                        "VALUES (%s, %s, %s, %s)", (hotel, days, replace, by))
         return {"hotels": len(wanted), "days": sum(map(len, wanted.values()))}
 
+    async def ask_missing(self, hotels: list[int], since: date | None, by: str) -> dict[str, int]:
+        """Everything not imported yet, in requests of at most a year: the latest days first."""
+        async with self.fns._connect() as conn:
+            await self._ready(conn)
+            async with conn.transaction():
+                # One at a time: asking twice at once would import the same days twice.
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext('pms.fns_import_requests'))")
+                wanted = {hotel: list(days) for hotel, days in (await self._missing(conn, hotels, since)).items()}
+                if not wanted:
+                    raise UserError("No days are missing: they are all imported or already waiting to be.")
+                for back in range(0, max(map(len, wanted.values())), MAX_ASKED):
+                    for hotel, days in wanted.items():
+                        if part := days[max(0, len(days) - back - MAX_ASKED):max(0, len(days) - back)]:
+                            await conn.execute("INSERT INTO pms.fns_import_requests (fns_hotel_id, days, replace, "
+                                               "requested_by) VALUES (%s, %s, false, %s)", (hotel, part, by))
+        return {"hotels": len(wanted), "days": sum(map(len, wanted.values()))}
+
     async def requests(self, now: datetime | None = None) -> dict[str, Any]:
         now = now or datetime.now().astimezone()
         async with self.fns._connect() as conn:
@@ -136,11 +184,13 @@ class FnsDays:
                 "LEFT JOIN pms.fns_sync_runs r ON r.id = q.run_id "
                 "ORDER BY array_position(ARRAY['running', 'queued'], q.status) NULLS LAST, "  # then the next ones in turn
                 "CASE WHEN q.status = 'queued' THEN q.id END, q.id DESC LIMIT %s", (LATEST,))).fetchall()
+            going = (await (await conn.execute("SELECT count(*) AS n FROM pms.fns_import_requests "
+                                               "WHERE status IN ('queued', 'running')")).fetchone())["n"]
             busy = (await (await conn.execute(
                 "SELECT EXISTS (SELECT 1 FROM pms.fns_sync_runs WHERE status = 'running') OR EXISTS "
                 "(SELECT 1 FROM pms.fns_import_requests WHERE status = 'running') AS busy")).fetchone())["busy"]
         silent = not busy and any(r["status"] == "queued" and now - r["requested_at"] > SERVICE_SILENT for r in rows)
-        return {"requests": rows, "service_silent": silent}
+        return {"requests": rows, "going": going, "service_silent": silent}
 
     async def cancel(self, request_id: int) -> None:
         """A waiting one never starts; a running one stops before its next call, keeping what it imported."""
@@ -151,3 +201,9 @@ class FnsDays:
                 "WHERE id = %s AND status IN ('queued', 'running')", (request_id,))
             if done.rowcount == 0:
                 raise UserError("That import has already finished.", 409)
+
+    async def cancel_all(self) -> int:
+        async with self.fns._connect() as conn:
+            await self._ready(conn)
+            return (await conn.execute("UPDATE pms.fns_import_requests SET status = 'cancelled', finished_at = now() "
+                                       "WHERE status IN ('queued', 'running')")).rowcount

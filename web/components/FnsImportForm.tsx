@@ -10,7 +10,7 @@ import { useI18n } from "./I18n";
 import { Icon } from "./Icons";
 
 type Api = (path: string, method?: string, body?: unknown, background?: boolean) => Promise<any>;
-const WAYS = ["range", "dates", "month"] as const;
+const WAYS = ["range", "dates", "month", "missing"] as const;
 type Way = (typeof WAYS)[number];
 /** What the form opens with: hotels, and a day when it's to import that one. */
 export type ImportChoice = { hotels: number[]; day?: string; replace?: boolean };
@@ -18,7 +18,7 @@ export type ImportChoice = { hotels: number[]; day?: string; replace?: boolean }
 const YEARS = 10;
 
 /** Chooses hotels and days to import: a range, separate dates or a month, skipping the days that are
- * already imported or replacing them. */
+ * already imported or replacing them; or all the days that are missing. */
 export default function FnsImportForm({ api, hotels, choice, onCancel, onAsked }: {
   api: Api;
   hotels: FnsHotel[];
@@ -33,15 +33,17 @@ export default function FnsImportForm({ api, hotels, choice, onCancel, onAsked }
   const [range, setRange] = useState<Range>({ start: plusDays(last, -6), end: last });
   const [dates, setDates] = useState<string[]>(choice.day ? [choice.day] : []);
   const [month, setMonth] = useState(last.slice(0, 7));
+  const [since, setSince] = useState(""); // of the missing days: empty, from where each hotel's history starts
   const [replace, setReplace] = useState(choice.replace ?? false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const days = upTo(way === "range" ? [range] : way === "month" ? [monthRange(month)] : toRanges(dates), last);
+  const days = upTo(way === "range" ? [range] : way === "month" ? [monthRange(month)] : way === "dates" ? toRanges(dates) : [], last);
   const count = countDays(days);
   const tooMany = count > MAX_DAYS;
-  const ready = chosen.length > 0 && count > 0 && !tooMany;
-  const asked = JSON.stringify({ hotels: chosen, days });
+  const missing = way === "missing";
+  const ready = chosen.length > 0 && (missing || (count > 0 && !tooMany));
+  const asked = JSON.stringify(missing ? { hotels: chosen, missing, since: since || null } : { hotels: chosen, days });
 
   // How many of them are already imported, a moment after the last change.
   useEffect(() => {
@@ -58,7 +60,7 @@ export default function FnsImportForm({ api, hotels, choice, onCancel, onAsked }
     };
   }, [api, asked, ready]);
 
-  const going = preview ? preview.days - (replace ? 0 : preview.ok) : 0;
+  const going = preview ? preview.days - (replace ? 0 : preview.ok) : 0; // the missing ones have none imported
   const monthName = new Intl.DateTimeFormat(INTL_LOCALE[locale], { month: "long", timeZone: "UTC" });
   const year = Number(last.slice(0, 4));
   const mode = (value: boolean, label: string, hint: string) => (
@@ -76,7 +78,7 @@ export default function FnsImportForm({ api, hotels, choice, onCancel, onAsked }
       onSubmit={async (e) => {
         e.preventDefault();
         setBusy(true);
-        const done = await api("fns/imports", "POST", { ...JSON.parse(asked), replace });
+        const done = await api("fns/imports", "POST", { ...JSON.parse(asked), replace: replace && !missing });
         setBusy(false);
         if (done) await onAsked();
       }}
@@ -128,16 +130,25 @@ export default function FnsImportForm({ api, hotels, choice, onCancel, onAsked }
           </div>
         )}
         {way === "dates" && <Calendar value={dates} onChange={setDates} last={last} />}
+        {missing && (
+          <div className="max-w-md space-y-2">
+            <p className="text-stone-600 dark:text-stone-400">{t.daysMissingHint}</p>
+            <Labelled text={t.daysSince}><input type="date" value={since} max={last} onChange={(e) => setSince(e.target.value)} className={field} /></Labelled>
+            <p className="text-xs text-stone-600 dark:text-stone-400">{t.daysSinceHint}</p>
+          </div>
+        )}
       </fieldset>
 
-      <fieldset className="space-y-2">
-        <legend className="mb-2 font-medium">{t.daysMode}</legend>
-        {mode(false, t.daysSkip, t.daysSkipHint)}
-        {mode(true, t.daysReplace, t.daysReplaceHint)}
-      </fieldset>
+      {!missing && (
+        <fieldset className="space-y-2">
+          <legend className="mb-2 font-medium">{t.daysMode}</legend>
+          {mode(false, t.daysSkip, t.daysSkipHint)}
+          {mode(true, t.daysReplace, t.daysReplaceHint)}
+        </fieldset>
+      )}
 
       <p role="status" className="min-h-5 text-stone-600 dark:text-stone-400" data-testid="import-preview">
-        {tooMany ? t.daysTooMany(MAX_DAYS) : preview ? `${t.daysPreview(preview.days, preview.ok, preview.partial, preview.failed + preview.missing)}${preview.days && !going ? ` ${t.daysNothing}` : ""}` : ""}
+        {tooMany ? t.daysTooMany(MAX_DAYS) : preview && missing ? (going ? t.daysMissing(preview.days, preview.partial, preview.failed + preview.missing) : t.daysNoneMissing) : preview ? `${t.daysPreview(preview.days, preview.ok, preview.partial, preview.failed + preview.missing)}${preview.days && !going ? ` ${t.daysNothing}` : ""}` : ""}
       </p>
       <div className="flex flex-wrap gap-2">
         <button type="submit" disabled={busy || !ready || !going} className="rounded-lg bg-accent px-4 py-1.5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 max-md:py-2.5">

@@ -193,3 +193,40 @@ def test_failures_cancelling_and_the_daily_schedule(owner, hotel):
         assert days.start_request(owner, again)
         days.resume_requests(owner)
         assert hotel.request(again)[0] == expected
+
+
+def test_the_daemon_takes_turns_between_days_asked_for_and_daily_imports(monkeypatch):
+    done, requests, due = [], [{"id": 1}, {"id": 2}, {"id": 3}], [({"code": "A", "hotel_id": 1}, "daily")] * 2
+
+    class Conn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+    def importing(what, waiting):
+        def run(*_):
+            done.append(what)
+            waiting.pop(0)
+        return run
+
+    def idle(*_):
+        if not due and not requests:
+            raise KeyboardInterrupt  # ends the test
+        return due[0] if due else None
+
+    monkeypatch.setattr(cli, "_connect", lambda base: Conn())
+    for name in ("ensure_schema", "add_env_hotel", "interrupt_running", "prune_log"):
+        monkeypatch.setattr(cli.store, name, lambda *_: None)
+    monkeypatch.setattr(cli.store, "fns_hotels", lambda conn: [])
+    monkeypatch.setattr(days, "available", lambda conn: True)
+    for name in ("backfill", "resume_requests"):
+        monkeypatch.setattr(days, name, lambda conn: None)
+    monkeypatch.setattr(days, "next_request", lambda conn: requests[0] if requests else None)
+    monkeypatch.setattr(cli, "next_due", idle)
+    monkeypatch.setattr(cli, "import_days", importing("days", requests))
+    monkeypatch.setattr(cli, "import_hotel", importing("daily", due))
+    with pytest.raises(KeyboardInterrupt):
+        cli.daemon(BASE)
+    assert done == ["days", "daily", "days", "daily", "days"]

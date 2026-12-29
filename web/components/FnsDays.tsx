@@ -4,7 +4,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { percent, type FnsHotel } from "@/lib/fns";
 import {
   DAY_COLUMNS, DAY_STATUSES, daysQuery, plusDays, SERVICES, sortDays, yesterday,
-  type DayColumn, type DayFilters, type DaysPage, type DayStatus, type DayView, type ImportedDay, type ImportRequest, type Service,
+  type DayColumn, type DayFilters, type DaysPage, type DayStatus, type DayView, type ImportedDay, type ImportRequest, type ImportRequests, type Service,
 } from "@/lib/fns-days";
 import { pageCount } from "@/lib/grid";
 import { formatNumber, INTL_LOCALE, type Messages } from "@/lib/i18n";
@@ -31,14 +31,14 @@ const lastMonth = (): DayFilters => ({ from: plusDays(yesterday(), -29), to: yes
 const FILTERS: Record<DayColumn, (keyof DayFilters)[]> = { day: ["from", "to"], hotel: ["hotel"], status: ["statuses"], pending: ["service"] };
 
 /** Which days each hotel has imported and which not, web service by web service, and importing the ones
- * chosen: a range, separate dates or a month. */
+ * chosen: a range, separate dates, a month or all the missing ones. */
 export default function FnsDays({ api, onNotice }: { api: Api; onNotice: (text: string | null) => void }) {
   const { t, locale } = useI18n();
   const [initial] = useState(lastMonth);
   const [view, setView] = useState<DayView>({ filters: initial, sort: "day", desc: true, page: 1, size: 50 });
   const [hotels, setHotels] = useState<FnsHotel[]>([]);
   const [page, setPage] = useState<DaysPage | null>(null);
-  const [requests, setRequests] = useState<{ requests: ImportRequest[]; service_silent: boolean } | null>(null);
+  const [requests, setRequests] = useState<ImportRequests | null>(null);
   const [busy, setBusy] = useState(false);
   const [again, setAgain] = useState(0);
   const [open, setOpen] = useState<string | null>(null);
@@ -77,7 +77,7 @@ export default function FnsDays({ api, onNotice }: { api: Api; onNotice: (text: 
     loadRequests();
   }, [loadRequests]);
   // While something is being imported, its progress every few seconds; when it ends, the list again.
-  const active = requests?.requests.filter((r) => r.status === "queued" || r.status === "running").length ?? 0;
+  const active = requests?.going ?? 0;
   const before = useRef(0);
   useEffect(() => {
     if (active < before.current) setAgain((n) => n + 1);
@@ -166,6 +166,9 @@ export default function FnsDays({ api, onNotice }: { api: Api; onNotice: (text: 
           {...requests}
           onCancel={async (id) => {
             if (await api(`fns/imports/${id}/cancel`, "POST")) await loadRequests();
+          }}
+          onCancelAll={async () => {
+            if (await api("fns/imports/cancel", "POST")) await loadRequests();
           }}
         />
       )}
@@ -312,7 +315,7 @@ function Day({ day: d, open, onToggle, onImport }: { day: ImportedDay; open: boo
 }
 
 /** The days asked for: the ones on their way with their progress, and the last ones that ended. */
-function Requests({ requests, service_silent, onCancel }: { requests: ImportRequest[]; service_silent: boolean; onCancel: (id: number) => void }) {
+function Requests({ requests, going: total, service_silent, onCancel, onCancelAll }: ImportRequests & { onCancel: (id: number) => void; onCancelAll: () => void }) {
   const { t, locale } = useI18n();
   const day = (iso: string) => new Intl.DateTimeFormat(INTL_LOCALE[locale], { dateStyle: "medium", timeZone: "UTC" }).format(new Date(iso));
   const going = requests.filter((r) => r.status === "queued" || r.status === "running");
@@ -349,6 +352,12 @@ function Requests({ requests, service_silent, onCancel }: { requests: ImportRequ
   const ended = requests.filter((r) => !going.includes(r));
   return (
     <div className="mt-4 space-y-2">
+      {total > 1 && (
+        <p className="flex items-center gap-3">
+          <span className={muted}>{t.daysGoing(formatNumber(total, locale))}</span>
+          <button type="button" className={button} onClick={onCancelAll}>{t.daysCancelAll}</button>
+        </p>
+      )}
       {going.length > 0 && <ul className="space-y-2">{going.map(line)}</ul>}
       {service_silent && <p role="alert" className="text-amber-700 dark:text-amber-400">{t.fnsServiceSilent}</p>}
       {ended.length > 0 && (

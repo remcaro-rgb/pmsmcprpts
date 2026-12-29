@@ -117,6 +117,49 @@ async def test_asking_for_days(hotel):
 
 @needs_db
 @pytest.mark.anyio
+async def test_asking_for_all_missing_days(hotel):
+    call, fns_id, hotel_id, days = hotel
+    everything = {"hotels": [fns_id], "missing": True}
+
+    async def preview(**more):
+        return await call("POST", "imports/preview", json={**everything, **more})
+
+    def asked():
+        with owner() as c:
+            return c.execute("SELECT days, replace FROM pms.fns_import_requests WHERE fns_hotel_id = %s AND "
+                             "status = 'queued' ORDER BY id", (fns_id,)).fetchall()
+
+    # From the first day known of, from where the history starts, or from the day chosen.
+    assert await preview() == {"days": 2, "ok": 0, "partial": 1, "failed": 1, "missing": 0}
+    assert (await preview(since=str(days[5])))["days"] == 4
+    with owner() as c:
+        c.execute("INSERT INTO pms.fns_sync_steps (hotel_id, step, history_from) VALUES (%s, 'revenue', %s)",
+                  (hotel_id, days[1] - timedelta(days=399)))
+    assert await preview() == {"days": 399, "ok": 0, "partial": 1, "failed": 1, "missing": 397}
+    assert (await preview(since=str(days[2])))["days"] == 2
+
+    # In requests of at most a year, the latest first; what is waiting isn't asked for again.
+    assert await call("POST", "imports", 201, json=everything) == {"hotels": 1, "days": 399}
+    (latest, replace), (earliest, _) = asked()
+    assert (len(latest), len(earliest), replace) == (366, 33, False)
+    assert latest[-1] == days[1] and earliest[0] == days[1] - timedelta(days=399) and days[3] not in latest
+    assert (await preview())["days"] == 0
+    assert "No days are missing" in (await call("POST", "imports", 400, json=everything))["detail"]
+    assert (await call("GET", "imports"))["going"] >= 2
+    assert (await call("POST", "imports/cancel"))["cancelled"] >= 2
+    assert asked() == [] and (await preview())["days"] == 399
+
+    for wrong in ({"replace": True}, {"days": [{"start": str(days[2]), "end": str(days[2])}]}, {"missing": False}):
+        await call("POST", "imports", 422, json={**everything, **wrong})
+    assert "first day after" in (await call("POST", "imports", 400, json={**everything, "since": "1990-01-01"}))["detail"]
+    # A hotel without history gets it from its first import.
+    with owner() as c:
+        c.execute("UPDATE pms.fns_hotels SET hotel_id = NULL WHERE id = %s", (fns_id,))
+    assert (await preview())["days"] == 0
+
+
+@needs_db
+@pytest.mark.anyio
 async def test_only_administrators(site):
     http, _, _ = site
     for method, path in (("GET", "days?start=2026-01-01&end=2026-01-02"), ("GET", "imports"), ("POST", "imports/1/cancel")):

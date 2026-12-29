@@ -11,7 +11,7 @@ const DEFAULT = { maxBody: 16_000 };
 // Email designs carry their texts, and designing one with AI or trying Resend takes longer. A tunnel
 // in front of the site gives up at 100 seconds.
 const MAIL = { maxBody: 32_000, timeoutMs: 98_000 };
-const FNS_DAYS = /^fns\/(days|imports(\/preview|\/[1-9][0-9]{0,18}\/cancel)?)$/;
+const FNS_DAYS = /^fns\/(days|imports(\/preview|\/cancel|\/[1-9][0-9]{0,18}\/cancel)?)$/;
 const USERS = { ...DEFAULT, timeoutMs: 60_000 }; // the agent emails them, for up to 45 seconds
 const AI_TEST = { ...DEFAULT, timeoutMs: 75_000 }; // the agent gives Claude 60 seconds, and then says so
 

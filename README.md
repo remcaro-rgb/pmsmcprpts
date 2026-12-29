@@ -154,7 +154,9 @@ hotels). Days already imported are skipped, and partial ones only get what they 
 it is imported again and replaced; when a web service fails, its data from before stays. The importer
 takes these requests (`fns_import_requests`) before the daily imports, one hotel at a time, and they can
 be cancelled. Production by channel is one call per day; when the day is inside the history, stored as
-one total, the rest of that period is read again too, so the totals still add up.
+one total, the rest of that period is read again too, so the totals still add up. **All missing days**
+asks for every day not fully imported since a date, or since each hotel's history starts, in requests of
+at most a year; the daily imports that are due go in between them.
 
 Both need the two new tables: on a server from before them, `scripts/deploy_ubuntu.sh` adds them, or
 apply `db/init/06_fns.sql` as `POSTGRES_USER` and restart `fns-sync`.
