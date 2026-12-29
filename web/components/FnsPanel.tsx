@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { percent, type FnsHotel, type FnsList, type FnsRun } from "@/lib/fns";
 import { formatNumber, INTL_LOCALE } from "@/lib/i18n";
+import HotelAccess from "./HotelAccess";
 import { useI18n } from "./I18n";
 
 type Api = (path: string, method?: string, body?: unknown) => Promise<any>;
@@ -11,6 +12,8 @@ type Form = {
   alojamiento_id: string;
   central_id: string;
   pms_id: string;
+  zona: string;
+  base_url: string;
   code: string;
   name: string;
   city: string;
@@ -34,7 +37,7 @@ const browserZone = () => {
 };
 
 const EMPTY = (): Form => ({
-  alojamiento_id: "", central_id: "", pms_id: "", code: "", name: "", city: "", country: "", timezone: browserZone(),
+  alojamiento_id: "", central_id: "", pms_id: "", zona: "", base_url: "", code: "", name: "", city: "", country: "", timezone: browserZone(),
   moneda_id: "", currency: "", sync_time: "03:00", backfill_days: "365", fns_user: "", fns_password: "", enabled: true,
 });
 
@@ -55,6 +58,7 @@ function body(form: Form, editing: boolean): Record<string, unknown> {
   const num = (v: string) => (v.trim() ? Number(v) : null);
   const out: Record<string, unknown> = {
     alojamiento_id: num(form.alojamiento_id), central_id: optionalId(form.central_id), pms_id: pmsId(form.pms_id),
+    zona: form.zona.trim(), base_url: form.base_url.trim(),
     code: form.code.trim().toUpperCase(), name: form.name.trim(), city: form.city.trim(), country: form.country.trim(),
     timezone: form.timezone.trim(), moneda_id: optionalId(form.moneda_id), currency: form.currency.trim().toUpperCase(),
     sync_time: form.sync_time, backfill_days: num(form.backfill_days), fns_user: form.fns_user.trim(), enabled: form.enabled,
@@ -67,7 +71,7 @@ function body(form: Form, editing: boolean): Record<string, unknown> {
 export default function FnsPanel({ api, onNotice }: { api: Api; onNotice: (text: string) => void }) {
   const { t } = useI18n();
   const [data, setData] = useState<FnsList | null>(null);
-  const [editing, setEditing] = useState<FnsHotel | "new" | null>(null);
+  const [editing, setEditing] = useState<FnsHotel | "new" | "url" | null>(null);
   const [filter, setFilter] = useState<"all" | "attention" | "paused">("all");
   const [query, setQuery] = useState("");
 
@@ -87,6 +91,21 @@ export default function FnsPanel({ api, onNotice }: { api: Api; onNotice: (text:
     const timer = setInterval(load, busy ? 4000 : 60000);
     return () => clearInterval(timer);
   }, [busy, editing, load]);
+
+  if (editing === "url") {
+    return (
+      <UrlForm
+        list={data}
+        api={api}
+        onCancel={() => setEditing(null)}
+        onSaved={async (n) => {
+          setEditing(null);
+          onNotice(t.fnsUrlSaved(n));
+          await load();
+        }}
+      />
+    );
+  }
 
   if (editing) {
     return (
@@ -119,7 +138,10 @@ export default function FnsPanel({ api, onNotice }: { api: Api; onNotice: (text:
   return (
     <section className="mt-4" data-testid="fns-panel">
       <p className="text-sm text-stone-500">{t.fnsIntro}</p>
-      <button className={`${primary} mt-3`} onClick={() => setEditing("new")}>{t.fnsAdd}</button>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button className={primary} onClick={() => setEditing("new")}>{t.fnsAdd}</button>
+        {hotels.length > 1 && <button className={button} onClick={() => setEditing("url")}>{t.fnsUrlMany}</button>}
+      </div>
       {data && data.hotels.length === 0 && <p className="mt-4 text-sm text-stone-500">{t.fnsNoHotels}</p>}
       {data && data.hotels.length > 0 && (
         <p className={`mt-4 text-sm font-medium ${troubled ? "text-amber-800 dark:text-amber-300" : "text-stone-600 dark:text-stone-400"}`} data-testid="fns-summary">
@@ -245,8 +267,8 @@ function HotelCard({
         </span>
       </div>
       {open && (
-        <p className="mt-1 text-xs text-stone-500">
-          {t.fnsAlojamientoId} {h.alojamiento_id}{h.central_id ? ` · ${t.fnsCentralId} ${h.central_id}` : ""} · {h.timezone} · {h.currency ?? t.currencyNotSet}
+        <p className="mt-1 break-words text-xs text-stone-500">
+          {t.fnsAlojamientoId} {h.alojamiento_id}{h.central_id ? ` · ${t.fnsCentralId} ${h.central_id}` : ""}{h.zona ? ` · ${t.fieldNames.zona} ${h.zona}` : ""}{h.base_url ? ` · ${h.base_url}` : ""} · {h.timezone} · {h.currency ?? t.currencyNotSet}
         </p>
       )}
 
@@ -339,6 +361,46 @@ function RunLine({ run, when, label }: { run: FnsRun; when: (iso: string) => str
   );
 }
 
+const urlInput = { type: "url", inputMode: "url", maxLength: 300, autoComplete: "off" } as const;
+
+/** The same web service URL for the hotels ticked. */
+function UrlForm({ list, api, onCancel, onSaved }: { list: FnsList | null; api: Api; onCancel: () => void; onSaved: (n: number) => Promise<void> }) {
+  const { t } = useI18n();
+  const [url, setUrl] = useState("");
+  const [ids, setIds] = useState<number[]>([]);
+  const [busy, setBusy] = useState(false);
+  return (
+    <form
+      className="mt-4 max-w-2xl space-y-4 text-sm"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        setBusy(true);
+        const saved = await api("fns/url", "POST", { ids, base_url: url.trim() });
+        setBusy(false);
+        if (saved) await onSaved(saved.updated);
+      }}
+    >
+      <h2 className="text-base font-semibold">{t.fnsUrlMany}</h2>
+      <p className="text-stone-500">{t.fnsUrlManyIntro}</p>
+      <div>
+        <label className="block">
+          <span className="font-medium">{t.fnsUrl}</span>
+          <input {...urlInput} name="base_url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={list?.default_url} className={input} aria-describedby="fns-url-hint" />
+        </label>
+        <span id="fns-url-hint" className="mt-1 block text-xs text-stone-500">{t.fnsUrlHint(list?.default_url ?? "")}</span>
+      </div>
+      <fieldset>
+        <legend className="font-medium">{t.colHotels}</legend>
+        <HotelAccess hotels={list?.hotels ?? []} value={ids} onChange={setIds} />
+      </fieldset>
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" disabled={busy || ids.length === 0} className={primary}>{t.fnsUrlApply(ids.length)}</button>
+        <button type="button" onClick={onCancel} className={button}>{t.cancel}</button>
+      </div>
+    </form>
+  );
+}
+
 function HotelForm({
   hotel,
   list,
@@ -357,6 +419,7 @@ function HotelForm({
     hotel
       ? {
           alojamiento_id: String(hotel.alojamiento_id), central_id: hotel.central_id ? String(hotel.central_id) : "", pms_id: hotel.pms_id === null ? "" : String(hotel.pms_id),
+          zona: hotel.zona ?? "", base_url: hotel.base_url ?? "",
           code: hotel.code, name: hotel.name, city: hotel.city, country: hotel.country, timezone: hotel.timezone,
           moneda_id: hotel.moneda_id ? String(hotel.moneda_id) : "", currency: hotel.currency ?? "", sync_time: hotel.sync_time,
           backfill_days: String(hotel.backfill_days), fns_user: hotel.fns_user ?? "", fns_password: "", enabled: hotel.enabled,
@@ -402,11 +465,13 @@ function HotelForm({
 
       <fieldset className="space-y-3">
         <legend className="text-sm font-semibold text-stone-600 dark:text-stone-300">{t.fnsSectionIds}</legend>
-        <div className="grid gap-4 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2">
           {field("alojamiento_id", t.fnsAlojamientoId, { ...id, required: true })}
           {field("central_id", t.fnsCentralIdOptional, optional)}
           {field("pms_id", t.fnsPmsId, optional)}
+          {field("zona", t.fnsZona, { maxLength: 100, autoCapitalize: "none", spellCheck: false }, t.fnsZonaHint)}
         </div>
+        {field("base_url", t.fnsUrl, { ...urlInput, placeholder: list?.default_url }, t.fnsUrlHint(list?.default_url ?? ""))}
       </fieldset>
 
       <fieldset className="space-y-3">
@@ -432,6 +497,8 @@ function HotelForm({
                 alojamiento_id: Number(form.alojamiento_id),
                 central_id: optionalId(form.central_id) ?? undefined,
                 pms_id: pmsId(form.pms_id) ?? undefined,
+                zona: form.zona.trim() || undefined,
+                base_url: form.base_url.trim() || undefined,
                 language: locale,
                 fns_user: form.fns_user.trim() || undefined,
                 fns_password: form.fns_password || undefined,

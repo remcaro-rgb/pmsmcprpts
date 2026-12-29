@@ -9,8 +9,9 @@ from decimal import Decimal
 import psycopg
 import pytest
 
+import test_ms2
 from fake_fns import PASSWORD, USER, FakeFNS
-from fns_sync import store
+from fns_sync import ms2, store
 from fns_sync.client import ENDPOINTS, FNSClient
 from fns_sync.config import Config
 from fns_sync.sync import HISTORY_STEPS, Sync
@@ -311,3 +312,18 @@ def test_new_fields_reload_the_history_once(owner):
     assert again["backfill"] and reloaded <= store.loaded_steps(owner, hotel_id)
     store.ensure_schema(owner)  # applied once: the next start forgets nothing
     assert reloaded <= store.loaded_steps(owner, hotel_id)
+
+
+def test_an_import_from_both_servers(owner):
+    fake = test_ms2.FakeMs2([test_ms2.booking(1), test_ms2.booking(2)])
+    fake.aloj = ALOJ
+    cfg = replace(test_ms2.CFG, hotel_code="MS2", alojamiento_id=ALOJ)
+    result = Sync(cfg, fake.client(cfg), sleep=lambda s: None).run(owner, today=TODAY)
+    assert result["status"] == "ok", [c for c in result["calls"] if not c.get("ok")]
+    assert {p for p, _ in fake.new} == set(ms2.ENDPOINTS.values())
+    assert {p for p, _ in fake.calls} == {p for n, p in ENDPOINTS.items() if n not in ms2.ENDPOINTS}
+    assert not any("zona" in b.get("filter", b) for _, b in fake.calls)
+    one = lambda sql: owner.execute(sql + " x JOIN pms.hotels h ON h.id = x.hotel_id WHERE h.code = 'MS2'").fetchone()[0]  # noqa: E731
+    assert one("SELECT count(*) FROM pms.fns_reservations") == 2
+    assert one("SELECT count(*) FROM pms.fns_accounting_entries") == 3600
+    assert one("SELECT count(*) FROM pms.fns_revenue_daily") > 0

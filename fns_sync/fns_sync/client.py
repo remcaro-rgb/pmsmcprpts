@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx2
 
+from . import ms2
 from .config import Config
 from .runlog import redact_pii
 
@@ -40,6 +41,10 @@ class AuthError(FNSError):
     """Wrong credentials, or the account may not read this hotel: stop the run."""
 
 
+class NoSuchMethod(AuthError):
+    """The web service URL has no such method (a wrong address, not "no data"): stop the run."""
+
+
 class Unreachable(FNSError):
     """The API didn't answer (timeouts, refused or dropped connections) after the retries."""
 
@@ -58,6 +63,9 @@ class MissingRate(FNSError):
 
 # Answers that mean "nothing to return" whatever their status (bloqueos.php says it with a 403).
 NO_DATA = re.compile(r"no se (han )?encontrad|sin (datos|resultados)|no hay (datos|resultados|registros)", re.I)
+# A 404 for the address itself, from the web server or gateway: never "no data", which would empty the
+# days being refreshed.
+NO_METHOD = re.compile(r'no route matched|<title>\s*404|"detail"\s*:\s*"not found"', re.I)
 MISSING_RATE = re.compile(r"no existe tipo de cambio", re.I)
 RANGE_TOO_LONG = re.compile(r"rango de fechas no puede|superior a \d+ d[ií]as|period not valid", re.I)
 SAFE_KEY_RE = re.compile(r"[A-Za-z_@ ]{1,30}")
@@ -75,6 +83,11 @@ def _message(payload: Any, fallback: str) -> str:
         for key in ("mensaje", "error", "message"):
             if payload.get(key):
                 return str(payload[key])
+        detail = payload.get("detail")  # the new web services
+        if isinstance(detail, list):
+            detail = "; ".join(sorted({str(d["msg"]) for d in detail if isinstance(d, dict) and d.get("msg")}))
+        if detail:
+            return str(detail)
     return fallback
 
 
@@ -97,6 +110,7 @@ class FNSClient:
         self.retries = retries
         self.sleep = sleep
         self.last: dict[str, str] = {}
+        self.names: dict[str, dict] = {}  # ms2.call
         self.no_blank_central = False  # this account refuses central_id ""
         self.http = httpx2.Client(base_url=config.base_url, auth=(config.user, config.password),
                                   timeout=httpx2.Timeout(300, connect=20), transport=transport,
@@ -105,10 +119,16 @@ class FNSClient:
     def close(self) -> None:
         self.http.close()
 
-    def curl(self, path: str, body: dict[str, Any]) -> str:
+    def url(self, name: str) -> str:
+        """The address of a method for this hotel: in the new web services when it uses them and they have it."""
+        if self.config.new_url and name in ms2.ENDPOINTS:
+            return self.config.new_url + ms2.ENDPOINTS[name]
+        return self.config.base_url + ENDPOINTS[name]
+
+    def curl(self, url: str, body: dict[str, Any]) -> str:
         """The request as a curl command that reads the account from .env (set -a; source .env)."""
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).replace("'", "'\\''")
-        return (f"curl -sS -X POST '{self.config.base_url}{path}' -u \"$FNS_USER:$FNS_PASSWORD\" "
+        return (f"curl -sS -X POST '{url}' -u \"$FNS_USER:$FNS_PASSWORD\" "
                 f"-H 'Content-Type: application/json' -H 'Accept: application/json' -d '{data}'")
 
     def call(self, name: str, body: dict[str, Any]) -> Any:
@@ -116,26 +136,39 @@ class FNSClient:
         "No se han encontrado..." message). Some accounts refuse central_id "" (sent by the methods
         that don't filter by central) as wrong credentials: then the call is made again without it,
         and so are the next ones."""
+        if self.config.new_url and name in ms2.ENDPOINTS:
+            self.last = {"command": "", "output": ""}
+            return ms2.call(self._new, self.config, name, body, self.names)
         if self.no_blank_central:
             body = _without_blank_central(body)
         try:
-            return self._call(name, body)
+            return self._post(self.url(name), ENDPOINTS[name], body)
+        except NoSuchMethod:
+            raise
         except AuthError:
             if self.no_blank_central or _without_blank_central(body) == body:
                 raise
             self.no_blank_central = True
-            return self._call(name, _without_blank_central(body))
+            return self._post(self.url(name), ENDPOINTS[name], _without_blank_central(body))
 
-    def _call(self, name: str, body: dict[str, Any]) -> Any:
-        path = ENDPOINTS[name]
+    def _new(self, path: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        """One page of a new web service: {"status": ..., "data": ...}, or None without data."""
+        if self.last["command"] and self.config.pause:  # between the pages of one call
+            self.sleep(self.config.pause)
+        payload = self._post(self.config.new_url + path, path, body)
+        if payload is not None and (not isinstance(payload, dict) or "data" not in payload):
+            raise FNSError(f"{path}: {_message(payload, 'the answer has no data field')}")
+        return payload
+
+    def _post(self, url: str, path: str, body: dict[str, Any]) -> Any:
         # The request and its answers, for the import log (the password is never in it).
-        self.last = {"command": self.curl(path, body), "output": ""}
+        self.last = {"command": self.curl(url, body), "output": ""}
         attempts: list[str] = []
         for attempt in range(self.retries + 1):
             started = time.monotonic()
             took = lambda: f"{time.monotonic() - started:.1f} s"  # noqa: E731
             try:
-                r = self.http.post(path, json=body)
+                r = self.http.post(url, json=body)
             except httpx2.ReadTimeout as e:
                 # Not retried: the same request would be as slow. The caller can ask for less.
                 attempts.append(f"no answer after {took()} ({e.__class__.__name__}: {e})")
@@ -159,6 +192,10 @@ class FNSClient:
         except (json.JSONDecodeError, ValueError):
             payload = None
         message = _message(payload, "")
+        if r.status_code == 404 and NO_METHOD.search(r.text[:2000]):
+            self.last["output"] = "\n".join(attempts) + "\n" + (redact_pii(r.text, limit=300) or "")
+            raise NoSuchMethod(f"{url}: this web service doesn't have this method (HTTP 404). "
+                               "Check the hotel's web service URL and zona in the Admin page.", 404)
         no_data = r.status_code == 404 or (r.status_code >= 400 and NO_DATA.search(message))
         if r.status_code < 400 or no_data:
             # Never persist raw 2xx/404 response bodies (which contain guest PII) into fns_sync_log.

@@ -87,10 +87,7 @@ class Sync:
     # --- helpers ----------------------------------------------------------------------------------
 
     def _filter(self, **fields: Any) -> dict:
-        f = dict(fields)
-        if self.cfg.pms_id is not None:
-            f["pms_id"] = self.cfg.pms_id  # 0 too: accounts that need it refuse some methods without it
-        return f
+        return {**fields, **self.cfg.scope}
 
     def _call(self, name: str, body: dict, window: str = "", optional: bool = False,
               splittable: bool = False) -> Any:

@@ -5,6 +5,7 @@ import os
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
+import httpx2
 import psycopg
 import pytest
 from psycopg.rows import dict_row
@@ -12,7 +13,7 @@ from psycopg.rows import dict_row
 from fake_fns import PASSWORD, USER, FakeFNS
 from fns_sync import __main__ as cli
 from fns_sync import store
-from fns_sync.client import FNSClient
+from fns_sync.client import FNSClient, NoSuchMethod
 from fns_sync.config import Config
 from fns_sync.secret import decrypt, encrypt
 from fns_sync.sync import HISTORY_STEPS, STEPS, Sync
@@ -97,6 +98,37 @@ def test_a_pms_id_of_0_is_sent():
         sent.clear()
     assert Config.from_env({"FNS_PMS_ID": "0"}, require_hotel=False).pms_id == 0
     assert Config.from_env({"FNS_PMS_ID": ""}, require_hotel=False).pms_id is None
+
+
+def test_zona_and_the_web_service_url_of_a_hotel():
+    ms2 = "https://ms2.fnsmanager.com"
+    # Both: the new web services there, the rest from the server's URL (test_ms2.py).
+    both = BASE.for_hotel({**ROW, "zona": "park10", "pms_id": 0, "base_url": ms2 + "/"})
+    assert (both.new_url, both.base_url, both.scope) == (ms2, BASE.base_url, {"pms_id": 0})
+    # Only the URL: every method there. Only the zona: sent in every call.
+    url = BASE.for_hotel({**ROW, "base_url": ms2 + "/"})
+    assert (url.new_url, url.base_url, url.scope) == ("", ms2, {})
+    zona = BASE.for_hotel({**ROW, "zona": "park10"})
+    assert (zona.new_url, zona.base_url, zona.scope) == ("", BASE.base_url, {"zona": "park10"})
+    # Without them: the URL in .env, and no zona in the calls.
+    plain = BASE.for_hotel({**ROW, "zona": None, "base_url": None})
+    assert plain.base_url == BASE.base_url and plain.scope == {}
+
+
+@pytest.mark.parametrize("answer", [
+    {"json": {"message": "no Route matched with those values"}},  # as ms2.fnsmanager.com
+    {"json": {"detail": "Not Found"}}, {"html": "<html><head><title>404 Not Found</title></head></html>"}])
+def test_a_url_without_the_methods_stops_the_import_and_deletes_nothing(answer):
+    cfg = BASE.for_hotel({**ROW, "base_url": "https://ms2.fnsmanager.com"})
+    s = Sync(cfg, FNSClient(cfg, transport=httpx2.MockTransport(lambda r: httpx2.Response(404, **answer)),
+                            sleep=lambda s: None), sleep=lambda s: None)
+    with pytest.raises(NoSuchMethod, match="web service URL"):
+        s.pos(None, 1, TODAY, TODAY)  # "no data" would replace the stored days with nothing
+    assert len(s.calls) == 1 and not s.calls[0]["ok"]
+    # FNS's own 404 still means no data.
+    empty = FNSClient(cfg, transport=httpx2.MockTransport(
+        lambda r: httpx2.Response(404, json={"mensaje": "No se ha encontrado información"})))
+    assert empty.call("pos", {"filter": {}}) is None
 
 
 def test_each_hotel_uses_its_account_or_the_one_in_env():

@@ -338,7 +338,8 @@ async def test_two_factor(site, caplog):
     assert (await site.post("auth/verify", {"login": ann["email"], "password": "my-own-password"})).json()["next"] is None
     r = await site.post("account/two-factor/enable", {"code": "000000"}, session)
     assert r.status_code == 400 and "isn't right" in r.json()["detail"]
-    r = await site.post("account/two-factor/enable", {"code": f" {app_code(made['secret'], -1)[:3]} {app_code(made['secret'], -1)[3:]}"}, session)
+    used = app_code(made["secret"], -1)
+    r = await site.post("account/two-factor/enable", {"code": f" {used[:3]} {used[3:]}"}, session)
     codes = r.json()["recovery_codes"]
     assert len(codes) == 10 and (await site.mails(2))[1]["subject"] == "Two-factor authentication is on"
     kept = str(row("SELECT * FROM app.user_security WHERE user_id = %s", ann["id"]))
@@ -353,7 +354,7 @@ async def test_two_factor(site, caplog):
 
     # The password isn't enough; a code works once.
     code = app_code(made["secret"])
-    assert (await site.post("auth/code", {**await step(), "code": app_code(made["secret"], -1)})).status_code == 401  # used
+    assert (await site.post("auth/code", {**await step(), "code": used})).status_code == 401
     r = await site.post("auth/code", {**await step(), "code": code})
     assert r.status_code == 200 and r.json()["next"] is None and r.json()["recovery"] is False
     assert (await site.post("auth/code", {**await step(), "code": code})).status_code == 401

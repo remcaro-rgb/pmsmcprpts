@@ -28,6 +28,7 @@ import signal
 import sys
 import time
 from datetime import date, datetime, timedelta
+from urllib.parse import urlsplit
 
 import psycopg
 
@@ -93,23 +94,24 @@ def check(cfg: Config, day: date | None = None) -> int:
         "blocks": {"filter": {**common, "central_id": c}},
         "availability": {"filter": {**common, "central_id": c}},
     }
-    if cfg.pms_id is not None:  # as the import sends it, to every method
-        for body in bodies.values():
-            (body["filter"] if "filter" in body else body)["pms_id"] = cfg.pms_id
+    for body in bodies.values():  # as the import sends them, to every method
+        (body["filter"] if "filter" in body else body).update(cfg.scope)
     failures = 0
-    print(f"FNS API check for alojamiento {a} (central {c or 'none'}), {y} to {t}:")
+    print(f"FNS API check at {cfg.base_url}{f' and {cfg.new_url}' if cfg.new_url else ''} "
+          f"for alojamiento {a} (central {c or 'none'}), {y} to {t}:")
     for name in ENDPOINTS:
+        path = urlsplit(client.url(name)).path
         try:
             result = client.call(name, without_none(bodies[name]))
-            print(f"  OK    {ENDPOINTS[name]:34} {'no data' if result is None else _shape(result)}")
+            print(f"  OK    {path:34} {'no data' if result is None else _shape(result)}")
         except AuthError as e:
-            print(f"  DENIED {ENDPOINTS[name]:33} {e}")
+            print(f"  DENIED {path:33} {e}")
             failures += 1
         except MissingRate as e:
-            print(f"  NO RATE {ENDPOINTS[name]:32} {e} (the import retries these days on later nights; "
+            print(f"  NO RATE {path:32} {e} (the import retries these days on later nights; "
                   "try --date with an older day)")
         except FNSError as e:
-            print(f"  ERROR {ENDPOINTS[name]:34} {e}")
+            print(f"  ERROR {path:34} {e}")
             failures += 1
     client.close()
     print("All methods answered." if not failures else f"{failures} of {len(ENDPOINTS)} methods failed.")
