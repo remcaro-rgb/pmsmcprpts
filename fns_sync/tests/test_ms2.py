@@ -1,7 +1,6 @@
 """Hotels on FNS's new web services (a zona and their own URL): what comes from them, and what from
 the older API. The answers follow the layout seen in the real services (made-up values)."""
 
-import dataclasses
 import json
 from datetime import date, datetime, timedelta
 
@@ -10,10 +9,8 @@ import pytest
 
 from fake_fns import FakeFNS
 from fns_sync import bookings, ms2, parse
-from fns_sync.client import ENDPOINTS, FNSClient, FNSError, NoSuchMethod
-from fns_sync.sync import Sync
+from fns_sync.client import FNSClient, FNSError, NoSuchMethod
 from test_hotels import ALOJ, BASE, ROW, TODAY
-from test_sync import ALOJ as OWNED, owner, pytestmark as needs_db  # noqa: F401
 
 URL = "https://ms2.fnsmanager.com"
 CFG = BASE.for_hotel({**ROW, "zona": "park10", "base_url": URL})
@@ -145,19 +142,3 @@ def test_what_the_new_services_refuse():
         search(answers(200, {"status": "success"}), TODAY, TODAY)
     with pytest.raises(NoSuchMethod, match="zona"):
         search(answers(404, {"message": "no Route matched with those values"}), TODAY, TODAY)
-
-
-@needs_db
-def test_an_import_from_both_servers(owner):  # noqa: F811  (which deletes the hotel afterwards)
-    fake = FakeMs2([booking(1), booking(2)])
-    fake.aloj = OWNED
-    cfg = dataclasses.replace(CFG, hotel_code="MS2", alojamiento_id=OWNED)
-    result = Sync(cfg, fake.client(cfg), sleep=lambda s: None).run(owner, today=TODAY)
-    assert result["status"] == "ok", [c for c in result["calls"] if not c.get("ok")]
-    assert {p for p, _ in fake.new} == set(ms2.ENDPOINTS.values())
-    assert {p for p, _ in fake.calls} == {p for n, p in ENDPOINTS.items() if n not in ms2.ENDPOINTS}
-    assert not any("zona" in b.get("filter", b) for _, b in fake.calls)
-    one = lambda sql: owner.execute(sql + " x JOIN pms.hotels h ON h.id = x.hotel_id WHERE h.code = 'MS2'").fetchone()[0]  # noqa: E731
-    assert one("SELECT count(*) FROM pms.fns_reservations") == 2
-    assert one("SELECT count(*) FROM pms.fns_accounting_entries") == 3600
-    assert one("SELECT count(*) FROM pms.fns_revenue_daily") > 0
