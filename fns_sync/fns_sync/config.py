@@ -48,6 +48,8 @@ class Config:
     zona: str = ""  # empty: not sent
     database_url: str = ""
     base_url: str = BASE_URL
+    # Where the hotel's new web services are (ms2.py), when it uses them; base_url then has the rest.
+    new_url: str = ""
     # The hotel as it appears in the reports.
     hotel_code: str = "FRA"
     hotel_name: str = "Fragata"
@@ -146,12 +148,15 @@ class Config:
     @property
     def scope(self) -> dict:
         """The optional fields that go in every call: pms_id (0 too: accounts that need it refuse some
-        methods without it) and zona."""
-        return {**({} if self.pms_id is None else {"pms_id": self.pms_id}), **({"zona": self.zona} if self.zona else {})}
+        methods without it) and zona. A hotel on the new web services (ms2.py) sends zona only to them."""
+        zona = {"zona": self.zona} if self.zona and not self.new_url else {}
+        return {**({} if self.pms_id is None else {"pms_id": self.pms_id}), **zona}
 
     def for_hotel(self, row: dict, account: bool = True) -> "Config":
         """This configuration for a pms.fns_hotels row: its ids, name, schedule and web service
-        URL, and its own FNS account when it has one (else the ones in .env). account=False: without checking the account."""
+        URL, and its own FNS account when it has one (else the ones in .env). account=False: without
+        checking the account. With a zona and its own URL, that URL is the new web services' (ms2.py),
+        and what they don't have comes from the server's URL."""
         from .secret import decrypt
 
         user, password = (row.get("fns_user") or "").strip(), self.password
@@ -164,10 +169,13 @@ class Config:
         if account and (not user or not password):
             raise ValueError(f"hotel {row['code']}: no FNS account. Enter one in the Admin page, or set FNS_USER "
                              "and FNS_PASSWORD in .env.")
+        zona, own_url = (row.get("zona") or "").strip(), (row.get("base_url") or "").rstrip("/")
+        new = bool(zona and own_url and own_url != self.base_url)
         return dataclasses.replace(
             self, user=user, password=password, central_id=row.get("central_id") or 0, alojamiento_id=row["alojamiento_id"],
-            pms_id=row.get("pms_id"), zona=(row.get("zona") or "").strip(),
-            base_url=(row.get("base_url") or self.base_url).rstrip("/"), hotel_code=row["code"], hotel_name=row["name"],
+            pms_id=row.get("pms_id"), zona=zona,
+            base_url=self.base_url if new or not own_url else own_url, new_url=own_url if new else "",
+            hotel_code=row["code"], hotel_name=row["name"],
             hotel_city=row.get("city") or "", hotel_country=row.get("country") or "",
             timezone=_timezone(row.get("timezone") or self.timezone, f"hotel {row['code']} time zone"),
             moneda_id=row.get("moneda_id") or None, currency=row.get("currency") or None,

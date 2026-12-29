@@ -49,6 +49,9 @@ def fake_fns(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, json={body["start_date"]: {"num_hab_tot": "22"}})
     if request.url.path.endswith("listado.php"):
         return httpx2.Response(200, json={"reservas": []})
+    if request.url.path.endswith("alojamiento/listar"):  # the new web services
+        return httpx2.Response(200, json={"status": "success", "data": {"th": {"items": [{"id": 1, "nombre": "Doble"}],
+                                                                               "total": 1}}})
     return httpx2.Response(200, json={" th": {"1": "Doble", "2": "Suite"}})
 
 
@@ -215,7 +218,9 @@ async def test_zona_and_the_web_service_url(site):
     seen.clear()
     hosts.clear()
     assert (await fns.verify({"alojamiento_id": ALOJ, "central_id": 4284, "zona": "park10", "base_url": ms2}))["ok"]
-    assert set(hosts) == {"ms2.fnsmanager.com"} and all(body["zona"] == "park10" for _, body in seen)
+    # Room types and reservations in the new web services (with zona), revenue where it still is.
+    assert hosts == ["ms2.fnsmanager.com", "ms.fnsmanager.com", "ms2.fnsmanager.com"]
+    assert [body.get("zona") for _, body in seen] == ["park10", None, "park10"]
     # A server without the import's methods is named as such, not as a wrong password.
     gateway = FnsHotels(APP_DSN, TEST_SECRET, "fns-user", "fns-secret", transport=httpx2.MockTransport(
         lambda r: httpx2.Response(404, json={"message": "no Route matched with those values"})))

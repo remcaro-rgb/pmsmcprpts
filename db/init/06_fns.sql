@@ -436,7 +436,7 @@ CREATE TABLE IF NOT EXISTS fns_hotels (
 ALTER TABLE fns_hotels ALTER COLUMN central_id DROP NOT NULL;  -- databases from before it was optional
 ALTER TABLE fns_hotels DROP CONSTRAINT IF EXISTS fns_hotels_pms_id_check;  -- it was > 0
 ALTER TABLE fns_hotels ADD CONSTRAINT fns_hotels_pms_id_check CHECK (pms_id >= 0);
-ALTER TABLE fns_hotels ADD COLUMN IF NOT EXISTS zona text;  -- optional; sent to FNS as zona
+ALTER TABLE fns_hotels ADD COLUMN IF NOT EXISTS zona text;  -- optional; FNS's new web services need it
 ALTER TABLE fns_hotels ADD COLUMN IF NOT EXISTS base_url text;  -- FNS web service; empty: FNS_BASE_URL in .env
 COMMENT ON TABLE fns_hotels IS 'Hotels imported from FNSrooms and their import settings (fns-sync service).';
 REVOKE ALL ON fns_hotels FROM pms_readonly;

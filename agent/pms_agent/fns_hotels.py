@@ -29,13 +29,17 @@ URL_CHARS = re.compile(r"[A-Za-z0-9.:/_~-]+")
 MASTER = "/v1/maestros/alojamiento.php"
 REVENUE = "/v1/ventas/revenue.php"
 RESERVATIONS = "/v1/reservas/listado.php"
+# FNS's new web services, for a hotel with a zona and its own URL (as fns_sync/fns_sync/ms2.py).
+NEW_MASTER = "/maestros/v1/maestros/alojamiento/listar"
+NEW_RESERVATIONS = "/reservas/v1/reservas/reservas/listar"
 CHECK_TEXT = {
     "en": {
         "no_account": "Enter the FNS account (user and password): the server's .env has none.",
         "refused": lambda why: f"FNS refused the account for this hotel ({why}). Check the user, the password and "
                                "the alojamiento ID.",
         "no_method": lambda url: f"{url} doesn't have the methods the import uses (HTTP 404), so nothing can be "
-                                 "imported from it. Check the web service URL.",
+                                 "imported from it. Check the web service URL; FNS's new web services (ms2) "
+                                 "also need the zona.",
         "no_answer": lambda kind: f"FNS didn't answer ({kind}). Try again in a few minutes.",
         "room_types": "Room types", "revenue": "Revenue", "reservations": "Reservations",
         "room_types_ok": lambda n: f"{n} room types",
@@ -51,7 +55,8 @@ CHECK_TEXT = {
         "refused": lambda why: f"FNS rechazó la cuenta para este hotel ({why}). Revisa el usuario, la contraseña y "
                                "el ID de alojamiento.",
         "no_method": lambda url: f"{url} no tiene los métodos que usa la importación (HTTP 404), así que no se puede "
-                                 "importar nada de ahí. Revisa la URL del servicio web.",
+                                 "importar nada de ahí. Revisa la URL del servicio web; los servicios nuevos de "
+                                 "FNS (ms2) necesitan también la zona.",
         "no_answer": lambda kind: f"FNS no respondió ({kind}). Inténtalo de nuevo en unos minutos.",
         "room_types": "Tipos de habitación", "revenue": "Ingresos", "reservations": "Reservas",
         "room_types_ok": lambda n: f"{n} tipos de habitación",
@@ -480,9 +485,11 @@ class FnsHotels:
         today = datetime.now().date()
         days = {"start_date": (today - timedelta(days=1)).isoformat(), "end_date": today.isoformat()}
         extra = {"pms_id": data["pms_id"]} if data.get("pms_id") is not None else {}  # 0 too
-        if (data.get("zona") or "").strip():
-            extra["zona"] = data["zona"].strip()
-        url = service_url(data.get("base_url") or "", self.base_url) or self.base_url
+        zona, own_url = (data.get("zona") or "").strip(), service_url(data.get("base_url") or "", self.base_url)
+        new = {"zona": zona, "pms_id": data.get("pms_id") or 0, "alojamiento_id": aloj} if zona and own_url else None
+        if zona and not new:
+            extra["zona"] = zona
+        url = self.base_url if new else own_url or self.base_url
         # Some accounts refuse central_id "" or 0 as wrong credentials: left out when there is none.
         blank = {"central_id": ""} if central else {}
         checks: list[dict[str, Any]] = []
@@ -491,33 +498,46 @@ class FnsHotels:
                                          timeout=httpx2.Timeout(60, connect=15),
                                          headers={"Accept": "application/json"}) as http:
                 async def ask(path: str, filt: dict) -> tuple[bool, Any, str]:
-                    response = await http.post(path, json={"filter": {**filt, **extra}})
+                    response = await http.post(path, json={"filter": filt if new and filt.items() >= new.items()
+                                                           else {**filt, **extra}})
                     try:
                         payload = response.json()
                     except ValueError:
                         payload = None
-                    message = payload.get("mensaje") or payload.get("error") if isinstance(payload, dict) else None
+                    message = payload.get("mensaje") or payload.get("error") or payload.get("message") if isinstance(payload, dict) else None
                     if response.status_code == 404 and NO_METHOD.search(response.text[:2000]):
                         return False, None, "HTTP 404 (no method)"
                     ok = response.status_code < 400 and payload is not None and not (
                         isinstance(payload, dict) and payload and set(payload) <= {"mensaje", "error", "@attributes"})
                     return ok, payload, f"HTTP {response.status_code}" + (f": {message}" if message else "")
 
-                ok, payload, why = await ask(MASTER, {**blank, "alojamiento_id": aloj, "listado": "th"})
-                if not ok and blank and why.startswith(("HTTP 401", "HTTP 403")):
+                if new:
+                    ok, payload, why = await ask(own_url + NEW_MASTER, {**new, "listado": "th", "limite": 1000, "offset": 0})
+                else:
+                    ok, payload, why = await ask(MASTER, {**blank, "alojamiento_id": aloj, "listado": "th"})
+                if not ok and not new and blank and why.startswith(("HTTP 401", "HTTP 403")):
                     blank = {}  # some accounts refuse central_id "": as the import does, try without it
                     ok, payload, why = await ask(MASTER, {"alojamiento_id": aloj, "listado": "th"})
                 if why == "HTTP 404 (no method)":
-                    return {"ok": False, "message": say["no_method"](url), "checks": []}
+                    return {"ok": False, "message": say["no_method"](own_url or url), "checks": []}
                 if not ok:
                     return {"ok": False, "message": say["refused"](why), "checks": []}
+                if new:  # {"data": {"th": {"items": [...]}}}
+                    found = payload.get("data") if isinstance(payload, dict) else None
+                    th = found.get("th") if isinstance(found, dict) else None
+                    payload = {"th": dict(enumerate((th or {}).get("items") or []))}
                 lists = {str(k).strip(): v for k, v in payload.items()} if isinstance(payload, dict) else {}
                 room_types = len(lists["th"]) if isinstance(lists.get("th"), dict) else 0
                 checks.append({"name": say["room_types"], "ok": room_types > 0,
                                "message": say["room_types_ok"](room_types) if room_types else say["no_room_types"]})
                 ok, _, why = await ask(REVENUE, {**blank, "alojamiento_id": aloj, **days, "moneda_id": 1, "impuesto": 0})
                 checks.append({"name": say["revenue"], "ok": ok, "message": say["answered"] if ok else why})
-                if central:
+                if new:
+                    ok, _, why = await ask(own_url + NEW_RESERVATIONS, {
+                        **new, "fecha_inicio": days["start_date"], "fecha_fin": days["end_date"], "tipo_fecha": "creado",
+                        "limite": 1, "offset": 0})
+                    checks.append({"name": say["reservations"], "ok": ok, "message": say["answered"] if ok else why})
+                elif central:
                     ok, _, why = await ask(RESERVATIONS, {"central_id": central, "alojamiento_id": aloj, **days,
                                                           "estado": "Todas"})
                     checks.append({"name": say["reservations"], "ok": ok, "message": say["answered"] if ok else why})

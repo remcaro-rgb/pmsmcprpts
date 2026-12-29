@@ -101,19 +101,15 @@ def test_a_pms_id_of_0_is_sent():
 
 
 def test_zona_and_the_web_service_url_of_a_hotel():
-    hosts = []
-    fake = FakeFNS(ALOJ, TODAY)
-
-    def answer(request):
-        hosts.append(request.url.host)
-        return fake.handle(request)
-
-    cfg = BASE.for_hotel({**ROW, "zona": "park10", "pms_id": 0, "base_url": "https://ms2.fnsmanager.com/"})
-    client = FNSClient(cfg, transport=httpx2.MockTransport(answer), sleep=lambda s: None)
-    s = Sync(cfg, client, sleep=lambda s: None)
-    s._call("master", {"filter": s._filter(alojamiento_id=ALOJ, listado="th")})
-    assert hosts == ["ms2.fnsmanager.com"] and "'https://ms2.fnsmanager.com/v1/maestros/" in client.last["command"]
-    assert fake.calls[-1][1]["filter"] == {"alojamiento_id": ALOJ, "listado": "th", "pms_id": 0, "zona": "park10"}
+    ms2 = "https://ms2.fnsmanager.com"
+    # Both: the new web services there, the rest from the server's URL (test_ms2.py).
+    both = BASE.for_hotel({**ROW, "zona": "park10", "pms_id": 0, "base_url": ms2 + "/"})
+    assert (both.new_url, both.base_url, both.scope) == (ms2, BASE.base_url, {"pms_id": 0})
+    # Only the URL: every method there. Only the zona: sent in every call.
+    url = BASE.for_hotel({**ROW, "base_url": ms2 + "/"})
+    assert (url.new_url, url.base_url, url.scope) == ("", ms2, {})
+    zona = BASE.for_hotel({**ROW, "zona": "park10"})
+    assert (zona.new_url, zona.base_url, zona.scope) == ("", BASE.base_url, {"zona": "park10"})
     # Without them: the URL in .env, and no zona in the calls.
     plain = BASE.for_hotel({**ROW, "zona": None, "base_url": None})
     assert plain.base_url == BASE.base_url and plain.scope == {}
