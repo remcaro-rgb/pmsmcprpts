@@ -40,6 +40,10 @@ class AuthError(FNSError):
     """Wrong credentials, or the account may not read this hotel: stop the run."""
 
 
+class NoSuchMethod(AuthError):
+    """The web service URL has no such method (a wrong address, not "no data"): stop the run."""
+
+
 class Unreachable(FNSError):
     """The API didn't answer (timeouts, refused or dropped connections) after the retries."""
 
@@ -58,6 +62,9 @@ class MissingRate(FNSError):
 
 # Answers that mean "nothing to return" whatever their status (bloqueos.php says it with a 403).
 NO_DATA = re.compile(r"no se (han )?encontrad|sin (datos|resultados)|no hay (datos|resultados|registros)", re.I)
+# A 404 for the address itself, from the web server or gateway: never "no data", which would empty the
+# days being refreshed.
+NO_METHOD = re.compile(r'no route matched|<title>\s*404|"detail"\s*:\s*"not found"', re.I)
 MISSING_RATE = re.compile(r"no existe tipo de cambio", re.I)
 RANGE_TOO_LONG = re.compile(r"rango de fechas no puede|superior a \d+ d[ií]as|period not valid", re.I)
 SAFE_KEY_RE = re.compile(r"[A-Za-z_@ ]{1,30}")
@@ -120,6 +127,8 @@ class FNSClient:
             body = _without_blank_central(body)
         try:
             return self._call(name, body)
+        except NoSuchMethod:
+            raise
         except AuthError:
             if self.no_blank_central or _without_blank_central(body) == body:
                 raise
@@ -159,6 +168,10 @@ class FNSClient:
         except (json.JSONDecodeError, ValueError):
             payload = None
         message = _message(payload, "")
+        if r.status_code == 404 and NO_METHOD.search(r.text[:2000]):
+            self.last["output"] = "\n".join(attempts) + "\n" + (redact_pii(r.text, limit=300) or "")
+            raise NoSuchMethod(f"{self.config.base_url}{path}: this web service doesn't have this method (HTTP 404). "
+                               "Check the hotel's web service URL in the Admin page.", 404)
         no_data = r.status_code == 404 or (r.status_code >= 400 and NO_DATA.search(message))
         if r.status_code < 400 or no_data:
             # Never persist raw 2xx/404 response bodies (which contain guest PII) into fns_sync_log.

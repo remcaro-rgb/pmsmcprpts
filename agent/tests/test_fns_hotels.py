@@ -216,6 +216,11 @@ async def test_zona_and_the_web_service_url(site):
     hosts.clear()
     assert (await fns.verify({"alojamiento_id": ALOJ, "central_id": 4284, "zona": "park10", "base_url": ms2}))["ok"]
     assert set(hosts) == {"ms2.fnsmanager.com"} and all(body["zona"] == "park10" for _, body in seen)
+    # A server without the import's methods is named as such, not as a wrong password.
+    gateway = FnsHotels(APP_DSN, TEST_SECRET, "fns-user", "fns-secret", transport=httpx2.MockTransport(
+        lambda r: httpx2.Response(404, json={"message": "no Route matched with those values"})))
+    missing = await gateway.verify({"alojamiento_id": ALOJ, "base_url": ms2}, language="es")
+    assert not missing["ok"] and missing["message"].startswith(ms2 + " no tiene los métodos")
     cleared = await http.patch(f"/api/admin/fns/hotels/{one['id']}", headers=as_admin, json={"zona": ""})
     assert cleared.json()["zona"] is None
 

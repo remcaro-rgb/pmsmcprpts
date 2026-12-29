@@ -24,6 +24,7 @@ from .users import UserError
 
 FNS_URL = "https://ms.fnsmanager.com"
 FNS_DOMAIN = "fnsmanager.com"
+NO_METHOD = re.compile(r'no route matched|<title>\s*404|"detail"\s*:\s*"not found"', re.I)  # as fns_sync/client.py
 URL_CHARS = re.compile(r"[A-Za-z0-9.:/_~-]+")
 MASTER = "/v1/maestros/alojamiento.php"
 REVENUE = "/v1/ventas/revenue.php"
@@ -33,6 +34,8 @@ CHECK_TEXT = {
         "no_account": "Enter the FNS account (user and password): the server's .env has none.",
         "refused": lambda why: f"FNS refused the account for this hotel ({why}). Check the user, the password and "
                                "the alojamiento ID.",
+        "no_method": lambda url: f"{url} doesn't have the methods the import uses (HTTP 404), so nothing can be "
+                                 "imported from it. Check the web service URL.",
         "no_answer": lambda kind: f"FNS didn't answer ({kind}). Try again in a few minutes.",
         "room_types": "Room types", "revenue": "Revenue", "reservations": "Reservations",
         "room_types_ok": lambda n: f"{n} room types",
@@ -47,6 +50,8 @@ CHECK_TEXT = {
         "no_account": "Escribe la cuenta de FNS (usuario y contraseña): el .env del servidor no tiene una.",
         "refused": lambda why: f"FNS rechazó la cuenta para este hotel ({why}). Revisa el usuario, la contraseña y "
                                "el ID de alojamiento.",
+        "no_method": lambda url: f"{url} no tiene los métodos que usa la importación (HTTP 404), así que no se puede "
+                                 "importar nada de ahí. Revisa la URL del servicio web.",
         "no_answer": lambda kind: f"FNS no respondió ({kind}). Inténtalo de nuevo en unos minutos.",
         "room_types": "Tipos de habitación", "revenue": "Ingresos", "reservations": "Reservas",
         "room_types_ok": lambda n: f"{n} tipos de habitación",
@@ -492,6 +497,8 @@ class FnsHotels:
                     except ValueError:
                         payload = None
                     message = payload.get("mensaje") or payload.get("error") if isinstance(payload, dict) else None
+                    if response.status_code == 404 and NO_METHOD.search(response.text[:2000]):
+                        return False, None, "HTTP 404 (no method)"
                     ok = response.status_code < 400 and payload is not None and not (
                         isinstance(payload, dict) and payload and set(payload) <= {"mensaje", "error", "@attributes"})
                     return ok, payload, f"HTTP {response.status_code}" + (f": {message}" if message else "")
@@ -500,6 +507,8 @@ class FnsHotels:
                 if not ok and blank and why.startswith(("HTTP 401", "HTTP 403")):
                     blank = {}  # some accounts refuse central_id "": as the import does, try without it
                     ok, payload, why = await ask(MASTER, {"alojamiento_id": aloj, "listado": "th"})
+                if why == "HTTP 404 (no method)":
+                    return {"ok": False, "message": say["no_method"](url), "checks": []}
                 if not ok:
                     return {"ok": False, "message": say["refused"](why), "checks": []}
                 lists = {str(k).strip(): v for k, v in payload.items()} if isinstance(payload, dict) else {}
