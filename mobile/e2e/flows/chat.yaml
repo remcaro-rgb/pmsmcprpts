@@ -2,7 +2,17 @@
 appId: co.goliatt.app
 ---
 - runFlow: ../new-chat.yaml
-- inputText: "bar chart of occupancy"
+# A slow emulator can lose the first letters typed, before the field is ready: then it's done again.
+- retry:
+    maxRetries: 3
+    commands:
+      - tapOn:
+          id: "message"
+      - waitForAnimationToEnd:
+          timeout: 3000
+      - eraseText
+      - inputText: "bar chart of occupancy"
+      - assertVisible: "bar chart of occupancy"
 - takeScreenshot: 07-typing
 - tapOn:
     id: "send"
