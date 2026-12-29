@@ -81,6 +81,7 @@ do_export() {
   echo "hotels $(($(wc -l < "$WORK/hotels.csv") - 1))" > "$WORK/manifest"
   local t n
   for t in $(fns_tables); do
+    [ "$t" = fns_import_requests ] && continue  # days asked for on this installation
     if [ "$include_secrets" -eq 0 ] && [[ " $EXCLUDED_TABLES " == *" $t "* ]]; then
       continue
     fi

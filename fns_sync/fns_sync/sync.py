@@ -12,6 +12,7 @@ from typing import Any, Callable, Iterator
 
 import psycopg
 
+from . import days as imported
 from . import parse, runlog, store
 from .client import AuthError, FNSClient, FNSError, MissingRate, TooSlow, Unreachable
 from .config import Config
@@ -70,12 +71,15 @@ class Sync:
         # Live progress for the Admin page: report(progress) after each call, when set.
         self.report: Callable[[dict], None] | None = None
         self.step, self.steps_done, self.steps_total, self.planned = "", 0, 0, 0
+        self.kind = ""  # "days": importing the days an administrator chose (in the progress)
+        # Asked before each call, when set: True ends the run.
+        self.cancelled: Callable[[], bool] | None = None
 
     def _progress(self, method: str = "", window: str = "") -> None:
         if self.report is None:
             return
         try:
-            self.report({"step": self.step, "steps_done": self.steps_done, "steps_total": self.steps_total,
+            self.report({**({"kind": self.kind} if self.kind else {}), "step": self.step, "steps_done": self.steps_done, "steps_total": self.steps_total,
                          "method": method, "window": window, "calls": len(self.calls),
                          "planned": max(self.planned, len(self.calls)),
                          "rows": sum(c.get("rows", 0) for c in self.calls),
@@ -97,6 +101,8 @@ class Sync:
         """Calls the API; on failure records it and returns None (AuthError stops the run). Each call
         goes to the import log with its request and answer: information when it answered, a warning
         when the run goes on without it (optional, or read again in parts: splittable), else an error."""
+        if self.cancelled and self.cancelled():
+            raise StopRun("cancelled in the Admin page")
         started = _time.monotonic()
         entry = {"method": name, "window": window}
         self.calls.append(entry)
@@ -160,6 +166,14 @@ class Sync:
                     payload = self._call(name, body(c, d), f"{label}{c}..{d}", optional)
                     if self.calls[-1].get("ok"):
                         yield c, d, payload
+
+    def _keep_days(self, conn, hotel_id: int, first: int, today: date) -> None:
+        """Which days the calls from the `first` on imported, for the Admin page."""
+        try:
+            if imported.available(conn):
+                imported.record(conn, hotel_id, self.calls[first:], today)
+        except psycopg.Error as e:  # only shown; never stop an import for it
+            log.warning("which days were imported couldn't be saved: %s", e)
 
     # --- the methods ------------------------------------------------------------------------------
 
@@ -226,13 +240,10 @@ class Sync:
         """The report groups by channel but has no dates, so a range gives one total per channel for
         it. The history before the refresh window is one call (stored as one period); the recent
         days are one call each, so they stay daily."""
-        body = lambda a, b: {"filter": self._filter(  # noqa: E731
-            alojamiento_id=self.cfg.alojamiento_id, central_id=self.cfg.central, start_date=iso(a),
-            end_date=iso(b), moneda_id=moneda_id, impuesto=0, fecha_simulacion=iso(today), fuente="",
-            total=0), "group": ["canal_id", "segmento_id"]}
+        body = self._production_body(moneda_id, today)
 
         def save(payload, a: date, b: date) -> None:
-            rows = [{**r, "period_end": b} for r in parse.production(payload, a, self.cfg.alojamiento_id)]
+            rows = self._production_rows(payload, a, b)
             self._stored(store.save(conn, "fns_production", hotel_id, rows,
                                     ("hotel_id", "prod_date", "channel_id", "segment_id"),
                                     delete=("prod_date BETWEEN %s AND %s", (a, b))))
@@ -242,6 +253,48 @@ class Sync:
             save(payload, a, b)
         for d, _, payload in self._ranged("production", body, daily_from, end, max_days=1):
             save(payload, d, d)
+
+    def _production_body(self, moneda_id: int, today: date) -> Callable[[date, date], dict]:
+        return lambda a, b: {"filter": self._filter(
+            alojamiento_id=self.cfg.alojamiento_id, central_id=self.cfg.central, start_date=iso(a),
+            end_date=iso(b), moneda_id=moneda_id, impuesto=0, fecha_simulacion=iso(today), fuente="",
+            total=0), "group": ["canal_id", "segmento_id"]}
+
+    def _production_rows(self, payload: Any, a: date, b: date) -> list[dict]:
+        return [{**r, "period_end": b} for r in parse.production(payload, a, self.cfg.alojamiento_id)]
+
+    def production_days(self, conn, hotel_id: int, moneda_id: int, start: date, end: date, today: date) -> None:
+        """Production by channel of chosen days, one by one. Days inside a longer period (the history is
+        one total) take its place: the period is read again as those days and what is left on each side,
+        and only replaced when all of it was answered, so that no day is missing or counted twice."""
+        body, key = self._production_body(moneda_id, today), ("hotel_id", "prod_date", "channel_id", "segment_id")
+
+        def save(rows: list[dict], a: date, b: date) -> None:
+            self._stored(store.save(conn, "fns_production", hotel_id, rows, key,
+                                    delete=("prod_date BETWEEN %s AND %s", (a, b))))
+
+        periods = conn.execute(
+            "SELECT DISTINCT prod_date, period_end FROM pms.fns_production WHERE hotel_id = %s "
+            "AND period_end > prod_date AND prod_date <= %s AND period_end >= %s ORDER BY 1",
+            (hotel_id, end, start)).fetchall()
+        free = start
+        for first, last in [*periods, (end + timedelta(days=1), None)]:
+            for d, _, payload in self._ranged("production", body, free, min(end, first - timedelta(days=1)), max_days=1):
+                save(self._production_rows(payload, d, d), d, d)
+            if last is None:
+                break
+            a, b, before = max(start, first), min(end, last), len(self.calls)
+            answers = [*self._ranged("production", body, first, a - timedelta(days=1)),
+                       *self._ranged("production", body, a, b, max_days=1),
+                       *self._ranged("production", body, b + timedelta(days=1), last)]
+            if sum((y - x).days + 1 for x, y, _ in answers) == (last - first).days + 1:
+                save([row for x, y, payload in answers for row in self._production_rows(payload, x, y)], first, last)
+            else:
+                log.warning("production: %s..%s stays as it was: not all of %s..%s was answered", a, b, first, last)
+                for call in self.calls[before:]:
+                    if call.get("ok"):
+                        call.update(ok=False, error=f"not saved: not all of {first}..{last} was answered")
+            free = b + timedelta(days=1)
 
     def pos_tickets(self, conn, hotel_id: int, moneda_id: int, start: date, end: date, today: date) -> None:
         """Gastro sales per ticket (the production report for fuente gastro, by day, outlet, ticket,
@@ -392,17 +445,7 @@ class Sync:
         log.info("FNS import for %s (alojamiento %s): history %s..%s for %s", cfg.hotel_code, cfg.alojamiento_id,
                  start, end, ", ".join(wanted))
         ctx: dict[str, Any] = {}
-        steps = {
-            "revenue": lambda: self.revenue(conn, hotel_id, ctx["moneda_id"], start, end),
-            "production_cc": lambda: self.production_cc(conn, hotel_id, ctx["moneda_id"], start, end),
-            "sales_reservations": lambda: self.sales_reservations(conn, hotel_id, start, end),
-            "reservations": lambda: self.reservations(conn, hotel_id, start, end),
-            "pos": lambda: self.pos(conn, hotel_id, start, end),
-            "pos_tickets": lambda: self.pos_tickets(conn, hotel_id, ctx["moneda_id"], start, end, today),
-            "accounting": lambda: self.accounting(conn, hotel_id, start, end),
-            "exchange": lambda: self.exchange(conn, ctx["moneda_id"], start, end),
-            "production": lambda: self.production(conn, hotel_id, ctx["moneda_id"], start, end, today),
-        }
+        steps = self._dated_steps(conn, hotel_id, ctx, today)
         order = [s for s in STEPS if s in steps and s in wanted]
         if "accounting" in order and not cfg.moneda_id and not store.has_accounting(conn, hotel_id):
             order.remove("accounting")  # the hotel's currency comes from the accounting entries
@@ -418,10 +461,12 @@ class Sync:
                 self._progress()
                 first = len(self.calls)
                 try:
-                    steps[name]()
+                    steps[name](start, end)
                 except (psycopg.Error, ValueError, TypeError, KeyError) as e:
                     self.calls.append({"method": name, "ok": False, "error": f"{e.__class__.__name__}: {e}"})
                     log.exception("storing %s failed", name)
+                finally:
+                    self._keep_days(conn, hotel_id, first, today)
                 if not any(not c.get("ok") and not c.get("optional") for c in self.calls[first:]):
                     store.extend_history(conn, hotel_id, name, start)
                     loaded.append(name)
@@ -439,6 +484,85 @@ class Sync:
         log.log(LOG_LEVEL[status], "FNS history import %s: %s calls, %s rows stored", status, len(self.calls), rows)
         return {"run_id": run_id, "status": status, "calls": self.calls, "rows": rows, "loaded": loaded,
                 "failed_steps": [s for s in order if s not in loaded]}
+
+    def _dated_steps(self, conn, hotel_id: int, ctx: dict[str, Any], today: date) -> dict[str, Callable[[date, date], None]]:
+        """How to import each history step for a range; ctx["moneda_id"] is set before the ones with amounts."""
+        return {
+            "revenue": lambda a, b: self.revenue(conn, hotel_id, ctx["moneda_id"], a, b),
+            "production_cc": lambda a, b: self.production_cc(conn, hotel_id, ctx["moneda_id"], a, b),
+            "sales_reservations": lambda a, b: self.sales_reservations(conn, hotel_id, a, b),
+            "reservations": lambda a, b: self.reservations(conn, hotel_id, a, b),
+            "pos": lambda a, b: self.pos(conn, hotel_id, a, b),
+            "pos_tickets": lambda a, b: self.pos_tickets(conn, hotel_id, ctx["moneda_id"], a, b, today),
+            "accounting": lambda a, b: self.accounting(conn, hotel_id, a, b),
+            "exchange": lambda a, b: self.exchange(conn, ctx["moneda_id"], a, b),
+            "production": lambda a, b: self.production(conn, hotel_id, ctx["moneda_id"], a, b, today),
+        }
+
+    # --- chosen days ----------------------------------------------------------------------------------
+
+    def days(self, conn: psycopg.Connection, days: list[date], replace: bool, today: date | None = None,
+             started: Callable[[int], None] = lambda run_id: None) -> dict:
+        with runlog.context():
+            return self._days(conn, days, replace, today, started)
+
+    def _days(self, conn: psycopg.Connection, days: list[date], replace: bool, today: date | None,
+              started: Callable[[int], None]) -> dict:
+        """Import the days an administrator chose: every web service (replace), or only the ones each day
+        hasn't been imported for. Recorded as a run, which the daily import doesn't count as its own;
+        returns {"run_id", "status", "calls", "rows"}. started: told the run's id."""
+        cfg = self.cfg
+        today = today or datetime.now(cfg.tz).date()
+        days = sorted({d for d in days if d < today})  # the daily import covers today
+        hotel_id = store.ensure_hotel(conn, cfg)
+        wanted = imported.to_import(conn, hotel_id, days, replace)
+        self.kind, self.calls, self.unreachable = "days", [], 0
+        run_id = store.start_run(conn, hotel_id, False, {"kind": self.kind})
+        started(run_id)
+        self.report = lambda progress: store.set_progress(conn, run_id, progress)  # noqa: E731
+        runlog.update(hotel_id=hotel_id, run_id=run_id)
+        log.info("FNS import for %s (alojamiento %s): %s chosen days, %s", cfg.hotel_code, cfg.alojamiento_id, len(days),
+                 "replacing what was imported" if replace else "skipping what was imported")
+        ctx: dict[str, Any] = {}
+        steps = {**self._dated_steps(conn, hotel_id, ctx, today),
+                 "production": lambda a, b: self.production_days(conn, hotel_id, ctx["moneda_id"], a, b, today)}
+        order = [s for s in STEPS if s in wanted]
+        if "accounting" in order and not cfg.moneda_id and not store.has_accounting(conn, hotel_id):
+            order.remove("accounting")  # the hotel's currency comes from the accounting entries
+            order.insert(0, "accounting")
+        spans = {name: imported.ranges(wanted[name]) for name in order}
+        self.steps_total, self.steps_done = len(order), 0
+        self.planned = sum(len(wanted[n]) if n == "production" else sum(self.expected(n, a, b, today) for a, b in spans[n])
+                           for n in order)
+        status = "ok"
+        try:
+            for name in order:
+                if name != "accounting" and "moneda_id" not in ctx:  # amounts need the currency
+                    ctx["moneda_id"], _ = store.hotel_currency(conn, hotel_id, cfg)
+                self.step = name
+                self._progress()
+                for a, b in spans[name]:
+                    first = len(self.calls)
+                    try:
+                        steps[name](a, b)
+                    except (psycopg.Error, ValueError, TypeError, KeyError) as e:
+                        self.calls.append({"method": name, "ok": False, "error": f"{e.__class__.__name__}: {e}"})
+                        log.exception("storing %s failed", name)
+                    finally:
+                        self._keep_days(conn, hotel_id, first, today)
+                self.steps_done += 1
+        except (AuthError, StopRun) as e:
+            log.error("%s", e)
+            status = "failed"
+        # Unlike the daily import, which reads them again the next night, a day without an exchange rate counts.
+        if status == "ok" and any(imported.results(self.calls, today).values()):
+            status = "partial"
+        self.step = ""
+        self._progress()
+        store.finish_run(conn, run_id, status, self.calls)
+        rows = sum(c.get("rows", 0) for c in self.calls)
+        log.log(LOG_LEVEL[status], "FNS import of chosen days %s: %s calls, %s rows stored", status, len(self.calls), rows)
+        return {"run_id": run_id, "status": status, "calls": self.calls, "rows": rows}
 
     # --- the run ----------------------------------------------------------------------------------
 
@@ -526,6 +650,8 @@ class Sync:
                     # Unexpected data the parsers or the database rejected: record, go on.
                     self.calls.append({"method": name, "ok": False, "error": f"{e.__class__.__name__}: {e}"})
                     log.exception("storing %s failed", name)
+                finally:
+                    self._keep_days(conn, hotel_id, first, today)
                 failed = any(not c.get("ok") and not c.get("optional") for c in self.calls[first:])
                 if name in backfilling and not failed:
                     store.mark_loaded(conn, hotel_id, name, history_from)

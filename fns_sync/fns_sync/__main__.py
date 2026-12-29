@@ -31,7 +31,7 @@ from datetime import date, datetime, timedelta
 
 import psycopg
 
-from . import runlog, store
+from . import days, runlog, store
 from .client import ENDPOINTS, AuthError, FNSClient, FNSError, MissingRate
 from .config import Config
 from .sync import HISTORY_STEPS, STEPS, Sync, without_none
@@ -241,6 +241,33 @@ def import_hotel(base: Config, conn: psycopg.Connection, row: dict, make_sync=Sy
         sync.client.close()
 
 
+def import_days(base: Config, conn: psycopg.Connection, request: dict, make_sync=Sync) -> dict | None:
+    """Imports the days asked for in the Admin page (a pms.fns_import_requests row), also for a paused hotel."""
+    if not days.start_request(conn, request["id"]):
+        return None  # cancelled in the meantime
+    row = next(r for r in store.fns_hotels(conn, enabled_only=False) if r["id"] == request["fns_hotel_id"])
+    try:
+        cfg = base.for_hotel(row)
+        store.link_hotel(conn, row["id"], store.ensure_hotel(conn, cfg))
+        sync = make_sync(cfg)
+    except (ValueError, RuntimeError) as e:
+        log.error("%s: %s", row["code"], e)
+        days.finish_request(conn, request["id"], "failed", str(e))
+        return None
+    sync.cancelled = lambda: days.cancelled(conn, request["id"])
+    try:
+        result = sync.days(conn, request["days"], request["replace"],
+                           started=lambda run_id: days.request_run(conn, request["id"], run_id))
+    except Exception as e:
+        days.finish_request(conn, request["id"], "failed", f"{e.__class__.__name__}: {e}")
+        raise
+    finally:
+        sync.client.close()
+    failed = next((c.get("error") for c in result["calls"] if not c.get("ok")), None) if result["status"] != "ok" else None
+    days.finish_request(conn, request["id"], result["status"], failed)
+    return result
+
+
 def due_hotels(base: Config, conn: psycopg.Connection, now: datetime) -> list[tuple[dict, str]]:
     """The hotels to import now and why: the ones asked for in the Admin page first, then in the
     order they were added."""
@@ -287,12 +314,27 @@ def daemon(base: Config, poll: float = POLL_SECONDS) -> None:
                 if not started:
                     store.ensure_schema(conn)
                     store.add_env_hotel(conn, base)
-                    if store.interrupt_running(conn):
-                        log.info("an import was interrupted when the service stopped; it continues now")
+                    if days.available(conn):
+                        days.backfill(conn)
+                    else:
+                        log.warning("the Admin page's Imported days need new tables: apply db/init/06_fns.sql as POSTGRES_USER")
+                # Nothing runs yet: whatever says so was cut short.
+                if store.interrupt_running(conn):
+                    log.info("an import was interrupted when the service stopped; it continues now")
+                if days.available(conn):
+                    days.resume_requests(conn)
+                if not started:
                     started = True
                     log.info("importing %s", ", ".join(r["code"] for r in store.fns_hotels(conn)) or
                              "no hotels yet: add one in the website's Admin page (FNS import)")
                 while not stop["now"]:
+                    request = days.next_request(conn) if days.available(conn) else None
+                    if request:  # days asked for in the Admin page: someone is waiting for them
+                        try:
+                            import_days(base, conn, request)
+                        except (OSError, RuntimeError, ValueError) as e:
+                            log.error("importing the days asked for failed: %s", e)
+                        continue
                     found = next_due(base, conn, datetime.now().astimezone())
                     if found is None:
                         wait(poll)

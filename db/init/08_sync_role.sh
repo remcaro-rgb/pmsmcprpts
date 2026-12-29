@@ -49,13 +49,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
     pms.fns_sync_steps,
     pms.fns_schema_changes,
     pms.fns_hotels,
-    pms.fns_sync_log
+    pms.fns_sync_log,
+    pms.fns_sync_days,
+    pms.fns_import_requests
 TO pms_sync;
 
 GRANT USAGE, SELECT ON SEQUENCE
     pms.fns_sync_runs_id_seq,
     pms.fns_hotels_id_seq,
-    pms.fns_sync_log_id_seq
+    pms.fns_sync_log_id_seq,
+    pms.fns_import_requests_id_seq
 TO pms_sync;
 
 -- Explicitly ensure pms_sync has no access to schema app (users, password hashes).

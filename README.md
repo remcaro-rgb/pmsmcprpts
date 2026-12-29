@@ -142,6 +142,23 @@ line to see and copy its command and output. The command reads the FNS account f
 the password is never in the log. Lines are kept `FNS_LOG_DAYS` (90) days in `fns_sync_log`; of a
 successful answer the first 2,000 characters are kept, of a failed one 20,000.
 
+**Which days are imported.** **Admin → Imported days** lists every past day of each hotel as imported,
+partial, failed or not imported, with the web services it is missing; open a day to see each web
+service, when it was imported and why it failed. Filter by dates, hotel, status and web service. A day
+is imported when all 11 web services asked for by dates answered and were saved (an answer without data
+counts); today isn't listed, as it isn't over. The importer keeps this in `fns_sync_days`; what earlier
+imports did is worked out once from `fns_sync_runs`.
+
+**Import days** there asks for a range, separate dates or a month (366 days at most, one or more
+hotels). Days already imported are skipped, and partial ones only get what they are missing, or all of
+it is imported again and replaced; when a web service fails, its data from before stays. The importer
+takes these requests (`fns_import_requests`) before the daily imports, one hotel at a time, and they can
+be cancelled. Production by channel is one call per day; when the day is inside the history, stored as
+one total, the rest of that period is read again too, so the totals still add up.
+
+Both need the two new tables: on a server from before them, `scripts/deploy_ubuntu.sh` adds them, or
+apply `db/init/06_fns.sql` as `POSTGRES_USER` and restart `fns-sync`.
+
 **Set it up** (on the computer that runs Docker; the credentials stay in its `.env`):
 
 1. Add the FNS account FNSrooms gave you and a key for the passwords saved per hotel to `.env`,

@@ -65,6 +65,8 @@ LOG_LEVELS = ("error", "warning", "info")
 # What the import log can be sorted by; the status from information to failed.
 LOG_SORTS = {"at": "l.at", "hotel": "h.code", "level": "array_position(ARRAY['info', 'warning', 'error'], l.level)",
              "message": "lower(l.message)"}
+# Runs that import days chosen in the Admin page (fns_days.py), not the daily import.
+CHOSEN_DAYS = "coalesce(progress->>'kind', '') = 'days'"
 # A hotel waiting this long while nothing imports: the fns-sync service is probably not running.
 SERVICE_SILENT = timedelta(minutes=3)
 MIN_SECRET_KEY_LEN = 32
@@ -164,7 +166,7 @@ class FnsHotels:
                 "SELECT id, hotel_id, started_at, finished_at, status, backfill, progress, calls "
                 "FROM ("
                 "  SELECT id, hotel_id, started_at, finished_at, status, backfill, progress, calls, "
-                "         row_number() OVER (PARTITION BY hotel_id ORDER BY id DESC) AS rn "
+                f"         row_number() OVER (PARTITION BY hotel_id, {CHOSEN_DAYS} ORDER BY id DESC) AS rn "
                 "  FROM pms.fns_sync_runs WHERE hotel_id = ANY(%s)"
                 ") ranked WHERE rn <= 2 ORDER BY hotel_id, id DESC",
                 (hotel_ids,))).fetchall()
@@ -177,7 +179,7 @@ class FnsHotels:
                 steps_by_hotel.setdefault(sr["hotel_id"], []).append(sr)
             ok_rows = await (await conn.execute(
                 "SELECT hotel_id, max(started_at) AS t FROM pms.fns_sync_runs "
-                "WHERE hotel_id = ANY(%s) AND status IN ('ok', 'partial') GROUP BY hotel_id",
+                f"WHERE hotel_id = ANY(%s) AND status IN ('ok', 'partial') AND NOT {CHOSEN_DAYS} GROUP BY hotel_id",
                 (hotel_ids,))).fetchall()
             for okr in ok_rows:
                 last_ok_by_hotel[okr["hotel_id"]] = okr["t"]
@@ -207,7 +209,8 @@ class FnsHotels:
     def _apply_status(row: dict, runs: list[dict], steps: list[dict], last_ok: datetime | None, now: datetime) -> None:
         """Adds the hotel's state (running, queued, paused, scheduled), its live progress, its last
         finished import and when the next one starts."""
-        active = runs[0] if runs and runs[0]["status"] == "running" else None
+        active = next((r for r in runs if r["status"] == "running"), None)
+        runs = [r for r in runs if (r["progress"] or {}).get("kind") != "days"]  # the hotel's own imports
         finished = next((r for r in runs if r["status"] != "running"), None)
         loaded = {s["step"] for s in steps}
         row["history"] = {"loaded": len(loaded & set(HISTORY_STEPS)), "total": len(HISTORY_STEPS),
@@ -252,7 +255,8 @@ class FnsHotels:
         async with self._connect() as conn:
             await self._ready(conn)
             rows = await (await conn.execute(
-                "SELECT r.id, r.started_at, r.finished_at, r.status, r.backfill, r.calls FROM pms.fns_sync_runs r "
+                "SELECT r.id, r.started_at, r.finished_at, r.status, r.backfill, r.calls, "
+                f"{CHOSEN_DAYS} AS chosen_days FROM pms.fns_sync_runs r "
                 "JOIN pms.fns_hotels f ON f.hotel_id = r.hotel_id WHERE f.id = %s ORDER BY r.id DESC LIMIT %s",
                 (fns_hotel_id, limit))).fetchall()
         return [_summary(dict(r)) for r in rows]
