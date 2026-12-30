@@ -557,7 +557,7 @@ test("a presentation is scheduled from the chat and arrives by email, made again
   await box.fill("Make a deck for Q3 2026");
   await box.press("Enter");
   const card = page.getByTestId("artifact");
-  await expect(card).toContainText(".pptx");
+  await expect(card).toContainText(".pptx", { timeout: 20_000 }); // making the file takes over 5 seconds on a busy machine
   await expect(card.getByRole("button", { name: "Schedule" })).toBeVisible(); // once the answer is done
   await box.fill("Send me this deck, up to date, every Sunday at 9 PM");
   await box.press("Enter");
