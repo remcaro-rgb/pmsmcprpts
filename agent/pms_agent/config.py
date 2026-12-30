@@ -19,7 +19,8 @@ class Settings:
     model: str = field(default_factory=lambda: os.environ.get("PMS_CLAUDE_MODEL", "claude-sonnet-5-5"))
     effort: str = field(default_factory=lambda: os.environ.get("PMS_CLAUDE_EFFORT", "medium"))
     max_tokens: int = field(default_factory=lambda: int(os.environ.get("PMS_CLAUDE_MAX_TOKENS", "64000")))
-    max_tool_steps: int = field(default_factory=lambda: int(os.environ.get("PMS_MAX_TOOL_STEPS", "15")))
+    # Rounds of tool calls in one answer; at the last one the model answers with what it has.
+    max_tool_steps: int = field(default_factory=lambda: int(os.environ.get("PMS_MAX_TOOL_STEPS") or "40"))
     # Server-side refusal fallbacks are available on the Claude API; disable for other platforms.
     server_fallbacks: bool = field(
         default_factory=lambda: os.environ.get("PMS_SERVER_FALLBACKS", "true").lower() == "true")

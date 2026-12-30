@@ -124,11 +124,47 @@ async def test_api_error_is_reported_and_rolled_back():
     assert conv.messages == []
 
 
-async def test_step_limit():
-    agent, _ = make_agent(tool_calls(("t1", "lookup", {"code": "LIS"})),
-                          tool_calls(("t2", "lookup", {"code": "LIS"})), steps=2)
+def looks(n):
+    return [tool_calls((f"t{i}", "lookup", {"code": "LIS"})) for i in range(n)]
+
+
+async def test_out_of_steps_answers_with_what_it_has():
+    agent, client = make_agent(*looks(2), text_reply("Found two; the file is missing."), text_reply("Done."), steps=2)
+    conv = Conversation("c1")
+    events = await run(agent, conv, "A long analysis")
+    assert names(events)[-2:] == ["text", "done"] and events[-1]["data"]["requests"] == 3
+    first, second, last = client.messages.requests
+    assert "tool_choice" not in first and "tool_choice" not in second
+    assert last["tool_choice"] == {"type": "none"} and last["tools"] == first["tools"]
+    result, note = last["messages"][-1]["content"]
+    assert result["type"] == "tool_result" and "no tool calls are left" in note["text"]
+    # The turn is kept, so "continue" goes on from it, with tools again.
+    assert [m["role"] for m in conv.messages] == ["user", "assistant"] * 3
+    await run(agent, conv, "continue")
+    assert "tool_choice" not in client.messages.requests[-1]
+    assert client.messages.requests[-1]["messages"][:6] == conv.messages[:6]
+
+
+async def test_told_to_finish_when_few_steps_are_left():
+    agent, client = make_agent(*looks(7), text_reply("Done."), steps=8)
+    await run(agent, Conversation("c1"), "A long analysis")
+    notes = [b["text"] for m in client.messages.requests[-1]["messages"][1:] if m["role"] == "user"
+             for b in m["content"] if b["type"] == "text"]
+    assert len(notes) == 1 and "5 rounds of tool calls are left" in notes[0]
+
+
+async def test_tools_called_after_the_last_step_do_not_run():
+    agent, _ = make_agent(*looks(3), steps=2)
     conv = Conversation("c1")
     events = await run(agent, conv, "Loop forever")
+    assert events[-1]["event"] == "error" and names(events).count("tool_result") == 2
+    assert conv.messages == []
+
+
+async def test_step_limit_of_a_scheduled_task():
+    agent, _ = make_agent(*looks(2), steps=2)
+    conv = Conversation("c1")
+    events = [e async for e in agent.run_turn(conv, "Loop forever", scheduled=True)]
     assert events[-1]["event"] == "error" and "2 tool steps" in events[-1]["data"]["message"]
     # The failed turn's requests were billed, so the error reports their usage too.
     assert events[-1]["data"]["requests"] == 2 and events[-1]["data"]["usage"]["output_tokens"] == 40
