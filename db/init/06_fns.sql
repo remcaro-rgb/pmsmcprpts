@@ -458,13 +458,56 @@ CREATE INDEX IF NOT EXISTS fns_sync_log_at ON fns_sync_log (at DESC);
 CREATE INDEX IF NOT EXISTS fns_sync_log_hotel ON fns_sync_log (hotel_id, at DESC);
 REVOKE ALL ON fns_sync_log FROM pms_readonly;
 
+-- Which past days each web service has been imported for (Admin page, Imported days): one row per hotel,
+-- web service (the importer's name for it, as in fns_sync_runs.calls) and day. ok_at: the last import
+-- that saved the day (its data stays when a later one fails); failed_at, error: the last one that
+-- didn't. No row: never asked for. Only days that had ended when they were asked for are kept.
+CREATE TABLE IF NOT EXISTS fns_sync_days (
+    hotel_id  integer NOT NULL REFERENCES hotels ON DELETE CASCADE,
+    service   text NOT NULL,
+    day       date NOT NULL,
+    ok_at     timestamptz,
+    failed_at timestamptz,
+    error     text,
+    PRIMARY KEY (hotel_id, day, service)
+);
+COMMENT ON TABLE fns_sync_days IS 'Which past days each FNS web service has been imported for, per hotel.';
+REVOKE ALL ON fns_sync_days FROM pms_readonly;
+
+-- Days an administrator asked to import (Admin page), done by the fns-sync service one at a time.
+CREATE TABLE IF NOT EXISTS fns_import_requests (
+    id           bigserial PRIMARY KEY,
+    fns_hotel_id integer NOT NULL REFERENCES fns_hotels ON DELETE CASCADE,
+    days         date[] NOT NULL CHECK (cardinality(days) > 0),
+    replace      boolean NOT NULL,  -- false: only what isn't imported yet; true: everything again
+    status       text NOT NULL DEFAULT 'queued'
+                 CHECK (status IN ('queued', 'running', 'ok', 'partial', 'failed', 'cancelled')),
+    requested_by text,
+    requested_at timestamptz NOT NULL DEFAULT now(),
+    started_at   timestamptz,
+    finished_at  timestamptz,
+    attempts     integer NOT NULL DEFAULT 0,
+    run_id       bigint REFERENCES fns_sync_runs ON DELETE SET NULL,
+    error        text
+);
+CREATE INDEX IF NOT EXISTS fns_import_requests_waiting ON fns_import_requests (id) WHERE status IN ('queued', 'running');
+COMMENT ON TABLE fns_import_requests IS 'Days administrators asked the FNS importer to import, and how each request went.';
+REVOKE ALL ON fns_import_requests FROM pms_readonly;
+
 -- The agent's role (05_users.sh) manages them from the Admin page and reads the import log.
 DO $$
 BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pms_app') THEN
         GRANT SELECT, INSERT, UPDATE ON fns_hotels TO pms_app;
         GRANT USAGE ON SEQUENCE fns_hotels_id_seq TO pms_app;
-        GRANT SELECT ON fns_sync_runs, fns_sync_steps, fns_sync_log TO pms_app;
+        GRANT SELECT ON fns_sync_runs, fns_sync_steps, fns_sync_log, fns_sync_days TO pms_app;
+        GRANT SELECT, INSERT, UPDATE ON fns_import_requests TO pms_app;
+        GRANT USAGE ON SEQUENCE fns_import_requests_id_seq TO pms_app;
+    END IF;
+    -- The importer's (08_sync_role.sh), in a database it already works in.
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'pms_sync') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON fns_sync_days, fns_import_requests TO pms_sync;
+        GRANT USAGE, SELECT ON SEQUENCE fns_import_requests_id_seq TO pms_sync;
     END IF;
 END $$;
 

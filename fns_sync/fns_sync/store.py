@@ -188,10 +188,10 @@ def save(conn: psycopg.Connection, table: str, hotel_id: int | None, rows: Itera
     return len(rows)
 
 
-def start_run(conn: psycopg.Connection, hotel_id: int, backfill: bool) -> int:
+def start_run(conn: psycopg.Connection, hotel_id: int, backfill: bool, progress: dict | None = None) -> int:
     with conn.transaction():
-        return conn.execute("INSERT INTO pms.fns_sync_runs (hotel_id, backfill) VALUES (%s, %s) RETURNING id",
-                            (hotel_id, backfill)).fetchone()[0]
+        return conn.execute("INSERT INTO pms.fns_sync_runs (hotel_id, backfill, progress) VALUES (%s, %s, %s) RETURNING id",
+                            (hotel_id, backfill, progress and Jsonb(progress))).fetchone()[0]
 
 
 def finish_run(conn: psycopg.Connection, run_id: int, status: str, calls: list[dict]) -> None:
@@ -247,19 +247,24 @@ def all_loaded_steps(conn: psycopg.Connection) -> dict[int, set[str]]:
     return out
 
 
+# The imports of days chosen in the Admin page don't count when deciding the next daily import.
+OWN_RUNS = "coalesce(progress->>'kind', '') <> 'days'"
+
+
 def run_times(conn: psycopg.Connection, hotel_id: int | None) -> dict:
     """The hotel's last import (started, finished, status), last ok/partial start, and consecutive failures."""
     last = conn.execute("SELECT started_at, finished_at, status FROM pms.fns_sync_runs WHERE hotel_id = %s "
-                        "ORDER BY id DESC LIMIT 1", (hotel_id,)).fetchone() or (None, None, None)
-    ok = conn.execute("SELECT max(started_at) FROM pms.fns_sync_runs WHERE hotel_id = %s AND status IN ('ok', 'partial')",
+                        f"AND {OWN_RUNS} ORDER BY id DESC LIMIT 1", (hotel_id,)).fetchone() or (None, None, None)
+    ok = conn.execute("SELECT max(started_at) FROM pms.fns_sync_runs WHERE hotel_id = %s AND status IN ('ok', 'partial') "
+                      f"AND {OWN_RUNS}",
                       (hotel_id,)).fetchone()[0]
     consec = 0
     if last[2] == "failed":
         consec = conn.execute(
             "SELECT count(*) FROM ("
-            "  SELECT status FROM pms.fns_sync_runs WHERE hotel_id = %s ORDER BY id DESC LIMIT 10"
+            f"  SELECT status FROM pms.fns_sync_runs WHERE hotel_id = %s AND {OWN_RUNS} ORDER BY id DESC LIMIT 10"
             ") r WHERE status = 'failed' AND NOT EXISTS ("
-            "  SELECT 1 FROM pms.fns_sync_runs o WHERE o.hotel_id = %s AND o.status <> 'failed' "
+            f"  SELECT 1 FROM pms.fns_sync_runs o WHERE o.hotel_id = %s AND o.status <> 'failed' AND {OWN_RUNS} "
             "  AND o.started_at > coalesce(%s, '-infinity'::timestamptz)"
             ")",
             (hotel_id, hotel_id, ok),
@@ -272,19 +277,19 @@ def all_run_times(conn: psycopg.Connection) -> dict[int, dict]:
     """Latest run, last ok/partial run, and consecutive failure count for every hotel in two queries."""
     last_rows = conn.execute(
         "SELECT DISTINCT ON (hotel_id) hotel_id, started_at, finished_at, status "
-        "FROM pms.fns_sync_runs ORDER BY hotel_id, id DESC"
+        f"FROM pms.fns_sync_runs WHERE {OWN_RUNS} ORDER BY hotel_id, id DESC"
     ).fetchall()
     ok_rows = dict(conn.execute(
         "SELECT hotel_id, max(started_at) FROM pms.fns_sync_runs "
-        "WHERE status IN ('ok', 'partial') GROUP BY hotel_id"
+        f"WHERE status IN ('ok', 'partial') AND {OWN_RUNS} GROUP BY hotel_id"
     ).fetchall())
     fail_rows = dict(conn.execute(
         "WITH last_non_fail AS ("
-        "  SELECT hotel_id, max(id) AS ok_id FROM pms.fns_sync_runs WHERE status <> 'failed' GROUP BY hotel_id"
+        f"  SELECT hotel_id, max(id) AS ok_id FROM pms.fns_sync_runs WHERE status <> 'failed' AND {OWN_RUNS} GROUP BY hotel_id"
         ") "
         "SELECT r.hotel_id, count(*) FROM pms.fns_sync_runs r "
         "LEFT JOIN last_non_fail l ON l.hotel_id = r.hotel_id "
-        "WHERE r.status = 'failed' AND r.id > coalesce(l.ok_id, 0) "
+        f"WHERE r.status = 'failed' AND r.id > coalesce(l.ok_id, 0) AND {OWN_RUNS} "
         "GROUP BY r.hotel_id"
     ).fetchall())
     return {

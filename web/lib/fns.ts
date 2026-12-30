@@ -1,6 +1,7 @@
 // Hotels imported from FNSrooms, as the agent's /api/admin/fns API returns them.
 
 export type FnsProgress = {
+  kind?: "days"; // importing days chosen by an administrator
   step?: string;
   steps_done?: number;
   steps_total?: number;
@@ -18,6 +19,7 @@ export type FnsRun = {
   finished_at: string | null;
   status: "running" | "ok" | "partial" | "failed";
   backfill: boolean;
+  chosen_days?: boolean;
   calls: number;
   rows: number;
   failed_calls: number;

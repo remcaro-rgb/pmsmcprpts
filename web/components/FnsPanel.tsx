@@ -215,6 +215,7 @@ function HotelCard({
     new Intl.DateTimeFormat(INTL_LOCALE[locale], { dateStyle: "medium", timeStyle: "short", timeZone: h.timezone }).format(new Date(iso));
   const p = h.current?.progress;
   const pct = percent(p);
+  const running = p?.kind === "days" ? t.fnsChosenDays : h.current?.backfill ? t.fnsLoadingHistory : t.fnsDaily;
   const badge = {
     running: "bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200",
     queued: "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200",
@@ -275,7 +276,7 @@ function HotelCard({
       {h.current && (
         <div className="mt-3" data-testid="fns-progress">
           <div className="flex flex-wrap items-baseline gap-x-2 text-sm">
-            <span className="font-medium">{h.current.backfill ? t.fnsLoadingHistory : t.fnsDaily}</span>
+            <span className="font-medium">{running}</span>
             <span className="text-stone-500">· {t.fnsSteps[p?.step ?? ""] ?? p?.step}</span>
             {p?.steps_total ? <span className="text-stone-500">({t.fnsStepOf(Math.min((p.steps_done ?? 0) + 1, p.steps_total), p.steps_total)})</span> : null}
             <span className="ml-auto font-semibold tabular-nums">{pct}%</span>
@@ -286,7 +287,7 @@ function HotelCard({
             aria-valuenow={pct}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-label={h.current.backfill ? t.fnsLoadingHistory : t.fnsDaily}
+            aria-label={running}
           >
             <div className="h-full rounded-full bg-accent transition-[width] duration-700" style={{ width: `${pct}%` }} />
           </div>
@@ -345,7 +346,7 @@ function RunLine({ run, when, label }: { run: FnsRun; when: (iso: string) => str
         <span className={`font-medium ${color}`}>{t.fnsRunStatus[run.status]}</span>
         <span className="text-stone-500">
           {" "}· {when(run.started_at)}
-          {run.backfill ? ` · ${t.fnsFirst}` : ""} · {t.fnsRows(formatNumber(run.rows, locale))}
+          {run.chosen_days ? ` · ${t.fnsChosenDays}` : run.backfill ? ` · ${t.fnsFirst}` : ""} · {t.fnsRows(formatNumber(run.rows, locale))}
           {run.failed_calls ? ` · ${t.fnsFailedCalls(run.failed_calls)}` : ""}
         </span>
       </p>

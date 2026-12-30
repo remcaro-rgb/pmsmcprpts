@@ -191,8 +191,10 @@ if [ "$SEED" -eq 1 ]; then
 fi
 
 if [ "$fresh_db" -eq 0 ]; then
-  step "Applying idempotent DB accounts, security, performance, and sync-role migrations"
+  step "Applying idempotent DB accounts, FNS tables, security, performance, and sync-role migrations"
   compose exec -T -e PMS_APP_PASSWORD="$(env_get PMS_APP_PASSWORD)" db bash < db/init/05_users.sh
+  # Before 07 (which redefines one of its views) and 08 (which grants its tables).
+  compose exec -T db psql -v ON_ERROR_STOP=1 -U "${db_user:-pms}" -d "${db_name:-pms}" < db/init/06_fns.sql
   compose exec -T db psql -v ON_ERROR_STOP=1 -U "${db_user:-pms}" -d "${db_name:-pms}" < db/init/07_security_and_perf.sql
   compose exec -T -e PMS_SYNC_PASSWORD="$(env_get PMS_SYNC_PASSWORD)" db bash < db/init/08_sync_role.sh
 fi

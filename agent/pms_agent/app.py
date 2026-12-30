@@ -9,7 +9,7 @@ import secrets
 import time
 from collections.abc import Callable, Coroutine
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from datetime import time as dt_time
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -18,7 +18,7 @@ import anthropic
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .accounts import TEXT as ACCOUNT_TEXT
 from .accounts import Accounts
@@ -29,6 +29,7 @@ from .config import Settings
 from .conversations import ConversationStore
 from .devices import Devices
 from .digest import Digest
+from .fns_days import DAY_SORTS, DAY_STATUSES, SERVICES, FnsDays
 from .fns_hotels import LOG_SORTS, FnsHotels
 from .google_files import GoogleFiles
 from .mail_ai import DesignError, redesign
@@ -249,6 +250,28 @@ class FnsCheck(BaseModel):
     @classmethod
     def _pms_id(cls, v):
         return None if v == "" else v
+
+
+class DayRange(BaseModel):
+    start: date
+    end: date
+
+
+class FnsImport(BaseModel):
+    """Days to import for some hotels (their ids in the FNS import): all their data again (replace), or
+    only what each day hasn't got yet. missing: instead of days, every day not fully imported, from
+    since or else from where each hotel's history starts."""
+    hotels: list[int] = Field(min_length=1, max_length=1000)
+    days: list[DayRange] = Field(default=[], max_length=366)
+    replace: bool = False
+    missing: bool = False
+    since: date | None = None
+
+    @model_validator(mode="after")
+    def days_or_missing(self):
+        if self.missing == bool(self.days) or (self.missing and self.replace) or (self.since and not self.missing):
+            raise ValueError("send either days, or missing (without replace)")
+        return self
 
 
 class AiChange(BaseModel):
@@ -942,6 +965,65 @@ def create_app(settings: Settings | None = None, client: Any = None, mcp_target:
             return await need_fns().log_entry(entry_id)
         except UserError as e:
             raise user_error(e) from None
+
+    def need_fns_days() -> FnsDays:
+        return FnsDays(need_fns())
+
+    @app.get("/api/admin/fns/days")
+    async def fns_days(start: date, end: date, hotel: list[int] = Query(default=[]),
+                       status: list[Literal[DAY_STATUSES]] = Query(default=[]),
+                       service: list[Literal[SERVICES]] = Query(default=[]),
+                       sort: Literal[tuple(DAY_SORTS)] = "day", desc: bool = True,
+                       page: int = Query(default=1, ge=1, le=1_000_000),
+                       size: int = Query(default=50, ge=1, le=100), _: User = Depends(admin)) -> dict[str, Any]:
+        """A page of the hotels' past days with what each FNS web service imported of them. service: only
+        the days any of these wasn't imported for."""
+        try:
+            return await need_fns_days().page(start, end, hotel, status, service, sort, desc, page, size)
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.get("/api/admin/fns/imports")
+    async def fns_imports(_: User = Depends(admin)) -> dict[str, Any]:
+        """The latest days asked for, with the progress of the one running."""
+        try:
+            return await need_fns_days().requests()
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/admin/fns/imports", status_code=201)
+    async def import_fns_days(body: FnsImport, acting: User = Depends(admin)) -> dict[str, Any]:
+        try:
+            if body.missing:
+                return await need_fns_days().ask_missing(body.hotels, body.since, acting.email)
+            return await need_fns_days().ask(body.hotels, [(d.start, d.end) for d in body.days], body.replace, acting.email)
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/admin/fns/imports/preview")
+    async def preview_fns_import(body: FnsImport, _: User = Depends(admin)) -> dict[str, Any]:
+        """How many of these days are already imported, before asking for them."""
+        try:
+            return await need_fns_days().preview(body.hotels, [(d.start, d.end) for d in body.days],
+                                                 body.missing, body.since)
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/admin/fns/imports/cancel")
+    async def cancel_fns_imports(_: User = Depends(admin)) -> dict[str, Any]:
+        """All the ones waiting or running."""
+        try:
+            return {"cancelled": await need_fns_days().cancel_all()}
+        except UserError as e:
+            raise user_error(e) from None
+
+    @app.post("/api/admin/fns/imports/{request_id}/cancel")
+    async def cancel_fns_import(request_id: int, _: User = Depends(admin)) -> dict[str, Any]:
+        try:
+            await need_fns_days().cancel(request_id)
+        except UserError as e:
+            raise user_error(e) from None
+        return {"cancelled": request_id}
 
     @app.post("/api/admin/fns/check")
     async def check_fns_account(body: FnsCheck, _: User = Depends(admin)) -> dict[str, Any]:

@@ -389,6 +389,116 @@ test("administrators sort, filter and page through the import log", async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
+test("administrators see which days are imported and import the ones they choose", async ({ page }) => {
+  const stamp = Date.now() % 100_000_000;
+  const code = `D${stamp % 100_000}`;
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  // A hotel nothing has been imported of (the import service isn't running here).
+  const status = await page.evaluate(async (hotel) => (await fetch("/api/admin/fns/hotels", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(hotel),
+  })).status, { alojamiento_id: 700_000_000 + stamp, code, name: "Days Hotel", timezone: "UTC" });
+  expect(status).toBe(201);
+  await page.goto("/admin");
+  await page.getByRole("tab", { name: "Imported days" }).click();
+  const section = page.getByTestId("fns-days");
+  await section.getByRole("combobox", { name: "Hotel" }).selectOption({ label: `${code} · Days Hotel` });
+  await expect(section.getByText(/^30 days Sorted/)).toBeVisible();
+  await expect(section.getByTestId("days-count-missing")).toHaveText("30");
+  await expect(section.getByTestId("day-line").first()).toContainText("Not imported");
+
+  // Last month, whole; it waits for the import service, and can be cancelled.
+  await section.getByRole("button", { name: "Import days" }).click();
+  const form = section.getByTestId("import-days");
+  await expect(form.getByRole("button", { name: "Import 7 days" })).toBeEnabled(); // the hotel in the filter, the last week
+  await form.getByText("Month", { exact: true }).click();
+  const now = new Date();
+  const [first, end] = [new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 1)), new Date(Date.UTC(now.getFullYear(), now.getMonth(), 0))];
+  await form.getByLabel("Year").selectOption(String(first.getUTCFullYear()));
+  await form.getByRole("combobox", { name: "Month" }).selectOption(String(first.getUTCMonth() + 1).padStart(2, "0"));
+  const length = end.getUTCDate();
+  await expect(form.getByTestId("import-preview")).toHaveText(`${length} days in total: 0 imported, 0 partial, ${length} not imported.`);
+  await form.getByRole("button", { name: `Import ${length} days` }).click();
+  await expect(page.getByRole("status").filter({ hasText: "The import starts within a minute" })).toBeVisible();
+  const request = section.getByTestId("day-request").filter({ hasText: code });
+  await expect(request).toContainText(`${length} days, skipping what is imported`);
+  await request.getByRole("button", { name: `Cancel the import of ${code}` }).click();
+  await expect(request).toHaveCount(1);
+  await section.getByText(/^Requested imports/).click();
+  await expect(request).toContainText("Cancelled");
+
+  // Separate dates, replacing what there is.
+  await section.getByRole("button", { name: "Import days" }).click();
+  await form.getByText("Specific dates", { exact: true }).click();
+  await form.getByRole("button", { name: "Previous month" }).click();
+  const days = form.getByTestId("calendar").locator("[aria-pressed]");
+  await expect(days).toHaveCount(length);
+  await days.nth(0).click();
+  await days.nth(9).click();
+  await expect(days.nth(9)).toHaveAttribute("aria-pressed", "true");
+  await expect(form.getByText("2 dates chosen")).toBeVisible();
+  await form.getByText("Import it again and replace it").click();
+  await form.getByRole("button", { name: "Import 2 days" }).click();
+  const second = request.filter({ hasText: "2 days, replacing" });
+  await expect(second).toContainText("Waiting");
+  await second.getByRole("button", { name: `Cancel the import of ${code}` }).click();
+  await expect(second).toContainText("Cancelled");
+
+  // All the missing days since one: no choice between skipping and replacing.
+  await section.getByRole("button", { name: "Import days" }).click();
+  await form.getByText("All missing days", { exact: true }).click();
+  await expect(form.getByText("Import it again and replace it")).toHaveCount(0);
+  await expect(form.getByTestId("import-preview")).toHaveText(/^No days are missing/); // its first import brings its history
+  await form.getByLabel("Starting on (optional)").fill(new Date(Date.UTC(now.getFullYear() - 2, now.getMonth(), now.getDate())).toISOString().slice(0, 10));
+  await expect(form.getByTestId("import-preview")).toHaveText(/^73\d days to import: 0 partial, 73\d not imported\.$/);
+  await form.getByRole("button", { name: /^Import 73\d days$/ }).click();
+  await expect(section.getByText("2 imports waiting or running")).toBeVisible();
+  await section.getByRole("button", { name: "Cancel all" }).click();
+  await expect(section.getByText("2 imports waiting or running")).toHaveCount(0);
+});
+
+test("a partly imported day names the web services that failed", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  // One day stands in for the importer's; the agent's tests cover what it answers to each filter.
+  const asked: URLSearchParams[] = [];
+  const at = "2026-07-02T08:00:00Z";
+  const ok = { ok_at: at, failed_at: null, error: null };
+  await page.route("**/api/admin/fns/days?*", (route) => {
+    asked.push(new URL(route.request().url()).searchParams);
+    const calls = { reservations: { ok_at: null, failed_at: at, error: "HTTP 500" }, production: ok, revenue: { ...ok, failed_at: at, error: "too slow" } };
+    const day = { hotel: 1, code: "LIS", name: "Lisbon", day: "2026-07-01", status: "partial", services: ["revenue", "production", "reservations", "pos"], pending: ["reservations", "pos"], last_at: at, calls };
+    return route.fulfill({ json: { days: [day], counts: { ok: 0, partial: 1, failed: 0, missing: 0 }, total: 1 } });
+  });
+  await page.goto("/admin?tab=days");
+  const section = page.getByTestId("fns-days");
+  const line = section.getByTestId("day-line");
+  await expect(line).toContainText("Partial");
+  await expect(line).toContainText("Reservations");
+  await expect(line).not.toContainText("Production by channel");
+  await line.getByRole("button", { name: "Details" }).click();
+  const detail = section.getByTestId("day-detail");
+  await expect(detail.getByRole("listitem").filter({ hasText: "reservas/listado" })).toContainText("HTTP 500");
+  await expect(detail.getByRole("listitem").filter({ hasText: "ventas/pos" })).toContainText("Never asked for");
+  await expect(detail.getByRole("listitem").filter({ hasText: "ventas/revenue" })).toContainText("the data from before stays");
+
+  // The filters above the grid and the ones in its headers are the same.
+  await section.getByRole("button", { name: "Filter by Not imported" }).click();
+  await section.getByRole("group", { name: "Filter by Not imported" }).getByRole("combobox").selectOption("Reservations");
+  await expect.poll(() => asked.at(-1)!.get("service")).toBe("reservations");
+  await page.keyboard.press("Escape");
+  await section.getByRole("checkbox", { name: "Imported", exact: false }).first().uncheck();
+  await expect.poll(() => asked.at(-1)!.getAll("status")).toEqual(["partial", "failed", "missing"]);
+  await section.getByRole("columnheader", { name: "Status" }).getByRole("button", { name: "Status", exact: true }).click();
+  await expect.poll(() => asked.at(-1)!.get("sort")).toBe("status");
+  await section.getByRole("button", { name: "Clear filters" }).click();
+  await expect.poll(() => asked.at(-1)!.has("service")).toBe(false);
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(line).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
 test("a long import list shows what needs attention, filters, and opens on demand", async ({ page }) => {
   await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
   // Seven hotels stand in for a group's list: one whose last import failed, one paused.
