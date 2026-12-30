@@ -36,6 +36,33 @@ services:
       timeout: 3s
       retries: 30
 
+  # One-shot, each time the app starts: applies the database changes of the code's version (db/update.sh).
+  db-update:
+    image: postgres:16
+    user: postgres
+    command: ["bash", "/db/update.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: ${POSTGRES_USER:-pms}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-pms}
+      PGDATABASE: ${POSTGRES_DB:-pms}
+      PGOPTIONS: -c lock_timeout=30s
+    volumes:
+      - ./db:/db:ro
+    networks:
+      - backend
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 64
+    logging: *default-logging
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+
   # One-shot: loads the synthetic dataset if the database is empty.
   seed:
     build: ./db
@@ -150,7 +177,10 @@ services:
     pids_limit: 128
     logging: *default-logging
     depends_on:
-      - mcp
+      mcp:
+        condition: service_started
+      db-update:
+        condition: service_completed_successfully
 
   # Chat website at http://localhost:5050; proxies /api/chat to the agent.
   web:
@@ -231,6 +261,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      db-update:
+        condition: service_completed_successfully
     restart: unless-stopped
 
   # Public HTTPS for the MCP server: docker compose --profile public up -d

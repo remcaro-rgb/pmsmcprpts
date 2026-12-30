@@ -173,8 +173,10 @@ one total, the rest of that period is read again too, so the totals still add up
 asks for every day not fully imported since a date, or since each hotel's history starts, in requests of
 at most a year; the daily imports that are due go in between them.
 
-Both need the two new tables: on a server from before them, `scripts/deploy_ubuntu.sh` adds them, or
-apply `db/init/06_fns.sql` as `POSTGRES_USER` and restart `fns-sync`.
+**Database updates.** Each time the app starts (`docker compose up -d`), the one-shot service `db-update`
+applies the changes of `db/init/06_fns.sql` and `07_security_and_perf.sql` to an existing database
+(`db/update.sh`); applying them again changes nothing. If it can't, the app starts without what is new,
+and `docker compose logs db-update` says why.
 
 **Set it up** (on the computer that runs Docker; the credentials stay in its `.env`):
 

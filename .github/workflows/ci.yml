@@ -106,6 +106,17 @@ jobs:
           docker compose --profile fns config -q
       - name: Build images
         run: docker compose --profile fns build
+      # A server whose database is older than the code: starting the app brings it up to date.
+      - name: An older database is updated when the app starts
+        run: |
+          docker compose up -d --wait db
+          sql() { docker compose exec -T db psql -h localhost -U pms -d pms -v ON_ERROR_STOP=1 -Atc "$1"; }
+          for _ in $(seq 60); do sql "SELECT 1 FROM pms.fns_hotels LIMIT 0" 2>/dev/null && break; sleep 1; done
+          sql "ALTER TABLE pms.fns_hotels DROP COLUMN zona, DROP COLUMN base_url; DROP TABLE pms.fns_import_requests, pms.fns_sync_days"
+          docker compose --profile fns up -d agent fns-sync
+          docker compose logs db-update
+          sql "SELECT zona, base_url FROM pms.fns_hotels; SELECT 1 FROM pms.fns_import_requests, pms.fns_sync_days"
+          docker compose --profile fns down -v
       # The tests that need LibreOffice run here (the job above skips them), with the version, user
       # and limits that users get. PMS_REQUIRE_OFFICE: without LibreOffice they fail.
       - name: Attached files open in the MCP image

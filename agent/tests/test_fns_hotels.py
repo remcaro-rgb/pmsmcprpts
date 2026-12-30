@@ -336,6 +336,25 @@ async def test_the_import_log_filters_and_shows_each_call(site):
     assert (await http.get("/api/admin/fns/log")).status_code == 403  # administrators only
 
 
+@pytest.mark.anyio
+async def test_checking_an_account_says_what_fns_answered():
+    """HTTP 200 alone explains nothing: an answer without data isn't a failure, one that can't be read is."""
+    async def revenue(answer):
+        fns = FnsHotels("", "", "u", "p", transport=httpx2.MockTransport(
+            lambda r: answer if r.url.path.endswith("revenue.php") else httpx2.Response(200, json={"th": {"1": "Doble"}})))
+        check = (await fns.verify({"alojamiento_id": ALOJ}))["checks"][1]
+        return check["ok"], check["message"]
+
+    empty = (True, "answered, but FNS has no data for yesterday and today")
+    assert await revenue(httpx2.Response(200, text="")) == empty and await revenue(httpx2.Response(200, json=[])) == empty
+    unreadable = (False, "HTTP 200: FNS's answer can't be read")
+    assert await revenue(httpx2.Response(200, text="<br>Warning")) == unreadable
+    assert await revenue(httpx2.Response(200, json={"@attributes": {}})) == unreadable
+    # What Park10 gets: the import reads it.
+    assert await revenue(httpx2.Response(200, text="<pre>Array\n(\n    [2026-09-01] => Array\n")) == (True, "answered")
+    assert await revenue(httpx2.Response(200, json={"mensaje": "Sin permiso"})) == (False, "HTTP 200: Sin permiso")
+
+
 @needs_db
 @pytest.mark.anyio
 async def test_the_hotels_show_before_the_database_update(site):

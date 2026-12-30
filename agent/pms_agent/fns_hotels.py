@@ -45,6 +45,8 @@ CHECK_TEXT = {
         "room_types_ok": lambda n: f"{n} room types",
         "no_room_types": "none for this alojamiento ID: check the ID",
         "answered": "answered",
+        "empty": "answered, but FNS has no data for yesterday and today",
+        "unreadable": "FNS's answer can't be read",
         "needs_central": "need the central ID: enter it to import reservations",
         "all_ok": "The account works for this hotel.",
         "some_failed": "The account works, but not for everything: the parts marked ✕ won't be imported until "
@@ -62,6 +64,8 @@ CHECK_TEXT = {
         "room_types_ok": lambda n: f"{n} tipos de habitación",
         "no_room_types": "ninguno para este ID de alojamiento: revisa el ID",
         "answered": "respondió",
+        "empty": "respondió, pero FNS no tiene datos de ayer ni de hoy",
+        "unreadable": "la respuesta de FNS no se puede leer",
         "needs_central": "necesitan el ID de central: escríbelo para importar las reservas",
         "all_ok": "La cuenta funciona para este hotel.",
         "some_failed": "La cuenta funciona, pero no para todo: lo marcado con ✕ no se importará hasta corregirlo "
@@ -78,6 +82,7 @@ FIELDS = ("alojamiento_id", "central_id", "pms_id", "code", "name", "city", "cou
 NEWER = ("zona", "base_url")
 COLUMNS = ", ".join(f"to_jsonb(f)->>'{c}' AS {c}" if c in NEWER else f"f.{c}" for c in (*FIELDS, "id", "fns_user", "run_requested_at", "hotel_id", "created_at"))
 UNIQUE = {"fns_hotels_alojamiento_id_key": "alojamiento_id", "fns_hotels_code_key": "code"}
+PHP_TEXT = re.compile(r"\s*(<pre[^>]*>)?\s*Array\s*\n\s*\(", re.I)
 LOG_LEVELS = ("error", "warning", "info")
 # What the import log can be sorted by; the status from information to failed.
 LOG_SORTS = {"at": "l.at", "hotel": "h.code", "level": "array_position(ARRAY['info', 'warning', 'error'], l.level)",
@@ -511,10 +516,16 @@ class FnsHotels:
                     try:
                         payload = response.json()
                     except ValueError:
-                        payload = None
+                        # Some hotels' data comes as PHP text, which the import reads (fns_sync/php_text.py).
+                        payload = [response.text] if PHP_TEXT.match(response.text) else None
                     message = payload.get("mensaje") or payload.get("error") or payload.get("message") if isinstance(payload, dict) else None
                     if response.status_code == 404 and NO_METHOD.search(response.text[:2000]):
                         return False, None, "HTTP 404 (no method)"
+                    if response.status_code < 400 and not response.text.strip():
+                        return True, None, ""  # no data, as the import takes it
+                    if response.status_code < 400 and not message and (
+                            payload is None or isinstance(payload, dict) and set(payload) == {"@attributes"}):
+                        message = say["unreadable"]
                     ok = response.status_code < 400 and payload is not None and not (
                         isinstance(payload, dict) and payload and set(payload) <= {"mensaje", "error", "@attributes"})
                     return ok, payload, f"HTTP {response.status_code}" + (f": {message}" if message else "")
@@ -530,6 +541,7 @@ class FnsHotels:
                     return {"ok": False, "message": say["no_method"](own_url or url), "checks": []}
                 if not ok:
                     return {"ok": False, "message": say["refused"](why), "checks": []}
+                said = lambda ok, answer, why: why if not ok else say["answered"] if answer else say["empty"]  # noqa: E731
                 if new:  # {"data": {"th": {"items": [...]}}}
                     found = payload.get("data") if isinstance(payload, dict) else None
                     th = found.get("th") if isinstance(found, dict) else None
@@ -538,17 +550,17 @@ class FnsHotels:
                 room_types = len(lists["th"]) if isinstance(lists.get("th"), dict) else 0
                 checks.append({"name": say["room_types"], "ok": room_types > 0,
                                "message": say["room_types_ok"](room_types) if room_types else say["no_room_types"]})
-                ok, _, why = await ask(REVENUE, {**blank, "alojamiento_id": aloj, **days, "moneda_id": 1, "impuesto": 0})
-                checks.append({"name": say["revenue"], "ok": ok, "message": say["answered"] if ok else why})
+                ok, answer, why = await ask(REVENUE, {**blank, "alojamiento_id": aloj, **days, "moneda_id": 1, "impuesto": 0})
+                checks.append({"name": say["revenue"], "ok": ok, "message": said(ok, answer, why)})
                 if new:
-                    ok, _, why = await ask(own_url + NEW_RESERVATIONS, {
+                    ok, answer, why = await ask(own_url + NEW_RESERVATIONS, {
                         **new, "fecha_inicio": days["start_date"], "fecha_fin": days["end_date"], "tipo_fecha": "creado",
                         "limite": 1, "offset": 0})
-                    checks.append({"name": say["reservations"], "ok": ok, "message": say["answered"] if ok else why})
+                    checks.append({"name": say["reservations"], "ok": ok, "message": said(ok, answer, why)})
                 elif central:
-                    ok, _, why = await ask(RESERVATIONS, {"central_id": central, "alojamiento_id": aloj, **days,
+                    ok, answer, why = await ask(RESERVATIONS, {"central_id": central, "alojamiento_id": aloj, **days,
                                                           "estado": "Todas"})
-                    checks.append({"name": say["reservations"], "ok": ok, "message": say["answered"] if ok else why})
+                    checks.append({"name": say["reservations"], "ok": ok, "message": said(ok, answer, why)})
                 else:
                     checks.append({"name": say["reservations"], "ok": False, "message": say["needs_central"]})
         except httpx2.HTTPError as e:
@@ -583,6 +595,6 @@ class _Errors:
             raise UserError("Some fields aren't valid (code: 2-12 capital letters or digits; currency: 3 letters).") \
                 from None
         if isinstance(error, psycopg.errors.UndefinedColumn):
-            raise UserError("The database needs an update to save this: run scripts/deploy_ubuntu.sh on the server again, "
-                            "or apply db/init/06_fns.sql as the database's owner.", 409) from None
+            raise UserError("The database needs an update to save this. On the server, in the app's folder, run: "
+                            "docker compose up db-update (it shows the error if it can't be applied).", 409) from None
         return False
