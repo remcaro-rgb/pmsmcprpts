@@ -101,7 +101,7 @@ returns a `dataset_id` plus a preview; doc tools accept `dataset_id`.
 - System prompt: role, KPI glossary, "always inspect schema before writing SQL", "state the
   date range and hotels you assumed", "prefer views for KPIs".
 - Prompt caching (top-level `cache_control`) over system prompt, tools and the append-only
-  history; max 15 tool steps per turn.
+  history; max 40 tool steps per turn, then an answer with what was found.
 - Conversations saved per user in SQLite on the agent (history to continue them, plus each answer's events to show them again).
 
 ## Web UI (Next.js)

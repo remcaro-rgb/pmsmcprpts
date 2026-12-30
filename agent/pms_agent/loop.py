@@ -19,8 +19,8 @@ from .ai_settings import AiConfig, AiSettings
 from .api_log import ApiLog, Call, reason
 from .config import Settings
 from .conversations import Conversation
-from .prompts import (HOTEL_PROMPT, INTERFACE_PROMPT, LANGUAGE_PROMPTS, MESSAGES, PERIOD_PROMPT, PERIODS,
-                      SCHEDULED_PROMPT, SYSTEM_PROMPT, TASKS_PROMPT, TEST_PROMPT, strip_suggestions)
+from .prompts import (HOTEL_PROMPT, INTERFACE_PROMPT, LANGUAGE_PROMPTS, LAST_STEPS_NOTE, MESSAGES, OUT_OF_STEPS_NOTE,
+                      PERIOD_PROMPT, PERIODS, SCHEDULED_PROMPT, SYSTEM_PROMPT, TASKS_PROMPT, TEST_PROMPT, strip_suggestions)
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +29,7 @@ PREVIEW_ROWS_FOR_UI = 50
 # Tools whose pictures the model looks at. A chart's picture is for other apps: the model knows its data.
 TOOLS_WITH_PICTURES = {"read_uploaded_file"}
 MAX_JSON_RETRIES = 2
+LAST_STEPS = 5  # when this many steps are left, the model is told to finish
 TEST_TIMEOUT = 60.0
 # Blocks a declining model produced before a mid-output fallback; they must not be echoed back.
 DROP_BEFORE_FALLBACK = {"thinking", "redacted_thinking", "tool_use"}
@@ -187,7 +188,7 @@ class ChatAgent:
                     context = ToolContext(user, language, hotel, timezone, conv.messages)
                     # Closed at once when the user stops the answer, so what it used is counted.
                     async with aclosing(self._loop(conv, mcp, system, tools, MESSAGES[language], call, local,
-                                                   context)) as events:
+                                                   context, answer_at_limit=not scheduled)) as events:
                         async for event in events:
                             if event["event"] == "done":
                                 completed = True
@@ -234,13 +235,18 @@ class ChatAgent:
 
     async def _loop(self, conv: Conversation, mcp: Client, system: str, tools: list[dict],
                     text: dict[str, str], call: Call, local: Any = None,
-                    context: ToolContext | None = None) -> AsyncIterator[Event]:
+                    context: ToolContext | None = None, answer_at_limit: bool = True) -> AsyncIterator[Event]:
+        """`answer_at_limit`: when the tool steps run out, one more request without tools answers with
+        what was found; otherwise (a scheduled task, which doesn't send half an answer) it's an error."""
         json_retries = 0
-        step = 0
-        while step < self.settings.max_tool_steps:
+        step, limit = 0, self.settings.max_tool_steps
+        while step < limit or (answer_at_limit and step == limit):
             try:
                 drawing, drawn = None, 0  # the interface being written, and how much of it was sent
-                async with call.stream(**self._request(call.ai, system, tools, conv.messages)) as stream:
+                request = self._request(call.ai, system, tools, conv.messages)
+                if step == limit:
+                    request["tool_choice"] = {"type": "none"}
+                async with call.stream(**request) as stream:
                     async for ev in stream:
                         if ev.type == "text":
                             yield _event("text", text=ev.text)
@@ -283,6 +289,8 @@ class ChatAgent:
                 yield _event("done", stop_reason=message.stop_reason, usage=call.usage, requests=call.requests,
                              model=call.answered_by or call.ai.model)
                 return
+            if step == limit:
+                break  # it was told not to use tools
             if message.stop_reason == "max_tokens":
                 # A truncated tool input can parse as a valid partial object; don't run it.
                 yield _event("error", message=text["max_tokens"], usage=call.usage, requests=call.requests)
@@ -298,11 +306,15 @@ class ChatAgent:
                     yield genui.surface_event(b["id"], b["input"], "error" if failed else "ready")
                 yield _event("tool_result", id=b["id"], name=b["name"], is_error=failed, result=ui)
             # All results for one assistant turn go back in a single user message.
-            conv.messages.append({"role": "user", "content": [r for r, _ in results]})
             step += 1
+            left = limit - step
+            note = (OUT_OF_STEPS_NOTE if left == 0 and answer_at_limit
+                    else LAST_STEPS_NOTE.format(steps=left) if left == LAST_STEPS else None)
+            conv.messages.append({"role": "user", "content": [
+                *(r for r, _ in results), *([{"type": "text", "text": note}] if note else [])]})
 
         # The turn failed, but its requests were billed: report them like done does.
-        yield _event("error", message=text["max_steps"].format(steps=self.settings.max_tool_steps),
+        yield _event("error", message=text["max_steps"].format(steps=limit),
                      usage=call.usage, requests=call.requests)
 
     async def _call_tool(self, mcp: Client, block: dict[str, Any], local: Any = None,

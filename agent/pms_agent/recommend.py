@@ -59,6 +59,7 @@ FIELDS = {"title": 120, "detail": 600, "hotel": 120, "question": 300, "impact": 
 KINDS = {"money", "risk", "info"}
 PREPARE_CONCURRENCY = 3
 PREPARE_TIMEOUT = 180.0
+MAX_STEPS = 15  # a few queries are enough, however many a question in the chat may take
 
 
 class RecommendationError(RuntimeError):
@@ -100,7 +101,7 @@ async def _recommend(agent: ChatAgent, call: Call, user: str | None, language: s
         system = (SYSTEM_PROMPT + LANGUAGE_PROMPTS[language]
                   + ("\n" + mcp.instructions if mcp.instructions else "") + RECOMMEND_PROMPT)
         messages: list[dict[str, Any]] = [{"role": "user", "content": call.request}]
-        for _ in range(agent.settings.max_tool_steps):
+        for _ in range(min(MAX_STEPS, agent.settings.max_tool_steps)):
             async with call.stream(**agent._request(call.ai, system, [*tools, SUBMIT_TOOL], messages)) as stream:
                 message = await stream.get_final_message()
             if message.stop_reason == "refusal":

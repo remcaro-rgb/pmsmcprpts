@@ -251,6 +251,13 @@ PERIODS = {
     "last_30": "the last 30 days", "ytd": "this year so far",
 }
 
+# Added by the agent after the tool results when an answer is running out of tool steps.
+LAST_STEPS_NOTE = """[Automatic note, not from the user: {steps} rounds of tool calls are left in this answer. Stop \
+exploring. If the user asked for a file or chart, make it now with what you have, then answer.]"""
+OUT_OF_STEPS_NOTE = """[Automatic note, not from the user: no tool calls are left in this answer. Answer now, in the \
+user's language, with what the results above show. Say plainly which part of the request is finished and which \
+isn't (never say a file was made if it wasn't), and that they can reply "continue" for you to go on from here.]"""
+
 # Messages the agent itself shows (errors and refusals), per language.
 MESSAGES = {
     "en": {
