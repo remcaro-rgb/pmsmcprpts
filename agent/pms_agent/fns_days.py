@@ -68,8 +68,8 @@ class FnsDays:
         row = await (await conn.execute("SELECT to_regclass('pms.fns_sync_days') IS NOT NULL AND "
                                         "to_regclass('pms.fns_import_requests') IS NOT NULL AS ok")).fetchone()
         if not row["ok"]:
-            raise UserError("The database needs an update for this page: apply db/init/06_fns.sql on the server as the "
-                            "database's owner, then restart the fns-sync service.", 409)
+            raise UserError("The database needs an update for this page. On the server, in the app's folder, run: "
+                            "docker compose up db-update (it shows the error if it can't be applied)", 409)
 
     async def page(self, start: date, end: date, hotels: list[int], statuses: list[str], services: list[str],
                    sort: str = "day", desc: bool = True, page: int = 1, size: int = 50) -> dict[str, Any]:
