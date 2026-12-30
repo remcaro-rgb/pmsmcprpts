@@ -2,6 +2,7 @@
 
 import json
 import logging
+from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -116,12 +117,12 @@ def set_currency(conn: psycopg.Connection, hotel_id: int, currency: str) -> None
         conn.execute("UPDATE pms.hotels SET currency = %s WHERE id = %s", (currency, hotel_id))
 
 
-def set_total_rooms(conn: psycopg.Connection, hotel_id: int) -> None:
+def set_total_rooms(conn: psycopg.Connection, hotel_id: int, today: date) -> None:
     with conn.transaction():
         conn.execute(
             "UPDATE pms.hotels SET total_rooms = coalesce((SELECT max(rooms_total + coalesce(rooms_blocked, 0)) "
-            "FROM pms.fns_revenue_daily WHERE hotel_id = %s AND stay_date BETWEEN current_date - 30 "
-            "AND current_date + 30), total_rooms) WHERE id = %s", (hotel_id, hotel_id))
+            "FROM pms.fns_revenue_daily WHERE hotel_id = %s AND stay_date BETWEEN %s::date - 30 "
+            "AND %s::date + 30), total_rooms) WHERE id = %s", (hotel_id, today, today, hotel_id))
 
 
 def loaded_steps(conn: psycopg.Connection, hotel_id: int) -> set[str]:

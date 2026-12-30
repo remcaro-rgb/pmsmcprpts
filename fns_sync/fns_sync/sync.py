@@ -655,7 +655,7 @@ class Sync:
                     loaded.add(name)
                     log.info("%s: history loaded", name)
                 self.steps_done += 1
-            store.set_total_rooms(conn, hotel_id)
+            store.set_total_rooms(conn, hotel_id, today)
         except (AuthError, StopRun) as e:
             log.error("%s", e)
             status = "failed"

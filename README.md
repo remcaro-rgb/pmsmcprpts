@@ -1075,8 +1075,9 @@ cd mobile
 npm run typecheck && npm test
 ```
 
-`.github/workflows/mobile.yml` also builds the app on every pull request that touches it, and walks
-through it on an iPhone simulator and an Android emulator with [Maestro](https://maestro.dev)
+`.github/workflows/mobile.yml` runs those on every pull request that touches the app. Started by hand
+(**Actions → Mobile app → Run workflow**, choosing the branch), it also builds the app and walks through
+it on an iPhone simulator and an Android emulator with [Maestro](https://maestro.dev)
 (`mobile/e2e/walk.sh`), also in large text and with no connection. The run's artifacts have a picture
 of each screen and the built app.
 

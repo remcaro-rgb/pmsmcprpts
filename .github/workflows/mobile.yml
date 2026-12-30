@@ -1,7 +1,9 @@
 name: Mobile app
 
-# Builds the iOS and Android app, and walks through it on an iPhone simulator and an Android emulator
-# against the real servers with test data. The pictures of each screen are in the run's artifacts.
+# On pull requests that touch the app: its type check and unit tests. Started by hand (Actions > Mobile app >
+# Run workflow, or `gh workflow run mobile.yml --ref BRANCH`), it also builds the iOS and Android app and walks
+# through it on an iPhone simulator and an Android emulator against the real servers with test data. The
+# pictures of each screen are in the run's artifacts.
 on:
   pull_request:
     paths:
@@ -56,6 +58,7 @@ jobs:
 
   phone:
     name: ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch' # up to 90 minutes
     strategy:
       fail-fast: false
       matrix:
