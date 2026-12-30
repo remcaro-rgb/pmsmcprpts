@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx2
 
-from . import ms2
+from . import ms2, php_text
 from .config import Config
 from .runlog import redact_pii
 
@@ -190,7 +190,7 @@ class FNSClient:
         try:
             payload = r.json()
         except (json.JSONDecodeError, ValueError):
-            payload = None
+            payload = php_text.read(r.text) if r.status_code < 400 else None
         message = _message(payload, "")
         if r.status_code == 404 and NO_METHOD.search(r.text[:2000]):
             self.last["output"] = "\n".join(attempts) + "\n" + (redact_pii(r.text, limit=300) or "")

@@ -82,6 +82,7 @@ FIELDS = ("alojamiento_id", "central_id", "pms_id", "code", "name", "city", "cou
 NEWER = ("zona", "base_url")
 COLUMNS = ", ".join(f"to_jsonb(f)->>'{c}' AS {c}" if c in NEWER else f"f.{c}" for c in (*FIELDS, "id", "fns_user", "run_requested_at", "hotel_id", "created_at"))
 UNIQUE = {"fns_hotels_alojamiento_id_key": "alojamiento_id", "fns_hotels_code_key": "code"}
+PHP_TEXT = re.compile(r"\s*(<pre[^>]*>)?\s*Array\s*\n\s*\(", re.I)
 LOG_LEVELS = ("error", "warning", "info")
 # What the import log can be sorted by; the status from information to failed.
 LOG_SORTS = {"at": "l.at", "hotel": "h.code", "level": "array_position(ARRAY['info', 'warning', 'error'], l.level)",
@@ -515,7 +516,8 @@ class FnsHotels:
                     try:
                         payload = response.json()
                     except ValueError:
-                        payload = None
+                        # Some hotels' data comes as PHP text, which the import reads (fns_sync/php_text.py).
+                        payload = [response.text] if PHP_TEXT.match(response.text) else None
                     message = payload.get("mensaje") or payload.get("error") or payload.get("message") if isinstance(payload, dict) else None
                     if response.status_code == 404 and NO_METHOD.search(response.text[:2000]):
                         return False, None, "HTTP 404 (no method)"

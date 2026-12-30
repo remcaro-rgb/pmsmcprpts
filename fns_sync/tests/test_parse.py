@@ -1,11 +1,15 @@
 """Parsing FNS responses, including the PHP quirks, and the settings."""
 
+import json
 from datetime import date, datetime, time
 from decimal import Decimal
 
+import httpx2
 import pytest
 
-from fns_sync import parse
+from fake_fns import FakeFNS
+from fns_sync import parse, php_text
+from fns_sync.client import FNSClient, FNSError
 from fns_sync.config import Config
 from fns_sync.sync import windows
 
@@ -262,3 +266,37 @@ def test_pos_lines_per_ticket():
     assert (rows[0]["tax_rate"], rows[0]["tax"]) == (Decimal("0.00"), 0)
     # Without tipo 1 (no "cuenta") the lines are per day: ticket ''.
     assert parse.pos([{"punto_de_venta_id": "1", "fecha": "2026-01-01", "receta_id": "5", "valor": "1"}])[0]["ticket_id"] == ""
+
+
+def print_r(v, pad=""):
+    """What PHP's print_r writes."""
+    if not isinstance(v, (dict, list)):
+        return "" if v is None else str(v)
+    pairs = v.items() if isinstance(v, dict) else enumerate(v)
+    return f"Array\n{pad}(\n" + "".join(f"{pad}    [{k}] => {print_r(x, pad + ' ' * 8)}\n" for k, x in pairs) + f"{pad})\n"
+
+
+def test_revenue_sent_as_php_text():
+    """Some hotels get their revenue as print_r text instead of JSON (Park10, 2026-12-29)."""
+    fake = FakeFNS(1, date(2026, 10, 20))
+    real = fake.v1_ventas_revenue({"start_date": "2026-09-01", "end_date": "2026-09-30"}, {})
+    whole = f"<pre>{print_r(real)}</pre>"
+
+    def rows(text):
+        client = FNSClient(Config(user="u", password="p", central_id=1, alojamiento_id=1, hotel_code="X", hotel_name="X", pause=0),
+                           transport=httpx2.MockTransport(lambda r: httpx2.Response(200, text=text)), sleep=lambda s: None)
+        return parse.revenue(client.call("revenue", {"filter": {}}))
+
+    expected = parse.revenue(real)
+    assert len(expected) == 30 and rows(whole) == expected and rows(print_r(real)) == expected
+    assert rows(whole + json.dumps(real)) == expected  # the trace, then the answer
+    # Cut or mixed with something else: an error, never part of the days.
+    for broken in (whole[: len(whole) // 2], whole[:-20], whole + whole, whole + "<b>Fatal error</b>"):
+        with pytest.raises(FNSError, match="not JSON"):
+            rows(broken)
+
+
+def test_php_text_values():
+    data = {"a": "x => [1]", "lista": [{"id": "7"}, {"id": "8"}], "nota": "dos\nlineas", "vacio": "", "nada": {}}
+    assert php_text.read(print_r(data)) == {**data, "nada": []}
+    assert php_text.read('{"a": 1}') is None and php_text.read("<pre>Warning</pre>") is None

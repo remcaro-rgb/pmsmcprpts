@@ -350,6 +350,8 @@ async def test_checking_an_account_says_what_fns_answered():
     unreadable = (False, "HTTP 200: FNS's answer can't be read")
     assert await revenue(httpx2.Response(200, text="<br>Warning")) == unreadable
     assert await revenue(httpx2.Response(200, json={"@attributes": {}})) == unreadable
+    # What Park10 gets: the import reads it.
+    assert await revenue(httpx2.Response(200, text="<pre>Array\n(\n    [2026-09-01] => Array\n")) == (True, "answered")
     assert await revenue(httpx2.Response(200, json={"mensaje": "Sin permiso"})) == (False, "HTTP 200: Sin permiso")
 
 
