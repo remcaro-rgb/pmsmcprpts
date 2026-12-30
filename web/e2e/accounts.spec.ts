@@ -557,7 +557,7 @@ test("a presentation is scheduled from the chat and arrives by email, made again
   await box.fill("Make a deck for Q3 2026");
   await box.press("Enter");
   const card = page.getByTestId("artifact");
-  await expect(card).toContainText(".pptx");
+  await expect(card).toContainText(".pptx", { timeout: 20_000 }); // making the file takes over 5 seconds on a busy machine
   await expect(card.getByRole("button", { name: "Schedule" })).toBeVisible(); // once the answer is done
   await box.fill("Send me this deck, up to date, every Sunday at 9 PM");
   await box.press("Enter");
@@ -1133,4 +1133,13 @@ test("administrators test the AI settings and look up every call to Claude in th
   await expect(log.getByRole("status")).toContainText("Sorted by Request text, ascending.");
   await expect(calls.first().getByRole("cell").first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+});
+
+test("a server error on the hotels to import is told as one", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  await page.route("**/api/admin/fns/hotels", (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" }));
+  await page.goto("/admin?tab=fns");
+  await expect(page.getByRole("alert").filter({ hasText: "The server failed to answer (error 500)" })).toBeVisible();
+  await expect(page.getByText("the email needs an @")).toHaveCount(0);
 });

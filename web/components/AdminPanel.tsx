@@ -92,7 +92,7 @@ export default function AdminPanel({ me }: { me: Account }) {
         if (r.status === 204) return {};
         const data = await r.json().catch(() => ({}));
         if (!r.ok) {
-          setError(typeof data.detail === "string" ? data.detail : invalid(data.detail));
+          setError(typeof data.detail === "string" ? data.detail : r.status >= 500 ? t.serverFailed(r.status) : invalid(data.detail));
           return null;
         }
         return data;

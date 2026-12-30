@@ -25,6 +25,8 @@ set -euo pipefail
 
 # Everything runs inside main(), so bash has read the whole file before `git pull` can change it.
 main() {
+ARGS=("$@")
+SELF="$(sha256sum < "$0" 2>/dev/null || true)"  # before the pull, which may change this very file
 HOSTNAME_=""
 REPO="https://github.com/remcaro-rgb/pmsmcprpts.git"
 BRANCH="main"
@@ -112,6 +114,11 @@ else
 fi
 cd "$DIR"
 echo "At commit $(git log --oneline -1)"
+# The rest is for the code just pulled (e.g. its database updates), so its own copy of this script does it.
+if [ -z "${PMS_DEPLOY_PULLED:-}" ] && [ "$SELF" != "$(sha256sum < "$DIR/scripts/deploy_ubuntu.sh")" ]; then
+  echo "This script has changed too: continuing with the new one"
+  PMS_DEPLOY_PULLED=1 exec bash "$DIR/scripts/deploy_ubuntu.sh" "${ARGS[@]}"
+fi
 
 # --- 3. Settings (.env) --------------------------------------------------------------------------
 step "Settings in $DIR/.env"

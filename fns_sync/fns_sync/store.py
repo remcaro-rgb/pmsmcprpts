@@ -209,9 +209,6 @@ def last_runs(conn: psycopg.Connection, limit: int = 10) -> list[tuple]:
 
 # --- the hotels to import (pms.fns_hotels, managed in the Admin page) -------------------------------
 
-HOTEL_COLUMNS = ("id, alojamiento_id, central_id, pms_id, code, name, city, country, timezone, moneda_id, currency, "
-                 "sync_time, backfill_days, fns_user, fns_password, enabled, run_requested_at, hotel_id, zona, base_url")
-
 
 def add_env_hotel(conn: psycopg.Connection, cfg: Config) -> None:
     """Adds the hotel set in .env (FNS_ALOJAMIENTO_ID...) to pms.fns_hotels the first time, with the
@@ -229,9 +226,10 @@ def add_env_hotel(conn: psycopg.Connection, cfg: Config) -> None:
 
 
 def fns_hotels(conn: psycopg.Connection, enabled_only: bool = True) -> list[dict]:
+    # Every column there is: a database without the newest ones yet (zona, base_url) goes on importing.
     with conn.cursor(row_factory=dict_row) as cur:
-        return cur.execute(f"SELECT {HOTEL_COLUMNS} FROM pms.fns_hotels "
-                           f"{'WHERE enabled ' if enabled_only else ''}ORDER BY id").fetchall()
+        return cur.execute(f"SELECT * FROM pms.fns_hotels "
+                           f"{'WHERE enabled ' if enabled_only else ''}ORDER BY id", prepare=False).fetchall()
 
 
 def link_hotel(conn: psycopg.Connection, fns_hotel_id: int, hotel_id: int) -> None:

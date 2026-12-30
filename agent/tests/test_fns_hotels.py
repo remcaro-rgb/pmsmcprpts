@@ -334,3 +334,27 @@ async def test_the_import_log_filters_and_shows_each_call(site):
     assert entry["command"].startswith("curl -sS -X POST") and entry["output"] == "HTTP 422 in 0.3 s"
     assert (await http.get("/api/admin/fns/log/999999999", headers=as_admin)).status_code == 404
     assert (await http.get("/api/admin/fns/log")).status_code == 403  # administrators only
+
+
+@needs_db
+@pytest.mark.anyio
+async def test_the_hotels_show_before_the_database_update(site):
+    """The website can be newer than the database: columns added later mustn't hide the hotels."""
+    http, as_admin, _ = site
+    added = (await http.post("/api/admin/fns/hotels", headers=as_admin, json=NEW)).json()
+    with owner() as c:
+        c.execute("ALTER TABLE pms.fns_hotels RENAME zona TO zona_later")
+        c.execute("ALTER TABLE pms.fns_hotels RENAME base_url TO base_url_later")
+    try:
+        listed = await http.get("/api/admin/fns/hotels", headers=as_admin)
+        saved = await http.patch(f"/api/admin/fns/hotels/{added['id']}", headers=as_admin, json={"zona": "park10"})
+        url = await http.post("/api/admin/fns/url", headers=as_admin, json={"ids": [added["id"]], "base_url": ""})
+        paused = await http.patch(f"/api/admin/fns/hotels/{added['id']}", headers=as_admin, json={"enabled": False})
+    finally:
+        with owner() as c:
+            c.execute("ALTER TABLE pms.fns_hotels RENAME zona_later TO zona")
+            c.execute("ALTER TABLE pms.fns_hotels RENAME base_url_later TO base_url")
+    row = next(h for h in listed.json()["hotels"] if h["id"] == added["id"])
+    assert (row["code"], row["zona"], row["base_url"]) == ("NUE", None, None)
+    assert [saved.status_code, url.status_code] == [409, 409] and "database needs an update" in saved.json()["detail"]
+    assert paused.json()["state"] == "paused"
