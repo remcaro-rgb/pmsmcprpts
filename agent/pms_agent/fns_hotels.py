@@ -73,7 +73,10 @@ HISTORY_STEPS = ("revenue", "production_cc", "sales_reservations", "reservations
                  "exchange", "production")
 FIELDS = ("alojamiento_id", "central_id", "pms_id", "code", "name", "city", "country", "timezone", "moneda_id",
           "currency", "sync_time", "backfill_days", "enabled", "zona", "base_url")
-COLUMNS = ", ".join(f"f.{c}" for c in (*FIELDS, "id", "fns_user", "run_requested_at", "hotel_id", "created_at"))
+# Columns added after the first version: read through the row, so that the list still shows (without them)
+# on a server whose database hasn't been updated yet.
+NEWER = ("zona", "base_url")
+COLUMNS = ", ".join(f"to_jsonb(f)->>'{c}' AS {c}" if c in NEWER else f"f.{c}" for c in (*FIELDS, "id", "fns_user", "run_requested_at", "hotel_id", "created_at"))
 UNIQUE = {"fns_hotels_alojamiento_id_key": "alojamiento_id", "fns_hotels_code_key": "code"}
 LOG_LEVELS = ("error", "warning", "info")
 # What the import log can be sorted by; the status from information to failed.
@@ -433,8 +436,9 @@ class FnsHotels:
         async with self._connect() as conn:
             await self._ready(conn)
             async with conn.transaction():
-                done = await conn.execute("UPDATE pms.fns_hotels SET base_url = %s, updated_at = now() "
-                                          "WHERE id = ANY(%s)", (url, ids))
+                async with self._errors():
+                    done = await conn.execute("UPDATE pms.fns_hotels SET base_url = %s, updated_at = now() "
+                                              "WHERE id = ANY(%s)", (url, ids))
                 if done.rowcount != len(ids):
                     raise UserError("Hotel not found.", 404)
         return len(ids)
@@ -578,4 +582,7 @@ class _Errors:
         if isinstance(error, psycopg.errors.CheckViolation):
             raise UserError("Some fields aren't valid (code: 2-12 capital letters or digits; currency: 3 letters).") \
                 from None
+        if isinstance(error, psycopg.errors.UndefinedColumn):
+            raise UserError("The database needs an update to save this: run scripts/deploy_ubuntu.sh on the server again, "
+                            "or apply db/init/06_fns.sql as the database's owner.", 409) from None
         return False

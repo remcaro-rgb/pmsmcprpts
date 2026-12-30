@@ -1134,3 +1134,12 @@ test("administrators test the AI settings and look up every call to Claude in th
   await expect(calls.first().getByRole("cell").first()).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
+
+test("a server error on the hotels to import is told as one", async ({ page }) => {
+  await signIn(page, ACCOUNTS_ADMIN.email, ACCOUNTS_ADMIN.password);
+  await expect(page.getByTestId("kpis")).toBeVisible();
+  await page.route("**/api/admin/fns/hotels", (route) => route.fulfill({ status: 500, contentType: "text/plain", body: "Internal Server Error" }));
+  await page.goto("/admin?tab=fns");
+  await expect(page.getByRole("alert").filter({ hasText: "The server failed to answer (error 500)" })).toBeVisible();
+  await expect(page.getByText("the email needs an @")).toHaveCount(0);
+});

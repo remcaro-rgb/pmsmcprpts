@@ -351,6 +351,7 @@ const en = {
   // Server responses and pages
   rateLimited: (seconds: number) => `You've sent a lot of messages. Try again in ${seconds} seconds.`,
   serviceUnreachable: "The assistant service is not reachable.",
+  serverFailed: (status: number) => `The server failed to answer (error ${status}). The reason is in the server's log: docker compose logs agent`,
   fileNotFound: "File not found or expired.",
   conversationNotFound: "Conversation not found.",
   answerNotFound: "Answer not found.",
@@ -1209,6 +1210,7 @@ const es: Messages = {
   chartFailed: "No se pudo dibujar el gráfico aquí; descarga el PNG.",
   rateLimited: (seconds) => `Enviaste muchos mensajes. Intenta de nuevo en ${seconds} segundos.`,
   serviceUnreachable: "No se puede conectar con el servicio del asistente.",
+  serverFailed: (status: number) => `El servidor no pudo responder (error ${status}). La causa está en el registro del servidor: docker compose logs agent`,
   fileNotFound: "El archivo no existe o ya venció.",
   conversationNotFound: "No se encontró la conversación.",
   answerNotFound: "No se encontró la respuesta.",

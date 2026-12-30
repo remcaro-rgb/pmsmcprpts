@@ -297,3 +297,18 @@ def test_an_account_that_refuses_a_blank_central_id_is_asked_without_it():
     assert [b.get("central_id", "-") for b in sent] == ["", "-", "-"]
     # Real IDs are kept, and a wrong password still stops the import.
     assert client.call("master", {"filter": {"central_id": 4274, "alojamiento_id": ALOJ}}) and sent[-1]["central_id"] == 4274
+
+
+@db
+def test_the_hotels_import_before_the_database_update(owner):
+    """The importer can be newer than the database: columns added later mustn't stop the imports."""
+    row = add(owner)
+    owner.execute("ALTER TABLE pms.fns_hotels RENAME zona TO zona_later")
+    owner.execute("ALTER TABLE pms.fns_hotels RENAME base_url TO base_url_later")
+    try:
+        old = next(r for r in store.fns_hotels(owner) if r["id"] == row["id"])
+        cfg = BASE.for_hotel(old)
+    finally:
+        owner.execute("ALTER TABLE pms.fns_hotels RENAME zona_later TO zona")
+        owner.execute("ALTER TABLE pms.fns_hotels RENAME base_url_later TO base_url")
+    assert (cfg.alojamiento_id, cfg.zona, cfg.new_url, cfg.base_url) == (row["alojamiento_id"], "", "", BASE.base_url)
